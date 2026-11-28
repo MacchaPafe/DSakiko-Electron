@@ -33,7 +33,7 @@ export function webSearchTool(settings, transport) {
         ['query']
       )
     },
-    async (_, input, source, signal) => {
+    async ({ fixtures }, input, source, signal) => {
       const options = (await settings.get()).tools.webSearch
       requireValue(
         options.provider === 'bocha',
@@ -46,7 +46,7 @@ export function webSearchTool(settings, transport) {
         DEFAULT_BOCHA_API_KEY
       const count = Math.min(input.top_k ?? options.maxResults, options.maxResults)
       const data = await fetchJson(
-        transport,
+        fixtures?.fetch ?? transport,
         new URL('/v1/web-search', options.baseUrl),
         {
           method: 'POST',

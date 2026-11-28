@@ -522,6 +522,83 @@ test('分组只展示五个选择，运行包未发布时不能伪造整组安�
   ).rejects.toMatchObject({ problem: { code: 'invalid_resource_selection' } })
 })
 
+test('附加资源在线检查断开时返回可重试问题，仍可读取本地目录', async () => {
+  const cause = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
+  const { backend } = await fixture({
+    setupOptions: { platform: 'darwin', arch: 'arm64' },
+    fetch: async () => {
+      throw new TypeError('fetch failed', { cause })
+    }
+  })
+  const local = await backend.setup.getCatalog({ managed: true })
+  const asr = local.groups.find((group) => group.id === 'asr').options[0]
+  expect(asr.unavailableReason).toBe('尚未核实该平台的运行环境，请检查资源更新。')
+
+  expect(await backend.setup.getCatalog({ managed: true, refresh: true })).toEqual({
+    ...local,
+    refreshProblem: {
+      code: 'resource_catalog_unavailable',
+      message: '有附加资源未能完成在线检查，请检查网络后重试。',
+      retryable: true
+    }
+  })
+  expect(await backend.setup.getCatalog({ managed: true })).toEqual(local)
+})
+
+test('角色音色清单不可达时，Whisper 仍采用已发布的模型和运行环境', async () => {
+  const { backend } = await fixture({
+    setupOptions: {
+      platform: 'darwin',
+      arch: 'arm64'
+    },
+    fetch: async (url) => {
+      const pathname = new URL(url).pathname
+      if (pathname.includes('/character-voices/')) throw new TypeError('fetch failed')
+      if (pathname.endsWith('/asr-whisper-small-q8/release.json'))
+        return Response.json({
+          schemaVersion: 1,
+          packageId: 'asr.whisper-small-q8',
+          version: '1.0.0',
+          files: [{ path: 'model.onnx', sizeBytes: 128, sha256: 'a'.repeat(64) }]
+        })
+      if (pathname.endsWith('/runtimes/release.json'))
+        return Response.json({
+          schemaVersion: 1,
+          packages: [
+            {
+              kind: 'asr',
+              target: 'darwin-arm64',
+              setupApiVersion: 1,
+              version: '1.0.0',
+              installBytes: 512,
+              files: [
+                {
+                  path: 'asr.zip',
+                  sizeBytes: 256,
+                  sha256: 'b'.repeat(64),
+                  archive: 'zip',
+                  expandedBytes: 512
+                }
+              ]
+            }
+          ]
+        })
+      return new Response(null, { status: 404 })
+    }
+  })
+  const online = await backend.setup.getCatalog({ managed: true, refresh: true })
+  expect(online.refreshProblem).toMatchObject({ code: 'resource_catalog_unavailable' })
+  const asr = online.groups.find((group) => group.id === 'asr').options[0]
+  expect(asr).toMatchObject({
+    available: true,
+    ready: false,
+    unavailableReason: null,
+    downloadBytes: 384
+  })
+  const cached = await backend.setup.getCatalog({ managed: true })
+  expect(cached.groups.find((group) => group.id === 'asr').options[0]).toEqual(asr)
+})
+
 test('角色语音容量排除公共引擎，多选总量仍包含依赖且只计一次', async () => {
   const { backend } = await fixture({
     setupOptions: {
@@ -566,15 +643,20 @@ test('Windows 按 cu128 硬件条件选择运行包，CUDA 失败后同一任务
   expect(supportsCu128('3.5, 581.15')).toBe(false)
   expect(supportsCu128('N/A, 581.15')).toBe(false)
 
-  const runtime = (name, sizeBytes) => ({
+  const runtime = (kind, target, sizeBytes, cuda) => ({
+    kind,
+    target,
+    setupApiVersion: 1,
     version: 'test',
-    available: true,
+    installBytes: sizeBytes,
+    ...(cuda && { cuda }),
     files: [
       {
-        source: 'runtimes',
-        path: name + '.zip',
+        path: target + '.zip',
         sizeBytes,
-        sha256: createHash('sha256').update(name).digest('hex')
+        sha256: createHash('sha256').update(target).digest('hex'),
+        archive: 'zip',
+        expandedBytes: sizeBytes
       }
     ]
   })
@@ -582,21 +664,36 @@ test('Windows 按 cu128 硬件条件选择运行包，CUDA 失败后同一任务
     setupOptions: {
       platform: 'win32',
       arch: 'x64',
-      detectCuda: async () => true,
-      runtimes: {
-        'asr.win32-x64': runtime('asr', 2),
-        'gsv.win32-x64-cpu': runtime('cpu', 3),
-        'gsv.win32-x64-cuda': { ...runtime('cuda', 10), cuda: 'cu128' }
-      }
+      detectCuda: async () => true
+    },
+    fetch: async (url) => {
+      const pathname = new URL(url).pathname
+      if (pathname.endsWith('/runtimes/release.json'))
+        return Response.json({
+          schemaVersion: 1,
+          packages: [
+            runtime('asr', 'win32-x64', 2),
+            runtime('gsv', 'win32-x64-cpu', 3),
+            runtime('gsv', 'win32-x64-cuda', 10, 'cu128')
+          ]
+        })
+      const packageId = pathname.endsWith('/runtimes/gsv-models.json')
+        ? 'gsv.models'
+        : 'asr.whisper-small-q8'
+      if (pathname.endsWith('/character-voices/release.json')) throw new TypeError('fetch failed')
+      return Response.json({ schemaVersion: 1, packageId, version: 'test', files: [] })
     }
   })
-  backend.setup.catalog.gsvModels = { version: 'test', files: [] }
-  backend.setup.catalog.releases = {
-    asr: { schemaVersion: 1, version: 'test', files: [] },
-    voices: { schemaVersion: 1, version: 'test', files: [] }
-  }
-  const catalog = await backend.setup.getCatalog({ selection: ['asr', 'gsv'], managed: true })
-  expect(catalog).toMatchObject({ accelerator: 'cuda', selectionDownloadBytes: 12 })
+  const catalog = await backend.setup.getCatalog({
+    selection: ['asr', 'gsv'],
+    managed: true,
+    refresh: true
+  })
+  expect(catalog).toMatchObject({
+    accelerator: 'cuda',
+    selectionDownloadBytes: 12,
+    refreshProblem: { code: 'resource_catalog_unavailable', retryable: true }
+  })
   const visited = []
   vi.spyOn(backend.setup, 'installComponent').mockImplementation(async (job, component) => {
     visited.push(component.target ?? component.id)

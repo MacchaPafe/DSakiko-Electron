@@ -18,6 +18,7 @@ const host = {
   openWebSource: (href) => ipcRenderer.invoke('host:open-web-source', href),
   importAttachment: (input) => ipcRenderer.invoke('host:import-attachment', input),
   saveChatArchive: (asset) => ipcRenderer.invoke('host:save-chat-archive', asset),
+  saveDiagnosticJson: (input) => ipcRenderer.invoke('host:save-diagnostic-json', input),
   importFiles: (options) => ipcRenderer.invoke('host:import-files', options),
   selectLegacyDirectory: () => ipcRenderer.invoke('host:select-legacy-directory'),
   importOutfitDirectory: (target) => ipcRenderer.invoke('host:import-outfit-directory', target),

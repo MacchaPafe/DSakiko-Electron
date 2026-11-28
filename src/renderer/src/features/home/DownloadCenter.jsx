@@ -125,8 +125,7 @@ function DownloadRow({
   if (outfit) source = job.item.mirror ?? job.item.source
   if (background) source = 'r2'
   const selectable =
-    (outfit && job.item.version === 'v3') ||
-    ['voices', 'voices-r2', 'gsv', 'gsv-huggingface'].includes(source)
+    (outfit && job.item.version === 'v3') || ['gsv', 'gsv-huggingface'].includes(source)
 
   let destinationLabel = '查看资源'
   if (outfit) destinationLabel = '查看已安装'

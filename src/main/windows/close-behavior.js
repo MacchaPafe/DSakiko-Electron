@@ -73,7 +73,7 @@ export function installWindowCloseBehavior({
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: '关闭窗口时怎么处理？',
-        detail: '缩小到托盘后，导入和下载可以继续。可在设置的「应用」中修改此偏好。',
+        detail: '缩小到托盘后，后台对话可以继续，并且可以更快的打开程序。可在设置的「应用」中修改此偏好。',
         buttons: ['缩小到托盘', '退出程序', '取消'],
         defaultId: 0,
         cancelId: 2,

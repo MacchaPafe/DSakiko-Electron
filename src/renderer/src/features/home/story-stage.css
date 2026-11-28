@@ -1,4 +1,7 @@
 /* 剧情画面沿用固定的冷紫色盘，和角色各自的主页配色独立。 */
+:root:has(.home-page[data-story]) {
+  --stage-background: #242439;
+}
 .home-page[data-story] .home-sidebar {
   display: none;
 }
@@ -21,7 +24,6 @@
   --story-rail-width: clamp(48px, 4.4vw, 52px);
   --story-rail-radius: calc(var(--story-rail-width) / 2);
   color: var(--foreground);
-  background: #242439;
   outline: none;
 }
 .story-backdrop,

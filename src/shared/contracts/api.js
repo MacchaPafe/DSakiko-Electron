@@ -1,6 +1,10 @@
 /** @typedef {{backendRunId: string, status: 'running' | 'stopping'}} BackendHealth 一次后端运行的存活快照。 */
 /** @typedef {{url: string, token: string, backendRunId: string}} HostProbe 仅供子进程探测宿主的受限凭据。 */
 
+/* global __ENABLE_FAKE_DIAGNOSTICS__ */
+const ENABLE_FAKE_DIAGNOSTICS =
+  typeof __ENABLE_FAKE_DIAGNOSTICS__ !== 'undefined' && __ENABLE_FAKE_DIAGNOSTICS__
+
 /**
  * HTTP 唯一公开方法表；未列出的存储、凭据、工具执行和调度写能力绝不接受远程调用。
  * true 表示命令需要传输层 requestId 去重；false 表示不使用命令缓存，不代表完全没有内部资源分配。
@@ -152,6 +156,25 @@ export const API_METHODS = {
     commitDraft: true,
     removeLibraryItem: true,
     listLibraryItems: false
+  },
+  diagnostics: {
+    getState: false,
+    comparePromptPrefix: false,
+    prepareScenario: true,
+    createScenarioChat: true,
+    listChatRuns: false,
+    getStepSnapshot: false,
+    setChatCapture: true,
+    clearChat: true,
+    buildExportPreview: false,
+    ...(ENABLE_FAKE_DIAGNOSTICS
+      ? {
+          startFakeServer: true,
+          stopFakeServer: true,
+          createDiagnosticChat: true,
+          setPendingFakeScenario: true
+        }
+      : {})
   }
 }
 
@@ -174,6 +197,7 @@ export const API_METHODS = {
  * @property {(input:{bytes:Uint8Array,name:string,mediaType:string,draftId:string})=>Promise<object>} importAttachment 导入已选文件到对应草稿。
  * @property {(options: {purpose: import('./assets.js').AssetPurpose, directory?: boolean, entry?: string, draftId?: string, single?: boolean, extensions?: string[]}) => Promise<import('../../backend/resources/interface.js').AssetInfo[]>} importFiles 打开原生选择器并导入文件，只返回资源引用和元数据。
  * @property {(asset: import('./common.js').AssetRef) => Promise<boolean>} saveChatArchive 选择归档保存位置，取消返回 false。
+ * @property {(input: { filename: string, content: string }) => Promise<boolean>} saveDiagnosticJson 选择诊断快照 JSON 保存位置，取消返回 false。
  * @property {() => Promise<{sourceId: string, name: string} | null>} selectLegacyDirectory 只授权扫描旧版目录，不复制整个目录。
  * @property {(target: import('../../backend/live2d-import/outfits.js').OutfitTarget) => Promise<{result?: {modelId: string, alreadyInstalled: boolean}, problem?: ApiProblem} | null>} importOutfitDirectory 选择并安装一个本地模型文件夹。
  * @property {() => Promise<'tray' | 'quit' | null>} getWindowCloseBehavior 读取 Windows 关闭窗口偏好。

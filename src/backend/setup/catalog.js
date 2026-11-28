@@ -1,8 +1,10 @@
 import path from 'node:path'
-import { readJson, requireValue, copy } from '../core/support.js'
+import { readJson, requireValue, copy, failure } from '../core/support.js'
 import { relativeFile } from './files.js'
-import { resourceFetch, voiceDownloadSource } from './download.js'
+import { resourceFetch } from './download.js'
 import { detectWindowsCuda } from './windows-cuda.js'
+
+const catalogUnavailableMessage = '有附加资源未能完成在线检查，请检查网络后重试。'
 
 export const setupGroups = [
   {
@@ -128,8 +130,7 @@ export class SetupCatalog {
     platform = process.platform,
     arch = process.arch,
     runtimes = {},
-    detectCuda = detectWindowsCuda,
-    getVoiceMirror = async () => 'modelscope'
+    detectCuda = detectWindowsCuda
   }) {
     Object.assign(this, {
       directory,
@@ -137,20 +138,87 @@ export class SetupCatalog {
       platform,
       arch,
       runtimes,
-      detectCuda,
-      getVoiceMirror
+      detectCuda
     })
-    this.voiceReleases = new Map()
-    this.releases = null
+    this.voiceRelease = null
+    this.asrRelease = null
+    this.runtimeCatalogChecked = false
+  }
+
+  async fetchManifest(source, name, { timeoutMs = 30000, optional = false } = {}) {
+    const response = await resourceFetch(source, name, {
+      fetch: async (url, options) => {
+        try {
+          return await this.transport(url, options)
+        } catch (cause) {
+          // 保留本地目录，向设置页报告可重试的在线检查失败。
+          throw Object.assign(
+            failure('resource_catalog_unavailable', catalogUnavailableMessage, true),
+            { cause }
+          )
+        }
+      },
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      if (optional && response.status === 404) return null
+      throw failure('resource_catalog_unavailable', catalogUnavailableMessage, true)
+    }
+    return response
+  }
+
+  async fetchRelease(source, name, packageId, options) {
+    const response = await this.fetchManifest(source, name, options)
+    if (!response) return null
+    const text = await response.text()
+    requireValue(text.length <= 2 * 1024 * 1024, 'resource_manifest_invalid')
+    const release = validateRelease(JSON.parse(text))
+    requireValue(release.packageId === packageId, 'resource_manifest_invalid')
+    return release
+  }
+
+  async refreshManifests(bundled, managed) {
+    // 各资源清单独立更新，部分请求失败时仍保留已取得的发布记录。
+    const requests = [
+      this.fetchRelease('voices', 'release.json', bundled.voices.packageId).then((release) => {
+        this.voiceRelease = release
+      }),
+      this.fetchRelease('asr', 'release.json', bundled.asr.packageId).then((release) => {
+        this.asrRelease = release
+      }),
+      this.fetchManifest('runtimes', 'release.json', { optional: true }).then(async (response) => {
+        if (response) this.runtimes = runtimePackages(await response.json())
+        this.runtimeCatalogChecked = true
+      })
+    ]
+    if (managed) {
+      // 共享权重随应用发布的清单是离线基线；发布端可提供更高版本的独立清单。
+      requests.push(
+        this.fetchRelease('runtimes', 'gsv-models.json', 'gsv.models', {
+          timeoutMs: 15000,
+          optional: true
+        }).then((release) => {
+          if (release) this.gsvModels = release
+        })
+      )
+    }
+    const results = await Promise.allSettled(requests)
+    const failed = results.filter((result) => result.status === 'rejected')
+    // 网络失败可用已取得的目录继续，校验或程序异常仍按原错误处理。
+    const problem =
+      failed.find((result) => result.reason?.problem?.code !== 'resource_catalog_unavailable') ??
+      failed[0]
+    if (problem) throw problem.reason
   }
 
   async components({
     refresh = false,
     accelerator = 'auto',
     installedTarget,
-    managed = false
+    managed = false,
+    onRefreshProblem
   } = {}) {
-    const voiceMirror = await this.getVoiceMirror()
     requireValue(['auto', 'cpu', 'cuda'].includes(accelerator), 'unsupported_accelerator')
     const target = `${this.platform}-${this.arch}`
     requireValue(
@@ -159,59 +227,20 @@ export class SetupCatalog {
       'unsupported_platform',
       '当前仅支持 Windows x64 和 macOS arm64。'
     )
-    const releases = copy(
-      this.releases ?? (await readJson(path.join(this.directory, 'published-packages.json')))
-    )
-    requireValue(releases, 'resource_catalog_missing')
-    releases.voices =
-      this.voiceReleases.get(voiceMirror) ??
-      (await readJson(path.join(this.directory, 'published-packages.json')))?.voices ??
-      releases.voices
+    const bundled = await readJson(path.join(this.directory, 'published-packages.json'))
+    requireValue(bundled, 'resource_catalog_missing')
     if (refresh) {
-      for (const source of ['voices', 'asr']) {
-        const response = await resourceFetch(
-          voiceDownloadSource(source, voiceMirror),
-          'release.json',
-          {
-            fetch: this.transport,
-            signal: AbortSignal.timeout(30000)
-          }
-        )
-        requireValue(response.ok, 'resource_catalog_unavailable')
-        const text = await response.text()
-        requireValue(text.length <= 2 * 1024 * 1024, 'resource_manifest_invalid')
-        const next = validateRelease(JSON.parse(text))
-        requireValue(next.packageId === releases[source].packageId, 'resource_manifest_invalid')
-        releases[source] = next
+      try {
+        await this.refreshManifests(bundled, managed)
+      } catch (error) {
+        if (!onRefreshProblem || error.problem?.code !== 'resource_catalog_unavailable') throw error
+        onRefreshProblem(error.problem)
       }
-      this.voiceReleases.set(voiceMirror, releases.voices)
-      const response = await resourceFetch('runtimes', 'release.json', {
-        fetch: this.transport,
-        signal: AbortSignal.timeout(30000)
-      })
-      if (response.status !== 404) {
-        requireValue(response.ok, 'resource_catalog_unavailable')
-        this.runtimes = runtimePackages(await response.json())
-      } else await response.body?.cancel()
-      if (managed) {
-        // 共享权重随应用发布的清单是离线基线；发布端可提供更高版本的独立清单。
-        const models = await resourceFetch('runtimes', 'gsv-models.json', {
-          fetch: this.transport,
-          signal: AbortSignal.timeout(15000)
-        })
-        if (models.status === 404) await models.body?.cancel()
-        else {
-          requireValue(models.ok, 'resource_catalog_unavailable')
-          const json = await models.text()
-          requireValue(json.length <= 2 * 1024 * 1024, 'resource_manifest_invalid')
-          const release = validateRelease(JSON.parse(json))
-          requireValue(release.packageId === 'gsv.models', 'resource_manifest_invalid')
-          this.gsvModels = release
-        }
-      }
-      this.releases = releases
     }
-    for (const release of Object.values(releases)) validateRelease(release)
+    const releases = {
+      asr: validateRelease(this.asrRelease ?? bundled.asr),
+      voices: validateRelease(this.voiceRelease ?? bundled.voices)
+    }
     if (accelerator === 'auto')
       accelerator = await this.autoAccelerator(target, installedTarget, refresh)
     const runtime = (kind, variant) => ({
@@ -220,7 +249,9 @@ export class SetupCatalog {
       requires: [],
       files: [],
       available: false,
-      unavailableReason: '该平台运行环境尚未发布',
+      unavailableReason: this.runtimeCatalogChecked
+        ? '该平台运行环境尚未发布'
+        : '尚未核实该平台的运行环境，请检查资源更新。',
       ...copy(this.runtimes[`${kind}.${variant}`] ?? {}),
       target: variant
     })

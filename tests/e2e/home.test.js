@@ -15,6 +15,7 @@ import { verifyStoryStage, verifyStoryAudio } from './story-stage.js'
 import { verifyHistoryActions } from './history-actions.js'
 import { verifyBackgroundDraft } from './background-flow.js'
 import { verifyPersonaDraft } from './persona-flow.js'
+import { verifySlashCommands } from './slash-command-flow.js'
 
 async function verifyCharacterOrder(page, manager, backend, selected) {
   const draft = newCharacter()
@@ -1341,6 +1342,7 @@ test.each(['production', 'development'])(
           configFile: false,
           root: join(root, 'src/renderer'),
           resolve: { alias: { '@': join(root, 'src/renderer/src') } },
+          define: { __ENABLE_FAKE_DIAGNOSTICS__: 'false' },
           plugins: [react(), tailwindcss()],
           server: { host: '127.0.0.1', port: 0 }
         })
@@ -2247,6 +2249,7 @@ app.on('window-all-closed', () => app.quit())`
       }
       await card.getByText(/^抽中/).waitFor()
       await verifyTheatre(page, backend, agent)
+      if (mode === 'production') await verifySlashCommands(page, backend, failedChat.id)
       expect(errors).toEqual([])
     } finally {
       await application?.close()

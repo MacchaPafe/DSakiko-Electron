@@ -36,6 +36,8 @@ export function createMainWindow() {
   if (process.platform === 'darwin') {
     windowOptions.titleBarStyle = 'hiddenInset'
     windowOptions.titleBarOverlay = true
+    // 原生窗口先扩展、网页尚未合成时，沿用普通舞台的深色底。
+    windowOptions.backgroundColor = '#292939'
   } else if (process.platform === 'win32') {
     windowOptions.titleBarStyle = 'hidden'
     // 由页面统一绘制底板，避免 Electron 给每个按钮分别叠加背景色。

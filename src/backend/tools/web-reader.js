@@ -113,13 +113,16 @@ export function webReaderTool() {
       ),
       resultSchema: { type: 'object' }
     },
-    bind: () => {
+    bind: ({ fixtures } = {}) => {
       const pages = new Map()
       return async ({ url, offset = 0 }, source, signal) => {
         const timeout = AbortSignal.timeout(25000)
         const page =
           pages.get(url) ??
-          (await fetchPage(url, signal ? AbortSignal.any([timeout, signal]) : timeout))
+          (await (fixtures?.readPage ?? fetchPage)(
+            url,
+            signal ? AbortSignal.any([timeout, signal]) : timeout
+          ))
         if (pages.size >= 8 && !pages.has(url)) pages.delete(pages.keys().next().value)
         pages.set(url, page)
         requireValue(offset < page.content.length, 'invalid_offset')

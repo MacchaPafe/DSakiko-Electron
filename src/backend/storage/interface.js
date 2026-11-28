@@ -110,6 +110,7 @@ export class ChatStore {
       characterIds: copy(chat.characterIds),
       characterNames: historicalCharacterNames(chat),
       mode: chat.mode,
+      diagnostic: chat.meta.extensions?.diagnostic === true,
       turnCount: chat.turns.length,
       stageBackground: chat.meta.settings?.presentation?.background ?? null,
       stageSubtitle: entry ? subtitleDetails(chat, entry) : null,
@@ -134,13 +135,22 @@ export class ChatStore {
       const index = await this.index()
       let changed = false
       for (const entry of index.entries) {
-        if (Object.hasOwn(entry, 'lastReply') && Object.hasOwn(entry, 'lastReplyTranslation'))
-          continue
-        const loaded = await this.loadCurrent(entry.id)
-        if (loaded.status !== 'loaded') continue
-        const reply = lastDialogueEntry(loaded.chat)
-        entry.lastReply = reply?.line.text ?? null
-        entry.lastReplyTranslation = reply?.translation ?? null
+        const needsReply =
+          !Object.hasOwn(entry, 'lastReply') || !Object.hasOwn(entry, 'lastReplyTranslation')
+        const needsDiagnostic = !Object.hasOwn(entry, 'diagnostic')
+        if (!needsReply && !needsDiagnostic) continue
+        const loaded = await this.loadEntry(entry).catch((error) => {
+          // 补写诊断标记时保留原有预览，让无法读取的存档仍能从侧栏进入恢复流程。
+          if (needsReply) throw error
+          return null
+        })
+        if (loaded?.status !== 'loaded') continue
+        if (needsReply) {
+          const reply = lastDialogueEntry(loaded.chat)
+          entry.lastReply = reply?.line.text ?? null
+          entry.lastReplyTranslation = reply?.translation ?? null
+        }
+        entry.diagnostic = loaded.chat.meta.extensions?.diagnostic === true
         changed = true
       }
       // 旧索引只补齐一次，侧栏刷新不再读取全部历史；修复摘要不改变聊天 revision。
@@ -225,6 +235,14 @@ export class ChatStore {
   async loadCurrent(chatId) {
     const entry = (await this.index()).entries.find((item) => item.id === chatId)
     if (!entry) return { status: 'missing' }
+    return this.loadEntry(entry)
+  }
+
+  /**
+   * @param {{id: string, revision: number}} entry 当前索引下的已提交存档条目。
+   * @returns {Promise<import('../../shared/contracts/archive.js').ChatLoadResult>} 指定版本的读取结果。
+   */
+  async loadEntry(entry) {
     const raw = await readFile(this.versionFile(entry), 'utf8')
     try {
       const envelope = JSON.parse(raw)
@@ -238,7 +256,7 @@ export class ChatStore {
       return {
         status: 'corrupt',
         recovery: {
-          chatId,
+          chatId: entry.id,
           recoveryId: fingerprint(raw),
           problem: { code: 'corrupt_archive', message: '存档格式损坏。', retryable: false }
         }

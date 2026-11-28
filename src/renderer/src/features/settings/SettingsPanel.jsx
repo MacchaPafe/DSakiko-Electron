@@ -1,5 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Archive, Cable, Download, HardDrive, Monitor, RefreshCw, RotateCcw, X } from 'lucide-react'
+import {
+  Archive,
+  Bug,
+  Cable,
+  Download,
+  HardDrive,
+  Monitor,
+  RefreshCw,
+  RotateCcw,
+  X
+} from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Slider } from '../../components/ui/slider.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
@@ -14,6 +24,7 @@ import { DownloadMirrors } from './DownloadMirrors.jsx'
 import { ApplicationUpdate } from './ApplicationUpdate.jsx'
 import { ChatArchive } from '../home/ChatArchive.jsx'
 import { StoragePage } from './StoragePage.jsx'
+import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings.jsx'
 import './settings.css'
 
 const sections = [
@@ -33,6 +44,10 @@ const SPEECH_SLIDER_STEP = 0.05
 const WINDOW_CLOSE_OPTIONS = [
   { value: 'tray', label: '缩小到托盘' },
   { value: 'quit', label: '退出程序' }
+]
+const REPLY_LANGUAGE_OPTIONS = [
+  { language: 'Japanese', translationLanguage: 'Chinese', label: '日语＋中文翻译' },
+  { language: 'Chinese', translationLanguage: null, label: '全中文' }
 ]
 
 function roundTwoDecimals(value) {
@@ -150,7 +165,80 @@ function DisplayPreference({ display, client, setting, title, hint }) {
   )
 }
 
-function Preferences({ settings, client }) {
+function ReplyLanguagePreference({ generation, client, focused }) {
+  const titleId = useId()
+  const hintId = useId()
+  const heading = useRef(null)
+  const [saving, setSaving] = useState(false)
+  const [problem, setProblem] = useState(null)
+
+  useEffect(() => {
+    if (focused) {
+      // 原生对话框打开时会先设置焦点，此时再定位到命令指定的设置项。
+      heading.current?.focus({ preventScroll: true })
+      heading.current?.scrollIntoView({ block: 'center' })
+    }
+  }, [focused])
+
+  async function selectLanguage(language, translationLanguage) {
+    if (generation.language === language && generation.translationLanguage === translationLanguage)
+      return
+    setSaving(true)
+    setProblem(null)
+    try {
+      // 两个字段一起提交，避免新轮次读到中文台词配中文翻译的中间状态。
+      await client.settings.update({ generation: { language, translationLanguage } })
+    } catch (error) {
+      setProblem(error.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <article className="settings-card settings-switch-card">
+      <div className="settings-switch-row settings-reply-language-row">
+        <div className="settings-switch-copy">
+          <h4 id={titleId} tabIndex={-1} ref={heading} data-dialog-focus={focused || undefined}>
+            全局回复语言
+          </h4>
+          <p id={hintId}>从下一轮起应用到所有对话。</p>
+        </div>
+        <div
+          className="segmented-tabs settings-segment"
+          role="group"
+          aria-labelledby={titleId}
+          aria-describedby={hintId}
+        >
+          {REPLY_LANGUAGE_OPTIONS.map(({ language, translationLanguage, label }) => {
+            const active =
+              generation.language === language &&
+              (language === 'Chinese' || generation.translationLanguage === translationLanguage)
+            return (
+              <button
+                key={language}
+                type="button"
+                data-state={active ? 'active' : 'inactive'}
+                aria-pressed={active}
+                disabled={saving}
+                onClick={() => void selectLanguage(language, translationLanguage)}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      {problem && (
+        <p className="settings-error" role="alert">
+          {problem}
+        </p>
+      )}
+    </article>
+  )
+}
+
+function Preferences({ settings, client, focusReplyLanguage }) {
   const speech = settings?.speech
   const [speed, setSpeed] = useState(() => speech?.speed ?? DEFAULT_SPEECH_SPEED)
   const [pauseSeconds, setPauseSeconds] = useState(
@@ -222,6 +310,13 @@ function Preferences({ settings, client }) {
     <section aria-label="偏好">
       <h3>偏好</h3>
       <div className="settings-stack">
+        {settings.generation && (
+          <ReplyLanguagePreference
+            generation={settings.generation}
+            client={client}
+            focused={focusReplyLanguage}
+          />
+        )}
         <DisplayPreference
           display={settings.display}
           client={client}
@@ -341,6 +436,7 @@ function Application({ settings, client, focusTarget }) {
       <ApplicationUpdate
         preferences={settings?.downloads}
         client={client}
+        diagnosticsEnabled={Boolean(settings?.diagnostics?.enabled)}
         onMirrors={focusMirrorsSection}
       />
       <DownloadMirrors
@@ -405,7 +501,11 @@ function Application({ settings, client, focusTarget }) {
           )}
         </div>
       </section>
-      <Preferences settings={settings} client={client} />
+      <Preferences
+        settings={settings}
+        client={client}
+        focusReplyLanguage={focusTarget === 'reply-language'}
+      />
     </>
   )
 }
@@ -422,7 +522,8 @@ export function SettingsPanel({
   onDownload,
   onShowDownloads,
   onStorageDownloads,
-  onManageStoredCharacter
+  onManageStoredCharacter,
+  realScenarios
 }) {
   const initialSection = entry.section === 'mirrors' ? 'application' : entry.section
   const initialApplicationTarget =
@@ -435,7 +536,27 @@ export function SettingsPanel({
   const [resourceTarget, setResourceTarget] = useState(entry.target)
   const [applicationTarget, setApplicationTarget] = useState(initialApplicationTarget)
   const [menuContainer, setMenuContainer] = useState(null)
-  const title = sections.find((item) => item.id === section)?.name
+  const [diagEnabled, setDiagEnabled] = useState(Boolean(state.settings?.diagnostics?.enabled))
+  useEffect(() => {
+    let cancelled = false
+    client.diagnostics
+      .getState()
+      .then((info) => {
+        if (cancelled) return
+        setDiagEnabled(Boolean(info?.enabled))
+        if (!info?.enabled) {
+          setSection((current) => (current === 'diagnostics' ? 'application' : current))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [client, state.settings?.diagnostics?.enabled])
+  const visibleSections = diagEnabled
+    ? [...sections, { id: 'diagnostics', name: '开发者诊断', Icon: Bug }]
+    : sections
+  const title = visibleSections.find((item) => item.id === section)?.name
   useEffect(() => {
     if (section === 'resources') void setup.refreshManagedCatalog()
   }, [section, setup])
@@ -457,7 +578,7 @@ export function SettingsPanel({
           设置
         </h1>
         <nav aria-label="设置分类">
-          {sections.map(({ id, name, Icon }) => (
+          {visibleSections.map(({ id, name, Icon }) => (
             <button
               type="button"
               key={id}
@@ -538,6 +659,20 @@ export function SettingsPanel({
               chats={state.chats}
               characters={state.characters}
               currentId={state.target.chatId}
+            />
+          )}
+          {section === 'diagnostics' && diagEnabled && (
+            <DiagnosticsSettings
+              client={client}
+              settings={state.settings}
+              chats={state.chats}
+              currentChatId={state.target.chatId}
+              realScenarios={realScenarios}
+              onOpenChat={async (chatId, characterId) => {
+                await flow.refreshChats()
+                flow.select({ characterId, chatId, tab: 'single-character' })
+                onClose()
+              }}
             />
           )}
         </div>

@@ -24,7 +24,8 @@ export function weatherTool(settings, transport) {
         }
       })
     },
-    async (_, input, source, signal) => {
+    async ({ fixtures }, input, source, signal) => {
+      const fetcher = fixtures?.fetch ?? transport
       const options = (await settings.get()).tools.weather
       const city = input.city?.trim() || options.city.trim()
       let location
@@ -32,14 +33,14 @@ export function weatherTool(settings, transport) {
       if (city) {
         const url = new URL('https://geocoding-api.open-meteo.com/v1/search')
         url.search = new URLSearchParams({ name: city, count: '1', language: 'zh' }).toString()
-        const data = await fetchJson(transport, url, {}, signal)
+        const data = await fetchJson(fetcher, url, {}, signal)
         location = data.results?.[0]
         requireValue(location, 'weather_location_missing', '找不到该城市，请提供更明确的位置。')
         locationSource = input.city?.trim() ? 'argument' : 'configuration'
       } else {
         requireValue(options.ipLocation, 'weather_location_required', '请提供城市。')
         if (!cached || cached.expiresAt <= Date.now()) {
-          const data = await fetchJson(transport, 'https://ipwho.is/', {}, signal)
+          const data = await fetchJson(fetcher, 'https://ipwho.is/', {}, signal)
           requireValue(
             data.success === true,
             'weather_location_required',
@@ -70,7 +71,7 @@ export function weatherTool(settings, transport) {
           'temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m',
         timezone: 'auto'
       }).toString()
-      const data = await fetchJson(transport, url, {}, signal)
+      const data = await fetchJson(fetcher, url, {}, signal)
       requireValue(data.current && data.current_units, 'invalid_weather_response')
       return {
         city: location.name,

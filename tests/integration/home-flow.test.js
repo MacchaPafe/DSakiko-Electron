@@ -37,6 +37,27 @@ test('丢失首轮响应后重试同一意图，双击不重复发送，清空�
   expect(flow.input().chatId).toBeUndefined()
 })
 
+test('新对话关闭语音优先于角色默认值，并随首轮写入当前对话', async () => {
+  const { flow, client } = fixture()
+  expect(flow.replyVoiceEnabled(true)).toBe(true)
+  await flow.setReplyVoice(false)
+  expect(flow.replyVoiceEnabled(true)).toBe(false)
+  flow.newChat('anon')
+  expect(flow.replyVoiceEnabled(true)).toBe(true)
+  flow.newChat('sakiko')
+  flow.setDraft('你好')
+  client.conversations.createChatWithTurn
+    .mockRejectedValueOnce(Error('连接中断'))
+    .mockResolvedValue({ chatId: 'first' })
+  await flow.send()
+  await flow.send()
+  const [first, retry] = client.conversations.createChatWithTurn.mock.calls
+  expect(first).toEqual(retry)
+  expect(first[0].settings.speech).toEqual({ enabled: false })
+  flow.newChat('sakiko')
+  expect(flow.replyVoiceEnabled(true)).toBe(true)
+})
+
 test('新对话临时服装随首轮提交，重开时恢复默认，正式对话只更新当前人格的覆盖', async () => {
   const { flow, client } = fixture()
   const outfit = { id: 'stage', name: '演出服', presentation: { model: { id: 'asset' } } }

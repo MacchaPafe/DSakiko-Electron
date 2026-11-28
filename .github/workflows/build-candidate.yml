@@ -28,7 +28,6 @@ jobs:
       DSAKIKO_BUILTIN_CHARACTERS_URL: ${{ vars.DSAKIKO_BUILTIN_CHARACTERS_URL }}
       DSAKIKO_UPDATE_CDN_URL: ${{ vars.DSAKIKO_UPDATE_CDN_URL }}
       DSAKIKO_UPDATE_GITHUB_URL: https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/update-index/
-      DSAKIKO_VOICE_R2_URL: ${{ vars.DSAKIKO_UPDATE_CDN_URL }}models/character-voices/
       DSAKIKO_SPARKLE_PUBLIC_KEY: ${{ vars.DSAKIKO_SPARKLE_PUBLIC_KEY }}
       DSAKIKO_WINDOWS_UPDATE_PUBLIC_KEY: ${{ vars.DSAKIKO_WINDOWS_UPDATE_PUBLIC_KEY }}
       DSAKIKO_DOWNLOAD_TOKEN: ${{ secrets.DSAKIKO_DOWNLOAD_TOKEN }}

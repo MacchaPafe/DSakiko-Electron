@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef } from 'react'
 import { BackgroundPicker } from './BackgroundGallery.jsx'
 import {
   Image as Picture,
@@ -63,7 +63,6 @@ export function StageToolbar({
   initialAnchor,
   onPlace
 }) {
-  const [openFor, setOpenFor] = useState(null)
   const backgroundTrigger = useRef(null)
   const adjust = useRef(null)
   const toolbar = useRef(null)
@@ -76,8 +75,9 @@ export function StageToolbar({
   const id = useId()
   const backgroundOpen = background.open
   const closeBackground = background.close
+  const closeWardrobe = wardrobe?.close
   const suspended = background.suspended
-  const open = Boolean(!backgroundOpen && wardrobe && openFor === target)
+  const open = Boolean(!backgroundOpen && wardrobe?.open)
 
   useLayoutEffect(() => {
     const bar = toolbar.current
@@ -169,21 +169,26 @@ export function StageToolbar({
     const dialog = panel.current
     if (!dialog.contains(document.activeElement))
       (
-        dialog.querySelector('input[type="search"]') ?? dialog.querySelector('header button')
+        dialog.querySelector('[data-background-option][aria-pressed="true"]') ??
+        dialog.querySelector('[data-outfit-option][aria-pressed="true"]') ??
+        dialog.querySelector('[data-outfit-option][data-selected="true"]') ??
+        dialog.querySelector('[data-outfit-option]') ??
+        dialog.querySelector('input[type="search"]') ??
+        dialog.querySelector('header button')
       )?.focus()
 
     function dismissOutside(event) {
       // 打开上层对话框时保留背景面板，返回后可继续使用原来的搜索和滚动位置。
       if (backgroundOpen && event.target.closest('button[aria-haspopup="dialog"]')) return
       if (!dialog.contains(event.target) && !toolbar.current.contains(event.target)) {
-        setOpenFor(null)
+        closeWardrobe?.()
         closeBackground()
       }
     }
     function dismissOnEscape(event) {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault()
-      setOpenFor(null)
+      closeWardrobe?.()
       closeBackground()
       const button = backgroundOpen ? backgroundTrigger : trigger
       button.current?.focus()
@@ -194,7 +199,7 @@ export function StageToolbar({
       document.removeEventListener('pointerdown', dismissOutside)
       document.removeEventListener('keydown', dismissOnEscape)
     }
-  }, [open, backgroundOpen, suspended, closeBackground])
+  }, [open, backgroundOpen, suspended, closeBackground, closeWardrobe])
 
   const activeTheatrePanel = Boolean(theatre?.panel)
   const closeTheatrePanel = theatre?.setPanel
@@ -250,7 +255,6 @@ export function StageToolbar({
 
   function toggleBackground() {
     theatre?.setPanel(null)
-    setOpenFor(null)
     background.toggle()
   }
   function finishBackground() {
@@ -258,13 +262,13 @@ export function StageToolbar({
     backgroundTrigger.current?.focus()
   }
   function toggle() {
-    closeBackground()
     theatre?.setPanel(null)
-    setOpenFor(open ? null : target)
+    if (open) closeWardrobe()
+    else wardrobe?.show()
   }
 
   function close() {
-    setOpenFor(null)
+    closeWardrobe?.()
     trigger.current?.focus()
   }
 
@@ -275,7 +279,7 @@ export function StageToolbar({
 
   function toggleStagePanel() {
     closeBackground()
-    setOpenFor(null)
+    closeWardrobe?.()
     theatre.setPanel(theatre.panel ? null : 'position')
   }
 

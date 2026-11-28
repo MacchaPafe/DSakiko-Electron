@@ -124,6 +124,48 @@ test('首轮受理失败不产生空聊天，成功后重试复用同一轮', as
   expect(agent.run).toHaveBeenCalledTimes(1)
 })
 
+test('全局回复语言应用到新旧对话，已有台词和旧存档设置原样保留', async () => {
+  const { backend, chatId, agent } = await fixture()
+  await backend.conversations.patchSettings(chatId, {
+    generation: { language: 'Japanese', translationLanguage: 'Chinese', temperature: 0.5 }
+  })
+  const submission = { text: '你好', attachments: [] }
+  await backend.conversations.createTurn(chatId, submission, {
+    requestId: 'before-language-change'
+  })
+  await until(async () => !(await backend.conversations.getSnapshot(chatId)).activeTurnId)
+  const before = (await backend.conversations.getSnapshot(chatId)).chat.turns[0]
+  expect(agent.run.mock.lastCall[0].options).toMatchObject({
+    language: 'Japanese',
+    translationLanguage: 'Chinese'
+  })
+
+  await backend.settings.update({ generation: { language: 'Chinese', translationLanguage: null } })
+  await backend.conversations.createTurn(chatId, submission, { requestId: 'after-language-change' })
+  await until(async () => !(await backend.conversations.getSnapshot(chatId)).activeTurnId)
+  const { chat } = await backend.conversations.getSnapshot(chatId)
+  expect(chat.turns[0]).toEqual(before)
+  expect(chat.turns[1].meta.generation).toMatchObject({
+    language: 'Chinese',
+    translationLanguage: null,
+    temperature: 0.5
+  })
+  expect(chat.meta.settings.generation).toMatchObject({
+    language: 'Japanese',
+    translationLanguage: 'Chinese'
+  })
+  const { chatId: newChatId } = await backend.conversations.createChatWithTurn(
+    { title: '全中文首轮', characterIds: ['sakiko'], mode: 'single-character' },
+    submission,
+    { requestId: 'first-chinese-reply' }
+  )
+  await until(async () => !(await backend.conversations.getSnapshot(newChatId)).activeTurnId)
+  expect(agent.run.mock.lastCall[0].options).toMatchObject({
+    language: 'Chinese',
+    translationLanguage: null
+  })
+})
+
 test('删除角色后已受理轮次完成，历史保留原名，原 ID 恢复后可续聊', async () => {
   let finish
   const ready = new Promise((resolve) => {

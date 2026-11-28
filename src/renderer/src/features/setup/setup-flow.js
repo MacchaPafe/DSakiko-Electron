@@ -1,7 +1,7 @@
 /**
  * @typedef {import('../../../../shared/contracts/setup.js').SetupSnapshot} SetupSnapshot
  * @typedef {{id: string, name: string, ready: boolean, available: boolean, sizeKnown: boolean, downloadBytes: number, accelerator?: 'cpu'|'cuda', requiresSelection?: string|null, unavailableReason: string|null}} ResourceOption
- * @typedef {{groups: Array<{id: string, options: ResourceOption[]}>, selectionDownloadBytes: number|null, accelerator?: 'cpu'|'cuda'}} ResourceCatalog
+ * @typedef {{groups: Array<{id: string, options: ResourceOption[]}>, selectionDownloadBytes: number|null, accelerator?: 'cpu'|'cuda', refreshProblem?: import('../../../../shared/contracts/common.js').Problem}} ResourceCatalog
  * @typedef {object} SetupFlowState
  * @property {'loading'|'welcome'|'legacy'|'import'|'resources'|'download'|'home'|'error'} view 当前页面；快速开始返回前需确认后端撤回准备身份。
  * @property {boolean} restoringHome 启动时直接恢复已初始化的主页。
@@ -192,7 +192,8 @@ export class SetupFlow {
     this.update({ catalogLoading: true, catalogProblem: null, refreshing: refresh })
     try {
       const catalog = await this.client.setup.getCatalog({ selection, refresh })
-      if (this.current(generation) && revision === this.catalogRevision) this.update({ catalog })
+      if (this.current(generation) && revision === this.catalogRevision)
+        this.update({ catalog, catalogProblem: catalog.refreshProblem?.message ?? null })
     } catch (error) {
       if (this.current(generation) && revision === this.catalogRevision)
         this.update({ catalogProblem: error.message || '无法读取资源目录，请重试。' })
@@ -242,7 +243,11 @@ export class SetupFlow {
         if (isCurrent() && checkOnline) {
           this.managedCheckedAt = Date.now()
           const value = await this.client.setup.getCatalog({ managed: true, refresh: true })
-          if (isCurrent()) this.update({ managedCatalog: value })
+          if (isCurrent())
+            this.update({
+              managedCatalog: value,
+              managedCatalogProblem: value.refreshProblem?.message ?? null
+            })
         }
       } catch (error) {
         if (isCurrent()) this.update({ managedCatalogProblem: error.message })

@@ -1,11 +1,13 @@
 import { defaultToolNames, webConflict } from '../../../../shared/tool-options.js'
 import { AttachmentDraft } from './attachments.js'
 import { uiPreferences } from '../../host/ui-preferences.js'
+import { slashCommandQuery, unescapeSlashMessage } from '../chat/slash-command.js'
+import { diagnosticCommandQuery, unescapeDiagnosticMessage } from '../chat/diagnostic-command.js'
 
 /** @typedef {{characterId: string|null, chatId: string|null, tab: 'single-character'|'scripted-dialogue'}} HomeTarget 稳定导航身份，与尚未创建的聊天草稿分离。 */
-/** @typedef {{connectionId: string, modelId: string}} ModelSelection 可持久化的自有模型选择。 */
+/** @typedef {{connectionId: string, modelId: string}} ModelSelection 连接与模型的配对标识。 */
 /** @typedef {{formId: string, model: import('../../../../shared/contracts/characters.js').CharacterModel | null}} DraftOutfit 尚未建立对话时选中的舞台服装。 */
-/** @typedef {{text: string, pending: boolean, intent: object|null, chatId?: string, model?: ModelSelection|null, outfit?: DraftOutfit|null, userPersonaId?: string|null}} InputSession 单次应用内的草稿和可重试发送意图。 */
+/** @typedef {{text: string, pending: boolean, intent: object|null, chatId?: string, model?: ModelSelection|null, outfit?: DraftOutfit|null, userPersonaId?: string|null, speechEnabled?: boolean, savingReplyVoice?: boolean}} InputSession 单次应用内的草稿和可重试发送意图。 */
 /**
  * @typedef {object} HomeState 页面只读快照；草稿不写入导航存储。
  * @property {boolean} loading 初次读取尚未完成。
@@ -335,20 +337,54 @@ export class HomeFlow {
       defaultToolNames(this.state.target.tab)
     )
   }
+  /** @param {boolean} autoEnabled 当前人格是否默认启用语音。 @returns {boolean} 当前对话的合成偏好。 */
+  replyVoiceEnabled(autoEnabled) {
+    return (
+      this.input().speechEnabled ??
+      this.state.snapshot?.chat.meta.settings.speech?.enabled ??
+      Boolean(this.state.settings?.speech?.enabled || autoEnabled)
+    )
+  }
+
+  /** @param {boolean} enabled 下一轮是否自动合成。 @returns {Promise<void>} 已保存到当前对话或首轮草稿。 */
+  setReplyVoice = async (enabled) => {
+    const { chatId } = this.state.target
+    const input = this.input()
+    if (input.pending || input.savingReplyVoice) return
+    if (!chatId) {
+      input.speechEnabled = enabled
+      this.update({ problem: null })
+      return
+    }
+    input.savingReplyVoice = true
+    this.update({ problem: null })
+    try {
+      await this.client.conversations.patchSettings(chatId, { speech: { enabled } })
+      await this.refreshSnapshot(chatId)
+    } finally {
+      delete input.savingReplyVoice
+      if (this.input() === input) this.update({})
+    }
+  }
+
+  /** 只接收当前会话的版本，避免一次查询覆盖更新的观察快照。 */
+  async refreshSnapshot(chatId) {
+    if (this.state.target.chatId !== chatId) return
+    const snapshot = await this.client.conversations.getSnapshot(chatId)
+    if (
+      this.state.target.chatId === chatId &&
+      snapshot.revision >= (this.state.snapshot?.revision ?? 0)
+    )
+      this.update({ snapshot })
+  }
+
   /** 连续点击按顺序保存，读取已提交版本后才撤下对应的乐观显示。 */
   async saveToolPreference(input, id, save, finish) {
     const task = (input.savingPreferences ?? Promise.resolve()).catch(() => {}).then(save)
     input.savingPreferences = task
     try {
       await task
-      if (this.state.target.chatId === id) {
-        const snapshot = await this.client.conversations.getSnapshot(id)
-        if (
-          this.state.target.chatId === id &&
-          snapshot.revision >= (this.state.snapshot?.revision ?? 0)
-        )
-          this.update({ snapshot })
-      }
+      await this.refreshSnapshot(id)
     } catch (error) {
       if (this.state.target.chatId === id) this.update({ problem: error.message })
     } finally {
@@ -374,7 +410,7 @@ export class HomeFlow {
   }
   reasoningState() {
     const state = this.state
-    const selected = selectedModel(state)
+    const selected = state.snapshot?.diagnosticConnection ?? selectedModel(state)
     const model = (state.reasoningModels ?? []).find((m) =>
       selected
         ? m.connectionId === selected.connectionId && m.modelId === selected.modelId
@@ -408,6 +444,12 @@ export class HomeFlow {
     this.input().text = text
     this.update({ draft: text })
   }
+  /** @param {InputSession} input 命令选中时的原始草稿。 @param {string} text 选中时的查询。 @returns {void} 仅清除原查询，保留该会话的附件和执行期间的新输入。 */
+  consumeCommandText(input, text) {
+    if (input.text !== text) return
+    input.text = ''
+    if (input === this.input()) this.update({ draft: '' })
+  }
   recentModel() {
     try {
       const value = JSON.parse(this.storage?.getItem(RECENT_MODEL_KEY) ?? 'null')
@@ -421,10 +463,21 @@ export class HomeFlow {
     )
   }
 
-  /** @param {ModelSelection} model 新选中的连接与模型。 @returns {Promise<void>} 成功选择才更新下次新对话的默认项。 */
-  chooseModel = async (model) => {
-    const target = this.state.target
-    if (!modelExists(this.state.connections, model)) return
+  /**
+   * @param {ModelSelection} model 新选中的连接与模型。
+   * @param {ModelSelection | null} [fakeConnection] 当前选择器提供的临时诊断连接。
+   * @returns {Promise<void>} 自有模型成功选择后更新下次新对话的默认项。
+   */
+  chooseModel = async (model, fakeConnection = null) => {
+    const { target, snapshot, connections } = this.state
+    const isFake =
+      fakeConnection?.connectionId === model.connectionId &&
+      fakeConnection.modelId === model.modelId
+    if (isFake) {
+      if (!target.chatId || snapshot?.chat.meta.extensions?.diagnostic !== true) return
+    } else if (!modelExists(connections, model)) {
+      return
+    }
     try {
       if (target.chatId)
         await this.client.conversations.patchSettings(target.chatId, { generation: model })
@@ -433,6 +486,7 @@ export class HomeFlow {
         draft.model = model
         if (this.state.target === target) this.update({ draftModel: model })
       }
+      if (isFake) return
       try {
         this.storage?.setItem(RECENT_MODEL_KEY, JSON.stringify(model))
       } catch {
@@ -548,13 +602,17 @@ export class HomeFlow {
     input.text += input.text && !/\s$/.test(input.text) ? '\n' + text : text
     if (input === this.input()) this.update({ draft: input.text })
   }
-  /** @param {(chatId: string) => void} [onAccepted] 确认受理后通知舞台。 @returns {Promise<void>} 失败重试复用业务身份，迟到响应仅修改原会话。 */
-  send = async (onAccepted) => {
+  /** @param {(chatId: string) => void} [onAccepted] 确认受理后通知舞台。 @param {boolean} [diagnosticCommands] 当前是否使用美元命令。 @returns {Promise<void>} 失败重试复用业务身份，迟到响应仅修改原会话。 */
+  send = async (onAccepted, diagnosticCommands = false) => {
     const target = { ...this.state.target }
     const input = this.input(target)
+    const draft = input.text
     if (
       input.pending ||
-      (!input.text.trim() && !input.attachments.items.length) ||
+      input.savingReplyVoice ||
+      slashCommandQuery(draft) !== null ||
+      (diagnosticCommands && diagnosticCommandQuery(draft) !== null) ||
+      (!draft.trim() && !input.attachments.items.length) ||
       input.attachments.items.some((item) => item.state !== 'ready') ||
       this.reasoningState().conflict ||
       target.tab !== 'single-character' ||
@@ -568,9 +626,12 @@ export class HomeFlow {
       input.tools,
       input.reasoningProfiles,
       input.userPersonaId ?? null,
-      input.background?.id ?? null
+      input.background?.id ?? null,
+      input.speechEnabled
     ])
-    const text = input.text
+    const text = diagnosticCommands
+      ? unescapeDiagnosticMessage(unescapeSlashMessage(draft))
+      : unescapeSlashMessage(draft)
     let chatId = input.chatId ?? target.chatId
     const draftModel = chatId ? null : validUserSelection(this.state.connections, input.model)
     const model = draftModel ?? selectedModel(this.state)
@@ -620,6 +681,7 @@ export class HomeFlow {
         if (intent.background) settings.presentation = { background: intent.background }
         if (input.tools) settings.tools = { enabled: input.tools }
         if (input.reasoningProfiles) settings.reasoningProfiles = { ...input.reasoningProfiles }
+        if (input.speechEnabled !== undefined) settings.speech = { enabled: input.speechEnabled }
         if (intent.model) settings.generation = intent.model
         if (intent.outfit) {
           const { formId } = intent.outfit
@@ -646,11 +708,12 @@ export class HomeFlow {
         delete input.userPersonaId
         delete input.tools
         delete input.reasoningProfiles
+        delete input.speechEnabled
       }
       input.chatId = chatId
       input.model = null
       input.outfit = null
-      if (input.text === text) input.text = ''
+      if (input.text === draft) input.text = ''
       input.intent = null
       input.pending = false
       this.inputs.set('chat:' + chatId, input)
@@ -736,7 +799,9 @@ export class HomeFlow {
 
 /** @param {object} state 主页快照。 @returns {boolean} 当前选择是否指向确实存在的连接和模型；不推断凭据或网络可用性。 */
 export function hasConnection(state) {
-  return Boolean(state.builtinConnection || modelExists(state.connections, selectedModel(state)))
+  const builtin =
+    state.builtinConnection && state.snapshot?.chat.meta.extensions?.diagnostic !== true
+  return Boolean(builtin || modelExists(state.connections, selectedModel(state)))
 }
 
 function modelExists(connections, pair) {
@@ -790,7 +855,8 @@ export function selectedModel(state) {
   const chat = state.snapshot?.chat
   if (!chat) return null
   const generation = chat.meta.settings.generation
-  if (chat.meta.extensions?.pythonImport) return validUserSelection(state.connections, generation)
+  if (chat.meta.extensions?.pythonImport || chat.meta.extensions?.diagnostic)
+    return validUserSelection(state.connections, generation)
   const selection = generation.connectionId ? generation : state.settings?.generation
   return validUserSelection(state.connections, selection) ?? firstAvailableModel(state.connections)
 }

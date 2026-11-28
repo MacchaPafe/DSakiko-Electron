@@ -370,9 +370,13 @@ test('示例遵守实际翻译和 v2/v3 协议；角色名称映射到冻结的�
     expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
   }
   const input = request('v2')
+  input.options.language = 'Chinese'
   input.options.translationLanguage = null
   const output = example(await agent.messages(input))
-  expect(output.lines[0].translation).toBeNull()
+  expect(output.lines[0]).toMatchObject({ text: '很高兴又见到你。', translation: null })
+  const duplicateTranslation = structuredClone(output)
+  duplicateTranslation.lines[0].translation = duplicateTranslation.lines[0].text
+  expect(() => agent.lines(JSON.stringify(duplicateTranslation), input)).toThrow()
   output.lines[0].performance = { motion: 'old-v3-motion', expression: 'old-v3-expression' }
   expect(agent.lines(JSON.stringify(output), input)[0].performance).toEqual({
     motion: 'auto',

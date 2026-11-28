@@ -42,7 +42,16 @@ function generationForChat(global, chat, overrides) {
     delete defaults.connectionId
     delete defaults.modelId
   }
-  return merge(defaults, chat.meta.settings.generation, overrides)
+  // 回复语言随全局设置更新，旧对话存档里的语言覆盖无需迁移。
+  return merge(
+    defaults,
+    chat.meta.settings.generation,
+    {
+      language: global.language,
+      translationLanguage: global.language === 'Chinese' ? null : global.translationLanguage
+    },
+    overrides
+  )
 }
 
 /** @typedef {import('../../shared/contracts/conversation.js').UserSubmission} UserSubmission */
@@ -140,7 +149,8 @@ export class Conversations {
     tools,
     access,
     remoteFiles,
-    setup
+    setup,
+    diagnostics = null
   }) {
     Object.assign(this, {
       store,
@@ -151,10 +161,14 @@ export class Conversations {
       performance,
       assets,
       tools,
-      access
+      access,
+      diagnostics
     })
     /** @type {Map<string, ConversationState>} */
     this.states = new Map()
+    /** @type {Map<string, { connectionId: string, modelId: string }>} 仅驻留内存的诊断临时连接绑定，绝不写入会话存档。 */
+    this.diagnosticBindings = new Map()
+    this.diagnosticOrigins = new Map()
     this.remoteFiles = remoteFiles
     this.setup = setup
     this.loading = new Map()
@@ -265,6 +279,7 @@ export class Conversations {
   async migrateModelSelection(chat) {
     const local = chat.meta.settings.generation
     if (
+      chat.meta.extensions.diagnostic === true ||
       chat.meta.extensions.modelSelectionVersion ||
       local.connectionId ||
       local.modelId ||
@@ -473,6 +488,7 @@ export class Conversations {
       presentation: { sequenceId: state.sequenceId, lines: [...state.guides.values()].map(copy) },
       audioProblems: copy(state.audioProblems),
       synthesizingLines: [...state.audioTokens.keys()],
+      diagnosticConnection: this.diagnosticBindings.get(state.chat.id) ?? null,
       problem: copy(state.problem)
     }
   }
@@ -729,10 +745,65 @@ export class Conversations {
       const speech = speechForChat(global.speech, chat, options.speech)
       generationOptions(generation)
       speechOptions(speech)
-      const connection = await this.settings.resolveConnection(generation, { allowBuiltin: true })
-      if (connection.connectionId && connection.modelId) {
-        generation.connectionId = connection.connectionId
-        generation.modelId = connection.modelId
+      const diagBinding = this.diagnosticBindings.get(chat.id)
+      const wantsFake =
+        Boolean(diagBinding) ||
+        (typeof generation.connectionId === 'string' &&
+          generation.connectionId.startsWith('diag-fake-'))
+      let connection
+      let fakeBinding = null
+      if (wantsFake) {
+        requireValue(
+          chat.meta.extensions?.diagnostic === true,
+          'invalid_connection',
+          '普通对话不允许使用 Fake 诊断连接。'
+        )
+        const fakeServer = this.diagnostics?.fakeServer
+        requireValue(fakeServer, 'fake_server_unavailable', '当前构建不包含 Fake 诊断服务。')
+        await this.diagnostics.requireEnabled()
+        const targetConnId = diagBinding?.connectionId ?? generation.connectionId
+        const targetModelId = diagBinding?.modelId ?? generation.modelId
+        const status = fakeServer.getStatus()
+        const protocol = fakeServer.connectionProtocol(targetConnId, targetModelId)
+        requireValue(
+          protocol,
+          'fake_connection_expired',
+          'Fake 诊断服务已停止或临时连接已失效，请重新启动并选择新的临时连接。'
+        )
+        fakeBinding = { connectionId: targetConnId, modelId: targetModelId }
+        connection = {
+          connectionId: targetConnId,
+          connectionName: 'Fake 诊断服务（临时）',
+          provider: protocol === 'responses' ? 'responses-compatible' : 'openai-compatible',
+          protocol,
+          behavior: 'generic',
+          baseUrl: status.baseUrl,
+          modelId: targetModelId,
+          attachmentTransport: 'inline',
+          credentialScope: `fake-diag:${targetConnId}`,
+          capabilities: {
+            contextTokens: 32000,
+            contextSource: 'declared',
+            reasoning: { status: 'unsupported', source: 'declared' },
+            reasoningEfforts: [],
+            images: { status: 'unsupported', source: 'declared' },
+            files: { status: 'unsupported', source: 'declared' }
+          }
+        }
+        generation.connectionId = targetConnId
+        generation.modelId = targetModelId
+      } else {
+        const fakeChat = chat.meta.extensions?.diagnostic === true
+        requireValue(
+          !fakeChat || chat.meta.settings.generation.connectionId,
+          'diagnostic_connection_required',
+          '请先在诊断会话中选择当前 Fake 连接或明确选择一个已配置的模型。'
+        )
+        connection = await this.settings.resolveConnection(generation, { allowBuiltin: !fakeChat })
+        if (connection.connectionId && connection.modelId) {
+          generation.connectionId = connection.connectionId
+          generation.modelId = connection.modelId
+        }
       }
       const profile =
         chat.meta.settings.reasoningProfiles?.[
@@ -801,7 +872,8 @@ export class Conversations {
         ...chat.meta.settings.tools,
         enabled: chat.meta.settings.tools.enabled.filter((name) => !excluded.has(name))
       }
-      const tools = await this.tools.resolve(chat.id, selection, this.access, null)
+      const fixtures = fakeBinding ? this.diagnostics.fakeServer.toolFixtures : null
+      const tools = await this.tools.resolve(chat.id, selection, this.access, null, fixtures)
       const resolvedOptions = copy(generation)
       if (
         connection.capabilities?.reasoning?.status !== 'supported' &&
@@ -866,7 +938,8 @@ export class Conversations {
         voicedCharacters,
         scene,
         inspection,
-        resourceOwner
+        resourceOwner,
+        fakeBinding
       }
     } catch (error) {
       await this.assets.releaseWhenPossible(resourceOwner)
@@ -934,11 +1007,82 @@ export class Conversations {
       if (wholeScript) candidate.turns = []
       else candidate.turns.pop()
     }
+    const reminderCall = delivery
+      ? Object.entries(candidate.meta.extensions.reminderCalls ?? {}).find(
+          ([, id]) => id === delivery
+        )?.[0]
+      : null
+    const sourceTurnId =
+      replaceId ??
+      (input?.source.kind === 'async'
+        ? input.results[0]?.sourceTurnId
+        : reminderCall?.split(':')[0])
+    const origin = this.diagnosticOrigins.get(candidate.id)?.get(sourceTurnId)
+    const selectedFake = this.diagnosticBindings.get(candidate.id)
+    if (origin) {
+      requireValue(
+        selectedFake?.connectionId === origin.connectionId &&
+          selectedFake.modelId === origin.modelId,
+        'fake_connection_expired',
+        '原诊断连接已失效，本次续答未发送。'
+      )
+    } else if (automatic && candidate.meta.extensions?.diagnostic) {
+      requireValue(selectedFake, 'fake_connection_expired', '请先为诊断续答选择当前 Fake 连接。')
+    }
     const prepared = await this.prepare(candidate, input, options)
     let accepted = false
+    let diagHandle = null
+    let fakeSession = null
     try {
+      if (prepared.fakeBinding) {
+        fakeSession = this.diagnostics.fakeServer.consumeForRun({
+          chatId: state.chat.id,
+          ...prepared.fakeBinding,
+          runId: uuid(),
+          automatic,
+          origin,
+          consumePending: !automatic && !replaceId && input?.source.kind === 'manual'
+        })
+        prepared.request.connection = fakeSession.connection
+        prepared.request.transport = fakeSession.transport
+        prepared.request.secretOverride = fakeSession.secret
+        prepared.request.streaming = fakeSession.streaming
+        if (fakeSession.compressionThresholdTokens)
+          prepared.request.options.compression = {
+            enabled: true,
+            retainedTurns: 1,
+            thresholdTokens: fakeSession.compressionThresholdTokens
+          }
+        if (fakeSession.scenarioId === 'disabled_tool')
+          prepared.request.tools = prepared.request.tools.filter(
+            ({ name }) => name !== 'export_document'
+          )
+      }
+      diagHandle = this.diagnostics
+        ? await this.diagnostics.beginRun({
+            chatId: state.chat.id,
+            kind: 'turn',
+            connectionName:
+              prepared.request.connection.connectionName ??
+              prepared.request.connection.connectionId,
+            connectionId: prepared.request.connection.connectionId,
+            modelId: prepared.request.connection.modelId,
+            protocol: prepared.request.connection.protocol,
+            declaredTools: (prepared.request.toolDefinitions ?? prepared.request.tools).map(
+              (tool) => tool.name
+            ),
+            allowedTools: prepared.request.tools.map((tool) => tool.name),
+            initialEvents: replaceId ? ['history_edited'] : []
+          })
+        : null
+      const diagCallback = diagHandle
+        ? {
+            captureEnabled: diagHandle.captureEnabled,
+            recordStep: (step) => this.diagnostics.recordStep(diagHandle, step)
+          }
+        : null
       let compressionProblem = null
-      const compression = prepared.generation.compression
+      const compression = prepared.request.options.compression
       if (
         compression.enabled &&
         (prepared.inspection.fit === 'over-budget' ||
@@ -948,11 +1092,17 @@ export class Conversations {
         const count = candidate.turns.length - Math.max(1, compression.retainedTurns)
         if (count > 0) {
           try {
-            const result = await this.agent.compress({
-              history: this.history({ ...candidate, turns: candidate.turns.slice(0, count) }),
-              options: prepared.generation,
-              connection: prepared.request.connection
-            })
+            const result = await this.agent.compress(
+              {
+                history: this.history({ ...candidate, turns: candidate.turns.slice(0, count) }),
+                options: prepared.generation,
+                connection: prepared.request.connection,
+                transport: prepared.request.transport ?? null,
+                secretOverride: prepared.request.secretOverride ?? null,
+                diagnostics: diagCallback
+              },
+              fakeSession?.controller.signal
+            )
             const covered = candidate.turns[count - 1]
             covered.messages = covered.messages.filter((message) => message.kind !== 'abstract')
             covered.messages.push({
@@ -961,6 +1111,7 @@ export class Conversations {
               text: result.text,
               extensions: {}
             })
+            this.diagnostics?.addEvent(diagHandle, 'history_compressed')
             prepared.request.history = this.history(candidate)
             prepared.inspection = await this.agent.inspectContext(prepared.request)
           } catch (error) {
@@ -978,13 +1129,18 @@ export class Conversations {
         '必需上下文超出预算。'
       )
       const turnId = uuid()
+      fakeSession?.controller.signal.throwIfAborted()
       prepared.request.turnId = turnId
+      this.diagnostics?.attachTurn(diagHandle, turnId)
+      const storedGeneration = prepared.fakeBinding
+        ? { ...copy(prepared.generation), connectionId: undefined, modelId: undefined }
+        : prepared.generation
       const turn = {
         id: turnId,
         input: input ? { kind: 'message', messageId: input.id } : { kind: 'scenario' },
         meta: {
           requestId: options.requestId,
-          generation: prepared.generation,
+          generation: storedGeneration,
           speech: prepared.speech,
           scenario: copy(candidate.meta.settings.scenario),
           characters: copy(candidate.meta.settings.characters),
@@ -1026,6 +1182,14 @@ export class Conversations {
         candidate.meta.settings.characters
       )
       state.chat = saved
+      if (fakeSession) {
+        fakeSession.accept()
+        if (!this.diagnosticOrigins.has(candidate.id))
+          this.diagnosticOrigins.set(candidate.id, new Map())
+        const origins = this.diagnosticOrigins.get(candidate.id)
+        if (replaceId) origins.delete(replaceId)
+        origins.set(turnId, { ...prepared.fakeBinding, scenarioId: fakeSession.scenarioId })
+      }
       await this.assets
         .replaceReferences(state.resourceOwner, extractAssetReferences(saved))
         .catch((error) => this.assets.reportMaintenance(error))
@@ -1044,11 +1208,14 @@ export class Conversations {
         group: state.group,
         execution,
         activity: 'generating',
-        controller: new AbortController(),
+        controller: fakeSession?.controller ?? new AbortController(),
         guides: [],
         speechTasks: [],
         pending: [],
-        prepared
+        prepared,
+        diagHandle,
+        diagCallback,
+        fakeRelease: fakeSession?.release ?? null
       }
       state.executions.set(turnId, execution)
       state.active = run
@@ -1067,7 +1234,11 @@ export class Conversations {
         })
       return turnId
     } finally {
-      if (!accepted) await this.assets.releaseWhenPossible(prepared.resourceOwner)
+      if (!accepted) {
+        this.diagnostics?.finishRun(diagHandle, 'failed')
+        fakeSession?.release?.()
+        await this.assets.releaseWhenPossible(prepared.resourceOwner)
+      }
     }
   }
 
@@ -1084,7 +1255,10 @@ export class Conversations {
       // 在对话串行队列之外等待耗时的模型生成，仅在收到增量响应或工具结果回调时进入队列更新状态，防止长任务占住队列导致 stopTurn 无法执行。
       const result = await abortable(
         this.agent.run(
-          run.prepared.request,
+          {
+            ...run.prepared.request,
+            diagnostics: run.diagCallback ?? null
+          },
           {
             onResponse: (update) =>
               this.queue.run(state.chat.id, () => this.acceptResponse(state, run, update)),
@@ -1149,6 +1323,13 @@ export class Conversations {
       await Promise.allSettled(run.pending)
       await Promise.allSettled(run.guides.map((id) => this.performance.waitForGuideFinish(id)))
     } finally {
+      const diagStatus = run.controller.signal.aborted
+        ? 'cancelled'
+        : run.execution.state === 'terminated'
+          ? 'failed'
+          : 'completed'
+      this.diagnostics?.finishRun(run.diagHandle, diagStatus)
+      run.fakeRelease?.()
       await this.queue.run(state.chat.id, async () => {
         if (run.execution.state === 'running') run.execution.state = 'finished'
         run.execution.phase = null
@@ -1992,7 +2173,7 @@ export class Conversations {
           options.settings
         ),
         reminders: [],
-        extensions: {}
+        extensions: options.diagnostic ? { diagnostic: true } : {}
       },
       turns: []
     }
@@ -2442,6 +2623,7 @@ export class Conversations {
     const state = await this.state(chatId)
     let request
     let throughTurnId
+    let fakeSession
     await this.queue.run(chatId, async () => {
       this.assertIdle(state)
       requireParticipants(await this.checkParticipants(state.chat))
@@ -2450,23 +2632,64 @@ export class Conversations {
       const count = state.chat.turns.length - Math.max(1, generation.compression.retainedTurns)
       requireValue(count > 0, 'nothing_to_compress')
       throughTurnId = state.chat.turns[count - 1].id
+      const binding = this.diagnosticBindings.get(chatId)
+      if (binding) {
+        await this.diagnostics.requireEnabled()
+        fakeSession = this.diagnostics.fakeServer.consumeForRun({
+          chatId,
+          ...binding,
+          runId: uuid(),
+          consumePending: false
+        })
+      }
       request = {
         history: this.history({ ...state.chat, turns: state.chat.turns.slice(0, count) }),
-        options: generation,
-        connection: await this.settings.resolveConnection(generation)
+        options: fakeSession
+          ? { ...generation, reasoning: { enabled: false, effort: null, modelDefault: true } }
+          : generation,
+        connection: fakeSession?.connection ?? (await this.settings.resolveConnection(generation)),
+        transport: fakeSession?.transport,
+        secretOverride: fakeSession?.secret
       }
       state.compressing = true
       this.publish(state)
     })
+    let diagHandle = null
+    let diagStatus = 'completed'
     try {
-      const result = await this.agent.compress(request)
+      diagHandle = this.diagnostics
+        ? await this.diagnostics.beginRun({
+            chatId,
+            kind: 'manual-summary',
+            connectionName: request.connection.connectionName ?? request.connection.connectionId,
+            connectionId: request.connection.connectionId,
+            modelId: request.connection.modelId,
+            protocol: request.connection.protocol
+          })
+        : null
+      const diagCallback = diagHandle
+        ? {
+            captureEnabled: diagHandle.captureEnabled,
+            recordStep: (step) => this.diagnostics.recordStep(diagHandle, step)
+          }
+        : null
+      const result = await this.agent.compress(
+        { ...request, diagnostics: diagCallback },
+        fakeSession?.controller.signal
+      )
       await this.queue.run(chatId, async () => {
+        fakeSession?.controller.signal.throwIfAborted()
         const turn = state.chat.turns.find((item) => item.id === throughTurnId)
         turn.messages = turn.messages.filter((message) => message.kind !== 'abstract')
         turn.messages.push({ id: uuid(), kind: 'abstract', text: result.text, extensions: {} })
         await this.persist(state)
       })
+    } catch (error) {
+      diagStatus = error?.name === 'AbortError' ? 'cancelled' : 'failed'
+      throw error
     } finally {
+      this.diagnostics?.finishRun(diagHandle, diagStatus)
+      fakeSession?.release()
       await this.queue.run(chatId, async () => {
         state.compressing = false
         this.publish(state)
@@ -2713,6 +2936,40 @@ export class Conversations {
         'invalid_settings',
         '连接和模型必须一起选择。'
       )
+    const isFakeSelection =
+      selectsModel &&
+      !resetsModel &&
+      typeof selected.connectionId === 'string' &&
+      selected.connectionId.startsWith('diag-fake-')
+    if (isFakeSelection) {
+      await this.queue.run(chatId, async () => {
+        const state = await this.state(chatId)
+        requireValue(
+          state.chat.meta.extensions?.diagnostic === true,
+          'invalid_connection',
+          '普通对话不允许选择 Fake 诊断连接。'
+        )
+        await this.diagnostics?.requireEnabled()
+        const status = this.diagnostics?.fakeServer?.connectionProtocol(
+          selected.connectionId,
+          selected.modelId
+        )
+        requireValue(status, 'fake_connection_expired', 'Fake 诊断连接不可用或已过期。')
+        // 临时连接仅驻留内存，绝不写入会话存档。
+        const previous = this.diagnosticBindings.get(chatId)
+        if (
+          previous &&
+          (previous.connectionId !== selected.connectionId || previous.modelId !== selected.modelId)
+        )
+          this.diagnostics.fakeServer.clearPendingForChat(chatId)
+        this.diagnosticBindings.set(chatId, {
+          connectionId: selected.connectionId,
+          modelId: selected.modelId
+        })
+        this.publish(state)
+      })
+      return
+    }
     await this.update(chatId, async (chat) => {
       const next = merge(chat.meta.settings, changes)
       if (resetsModel) {
@@ -2722,7 +2979,11 @@ export class Conversations {
       generationOptions(next.generation)
       speechOptions(next.speech)
       if (selectsModel && !resetsModel) await this.settings.assertUserSelection(next.generation)
-      if (selectsModel) chat.meta.extensions.modelSelectionVersion = 1
+      if (selectsModel) {
+        this.diagnosticBindings.delete(chatId)
+        this.diagnostics?.fakeServer?.clearPendingForChat?.(chatId)
+        chat.meta.extensions.modelSelectionVersion = 1
+      }
       if (changes.tools) {
         fields(changes.tools, Object.keys(defaults.tools))
         await this.tools.resolve(chatId, next.tools, this.access, null)
@@ -3009,6 +3270,9 @@ export class Conversations {
       state.audioTokens.clear()
       state.group = null
       state.pending = []
+      this.diagnosticBindings.delete(chatId)
+      this.diagnosticOrigins.delete(chatId)
+      this.diagnostics?.clearChat(chatId)
       this.states.delete(chatId)
       await this.performance
         .closeSequence(state.sequenceId)

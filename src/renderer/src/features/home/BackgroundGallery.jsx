@@ -278,9 +278,20 @@ function navigateGrid(event) {
     return
   if (index < 0 && event.key !== 'ArrowDown') return
   event.preventDefault()
-  buttons[
-    Math.max(0, Math.min(buttons.length - 1, index < 0 ? 0 : index + offsets[event.key]))
-  ]?.focus()
+  // 在首行卡片按上方向键时回到搜索框，方便纯键盘筛选。
+  if (index >= 0 && event.key === 'ArrowUp' && index < columns) {
+    const search = event.currentTarget.querySelector('input[type="search"]')
+    if (search) {
+      search.focus()
+      return
+    }
+  }
+  const target =
+    buttons[Math.max(0, Math.min(buttons.length - 1, index < 0 ? 0 : index + offsets[event.key]))]
+  if (target) {
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'nearest' })
+  }
 }
 
 /** @param {object} props 当前舞台、图库和浮窗操作。 @returns {import('react').ReactElement} 已下载背景的快捷面板。 */
@@ -301,10 +312,28 @@ export function BackgroundPicker({
   const preview = useBackgroundPreview(onPreview, !suspended && !saving, current, query)
   const manageButton = useRef(null)
   const wasSuspended = useRef(false)
+  const initialFocusDone = useRef(false)
+  const currentId = current?.id ?? null
   useEffect(() => {
     if (!suspended && wasSuspended.current) manageButton.current?.focus({ preventScroll: true })
     wasSuspended.current = suspended
   }, [suspended])
+  useLayoutEffect(() => {
+    if (suspended || initialFocusDone.current) return
+    // 当前对话使用自定义背景时，等已下载列表返回后再把默认焦点放到对应卡片。
+    if (currentId && !items) return
+    initialFocusDone.current = true
+    if (query) return
+    const dialog = panelRef?.current
+    if (!dialog) return
+    const target =
+      dialog.querySelector('[data-background-option][aria-pressed="true"]') ??
+      dialog.querySelector('[data-background-option]')
+    if (target) {
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: 'nearest' })
+    }
+  }, [suspended, items, currentId, panelRef, query])
   async function apply(asset) {
     preview.cancel()
     setSaving(true)

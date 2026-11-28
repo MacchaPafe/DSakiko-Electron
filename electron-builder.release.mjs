@@ -8,7 +8,7 @@ import { sparkleBuilderConfig } from 'electron-sparkle-updater/builder'
 const macBuild =
   process.argv.includes('--mac') ||
   (!process.argv.includes('--win') && process.platform === 'darwin')
-const url = process.env.DSAKIKO_UPDATE_CDN_URL || 'https://updates.dsakiko.org/'
+const url = process.env.DSAKIKO_UPDATE_CDN_URL || 'https://updates.dsakiko.com/'
 const sparkle = macBuild
   ? sparkleBuilderConfig({
       feedUrl: new URL('stable/macos-arm64/appcast.xml', url).href,

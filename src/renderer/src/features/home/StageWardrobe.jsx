@@ -1,9 +1,49 @@
 import { characterFormName } from './character-form.js'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Choice } from '../../components/ui/Choice.jsx'
 import { stageModelKey } from '../../performance/stage-layout.js'
+
+/**
+ * 在服装列表内用方向键与 Home/End 切换聚焦项，阻止列表滚动条接管按键。
+ * @param {import('react').KeyboardEvent<HTMLElement>} event 面板内的键盘事件。
+ * @returns {void}
+ */
+function navigateOutfits(event) {
+  if (
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.nativeEvent.isComposing ||
+    event.keyCode === 229
+  )
+    return
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  if (event.target.closest?.('input, textarea, select, [role="radiogroup"]')) return
+  const options = [...event.currentTarget.querySelectorAll('[data-outfit-option]')]
+  if (!options.length) return
+  const index = options.indexOf(event.target)
+  let nextIndex
+  if (event.key === 'Home') nextIndex = 0
+  else if (event.key === 'End') nextIndex = options.length - 1
+  else if (index < 0) {
+    const activeIndex = options.findIndex(
+      (item) => item.getAttribute('aria-pressed') === 'true' || item.dataset.selected === 'true'
+    )
+    if (activeIndex >= 0) nextIndex = activeIndex
+    else nextIndex = event.key === 'ArrowDown' ? 0 : options.length - 1
+  } else {
+    const step = event.key === 'ArrowDown' ? 1 : -1
+    nextIndex = Math.max(0, Math.min(options.length - 1, index + step))
+  }
+  event.preventDefault()
+  const target = options[nextIndex]
+  if (target) {
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'nearest' })
+  }
+}
 
 function wardrobeSubtitle(definition, role, form, theatreMode) {
   const characterName = definition?.name || role.name || role.displayName
@@ -43,6 +83,8 @@ export function StageWardrobe({
   const [switchingForm, setSwitchingForm] = useState(false)
   const [formError, setFormError] = useState(null)
   const [switchHintSeq, setSwitchHintSeq] = useState(0)
+  const initialFocusDone = useRef(false)
+  const result = catalog?.roleId === role.id && catalog.retry === retry ? catalog : null
 
   useEffect(() => {
     if (!open) return
@@ -60,6 +102,25 @@ export function StageWardrobe({
     }
   }, [open, client, role, retry])
 
+  useLayoutEffect(() => {
+    if (!open) {
+      initialFocusDone.current = false
+      return
+    }
+    if (initialFocusDone.current || !result || result.error) return
+    initialFocusDone.current = true
+    const dialog = panelRef?.current
+    if (!dialog) return
+    const target =
+      dialog.querySelector('[data-outfit-option][aria-pressed="true"]') ??
+      dialog.querySelector('[data-outfit-option][data-selected="true"]') ??
+      dialog.querySelector('[data-outfit-option]')
+    if (target) {
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: 'nearest' })
+    }
+  }, [open, result, panelRef])
+
   useEffect(() => {
     if (!switchHintSeq) return
     const timer = setTimeout(() => setSwitchHintSeq(0), open ? 4500 : 0)
@@ -73,7 +134,6 @@ export function StageWardrobe({
   }, [open, formError])
 
   if (!open) return null
-  const result = catalog?.roleId === role.id && catalog.retry === retry ? catalog : null
   const definition = result?.definition
   const forms = definition?.forms ?? role?.forms ?? []
   const hasMultipleForms = Boolean(!participants && forms.length > 1)
@@ -140,6 +200,8 @@ export function StageWardrobe({
         <Button
           variant="ghost"
           className="stage-outfit-option"
+          data-outfit-option
+          data-selected={model === selected || undefined}
           aria-pressed={active}
           aria-disabled={savingDraft || savingId !== null || (!failed && model === selected)}
           onClick={() => void choose(model)}
@@ -186,6 +248,7 @@ export function StageWardrobe({
       id={id}
       role="dialog"
       aria-labelledby={id + '-title'}
+      onKeyDown={navigateOutfits}
     >
       <header className="stage-wardrobe-heading">
         <div>

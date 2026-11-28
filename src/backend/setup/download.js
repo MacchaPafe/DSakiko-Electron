@@ -7,15 +7,12 @@ import { failure, requireValue } from '../core/support.js'
 import { sha256, relativeFile } from './files.js'
 
 const modelsOrigin = 'https://models.dsakiko.org'
-const voiceMirror =
-  import.meta.env?.DSAKIKO_VOICE_R2_URL || 'https://updates.dsakiko.org/models/character-voices/'
 const sources = {
   voices:
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/character-voices/',
   asr: 'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/asr-whisper-small-q8/',
   gsv: 'https://www.modelscope.cn/models/XXXXRT/GPT-SoVITS-Pretrained/resolve/master/',
   'gsv-huggingface': 'https://huggingface.co/XXXXRT/GPT-SoVITS-Pretrained/resolve/main/',
-  'voices-r2': voiceMirror,
   runtimes:
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/runtimes/',
   live2d: 'https://www.modelscope.cn/datasets/Jerry4787/dsakiko-live2d/resolve/master/',
@@ -24,9 +21,7 @@ const sources = {
 
 /** @param {string} source 清单中的资源类别。 @param {string} mirror 语音来源偏好。 @returns {string} 本次下载使用的来源。 */
 export function voiceDownloadSource(source, mirror) {
-  if (mirror !== 'huggingface') return source
-  if (source === 'gsv') return 'gsv-huggingface'
-  if (source === 'voices') return 'voices-r2'
+  if (source === 'gsv' && mirror === 'huggingface') return 'gsv-huggingface'
   return source
 }
 
@@ -45,7 +40,6 @@ function allowedRedirect(url, source) {
       /^cdn-lfs(?:-[a-z0-9-]+)?\.(?:huggingface\.co|hf\.co)$/.test(value.hostname) ||
       value.hostname === 'cas-bridge.xethub.hf.co'
     )
-  if (source === 'voices-r2') return value.origin === new URL(voiceMirror).origin
   return (
     [
       'www.modelscope.cn',
@@ -126,8 +120,7 @@ export async function downloadFile(
     offset = 0
   }
   if (offset < file.sizeBytes) {
-    const downloadPath = file.source === 'voices-r2' ? 'objects/' + file.sha256 : file.path
-    const response = await resourceFetch(file.source, downloadPath, {
+    const response = await resourceFetch(file.source, file.path, {
       fetch: transport,
       signal,
       headers: offset

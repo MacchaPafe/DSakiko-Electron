@@ -4,6 +4,7 @@ import { CharacterAvatar } from './CharacterAvatar.jsx'
 import { Button } from '../../components/ui/button.jsx'
 
 import { HistoryTurn } from './HistoryTurn.jsx'
+import { formatFirstStepSummary } from '../diagnostics/format-usage.js'
 import { historyGroups } from './history.js'
 import { fitHistorySize, HISTORY_SIZE_KEY, readHistorySize } from './history-size.js'
 import { uiPreferences } from '../../host/ui-preferences.js'
@@ -233,7 +234,8 @@ export function HistoryPanel({
   returnFromBranch,
   onPlayAudio,
   onPlayTurn,
-  turnReplay
+  turnReplay,
+  diagnostics = null
 }) {
   const panel = useRef(null)
   const scroll = useRef(null)
@@ -417,30 +419,38 @@ export function HistoryPanel({
             <FileDownloads client={client} files={snapshot.chat.meta.workspaceFiles} />
           </details>
         )}
-        {groups.map(({ turn, rows }, index) => (
-          <HistoryTurn
-            key={turn.id}
-            client={client}
-            snapshot={snapshot}
-            turn={turn}
-            remaining={groups.length - index - 1}
-            rows={rows}
-            onBranch={onBranch}
-            renderRow={(row, actions, editor) => (
-              <HistoryMessage
-                client={client}
-                theatre={theatre}
-                row={row}
-                actions={actions}
-                editor={editor}
-                playback={playback}
-                turnReplay={turnReplay}
-                onPlay={playAudio}
-                onReplayTurn={replayTurn}
-              />
-            )}
-          />
-        ))}
+        {groups.map(({ turn, rows }, index) => {
+          const matchedRun = diagnostics?.showSummary
+            ? diagnostics.runs.findLast((item) => item.turnId === turn.id) ?? null
+            : null
+          const summaryText = diagnostics?.showSummary ? formatFirstStepSummary(matchedRun) : null
+          return (
+            <HistoryTurn
+              key={turn.id}
+              client={client}
+              snapshot={snapshot}
+              turn={turn}
+              remaining={groups.length - index - 1}
+              rows={rows}
+              onBranch={onBranch}
+              diagnosticSummary={summaryText}
+              onInspectDiagnostics={diagnostics?.onInspect ?? null}
+              renderRow={(row, actions, editor) => (
+                <HistoryMessage
+                  client={client}
+                  theatre={theatre}
+                  row={row}
+                  actions={actions}
+                  editor={editor}
+                  playback={playback}
+                  turnReplay={turnReplay}
+                  onPlay={playAudio}
+                  onReplayTurn={replayTurn}
+                />
+              )}
+            />
+          )
+        })}
         {snapshot?.problem && <p className="home-inline-problem">{snapshot.problem.message}</p>}
       </div>
       {unread && (

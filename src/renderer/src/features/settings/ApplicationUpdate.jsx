@@ -34,10 +34,12 @@ function formatUpdateStatus(update, busy) {
  * @param {object} props 下载偏好、业务客户端及跳转到下载镜像的回调。
  * @returns {import('react').ReactElement} 程序更新设置分组。
  */
-export function ApplicationUpdate({ preferences, client, onMirrors }) {
+export function ApplicationUpdate({ preferences, client, onMirrors, diagnosticsEnabled = false }) {
   const [update, setUpdate] = useState(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [versionClicks, setVersionClicks] = useState(0)
+  const [unlockHint, setUnlockHint] = useState('')
   const prereleaseSwitchId = useId()
   const prereleaseHintId = `${prereleaseSwitchId}-hint`
 
@@ -99,6 +101,25 @@ export function ApplicationUpdate({ preferences, client, onMirrors }) {
     void act('install')
   }
 
+  async function handleVersionClick() {
+    if (diagnosticsEnabled) return
+    const nextCount = versionClicks + 1
+    if (nextCount >= 5) {
+      setVersionClicks(0)
+      setUnlockHint('已开启开发者诊断模式。')
+      try {
+        await client.settings.update({ diagnostics: { enabled: true } })
+      } catch (failure) {
+        setError(failure.message)
+      }
+      return
+    }
+    setVersionClicks(nextCount)
+    if (nextCount >= 3) {
+      setUnlockHint(`再点击 ${5 - nextCount} 次开启开发者模式`)
+    }
+  }
+
   return (
     <section aria-label="程序更新">
       <h3>程序更新</h3>
@@ -107,9 +128,14 @@ export function ApplicationUpdate({ preferences, client, onMirrors }) {
           <div className="settings-update-row">
             <div className="settings-update-meta">
               <h4>关于</h4>
-              <p>
+              <p className="diag-version-trigger" onClick={handleVersionClick}>
                 {update?.installedVersion ? `当前版本 ${update.installedVersion}` : '正在读取版本…'}
               </p>
+              {unlockHint && (
+                <p className="settings-update-status" role="status">
+                  {unlockHint}
+                </p>
+              )}
             </div>
             <div className="settings-update-actions">
               {update?.phase === 'ready' ? (

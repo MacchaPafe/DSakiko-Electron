@@ -255,6 +255,7 @@
  * @property {{ sequenceId: string, lines: Array<{ line: LineRef, guideId: string }> }} presentation 句与后端 guide 的关联；逐字进度由各客户端计算，terminated 时客户端全文展示。
  * @property {string[]} synthesizingLines 正在合成的台词标识，重生成完成后移除。
  * @property {Array<{ line: LineRef, problem: import('./common.js').Problem }>} audioProblems 单句错误不取消整个轮次组。
+ * @property {{connectionId: string, modelId: string} | null} diagnosticConnection 本次运行选择的临时诊断连接。
  * @property {import('./common.js').Problem | null} problem 最近需要处理的问题。
  */
 
@@ -269,6 +270,7 @@
  * @property {string|null} lastReplyTranslation 同一句台词可用于侧栏预览的中文译文。
  * @property {number} [lastReplyRevealAt] 侧栏可展示末句的时刻。
  * @property {boolean} [showTitle] 已有模型生成或用户指定的标题。
+ * @property {boolean} [diagnostic] 存档是否带有诊断会话标记。
  * @property {string[]} characterIds 参与角色。
  * @property {Record<string, string | null>} [characterNames] 存档中的角色名称。
  * @property {ParticipantIssue | null} [participantIssue] 当前目录下的历史阅读状态。

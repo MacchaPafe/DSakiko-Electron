@@ -95,11 +95,11 @@ test('混合镜像保留三项独立设置，已保存的预发布选择优先�
   expect(acceptsPrereleases(true, '0.1.0')).toBe(true)
 })
 
-test('语音国际镜像从 Hugging Face 取基础权重，从 R2 取角色音色', () => {
+test('Hugging Face 设置只改变 GPT-SoVITS 基础权重的下载来源', () => {
   const weight = voiceDownloadSource('gsv', 'huggingface')
   const voice = voiceDownloadSource('voices', 'huggingface')
   expect(resourceUrl(weight, 'pretrained_models/model.pth')).toMatch(/^https:\/\/huggingface\.co\//)
-  expect(voice).toBe('voices-r2')
+  expect(resourceUrl(voice, 'release.json')).toMatch(/^https:\/\/www\.modelscope\.cn\//)
   expect(voiceDownloadSource('asr', 'huggingface')).toBe('asr')
   expect(voiceDownloadSource('runtimes', 'huggingface')).toBe('runtimes')
 })

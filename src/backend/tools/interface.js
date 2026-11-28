@@ -53,9 +53,10 @@ export class ToolCatalog {
    * @param {import('../../shared/contracts/settings.js').ToolSelection} selection 对话中启用的工具选择配置。
    * @param {import('../../shared/contracts/tools.js').ToolAccessScope} access 当前宿主环境允许的权限范围。
    * @param {import('../conversation/worldbook-query-interface.js').BoundWorldbookQuery | null} queryWorldbook 已绑定本轮范围的世界书查询函数；未启用世界书查询工具时传 null。
+   * @param {{fetch?: typeof fetch, readPage?: Function} | null} [fixtures] 当前 Fake 实例专用的联网夹具。
    * @returns {Promise<import('../../shared/contracts/tools.js').AgentTool[]>} 可直接供 Agent 调用的工具列表。
    */
-  async resolve(chatId, selection, access, queryWorldbook) {
+  async resolve(chatId, selection, access, queryWorldbook, fixtures = null) {
     const ordered = []
     const visited = new Set()
     const visiting = new Set()
@@ -92,6 +93,7 @@ export class ToolCatalog {
       mode: entry.definition.mode,
       execute: entry.bind({
         chatId,
+        fixtures,
         interactions: this.interactions,
         reminders: this.reminders?.(chatId)
       })

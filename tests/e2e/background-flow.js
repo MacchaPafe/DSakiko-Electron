@@ -48,6 +48,22 @@ export async function verifyBackgroundDraft(page, backend) {
     await tile.press('Enter')
     await picker.waitFor({ state: 'hidden' })
     await backdrop.waitFor()
+    // 再次打开背景面板时，焦点应默认落在新应用的当前背景卡片上，且方向键可直接切换。
+    await page.getByRole('button', { name: '切换背景', exact: true }).click()
+    await picker.waitFor()
+    await expect.poll(() => tile.evaluate((button) => button === document.activeElement)).toBe(true)
+    await page.keyboard.press('ArrowLeft')
+    expect(
+      await picker
+        .getByRole('button', { name: /默认背景/ })
+        .evaluate((button) => button === document.activeElement)
+    ).toBe(true)
+    await page.keyboard.press('ArrowUp')
+    expect(
+      await picker.getByRole('searchbox').evaluate((box) => box === document.activeElement)
+    ).toBe(true)
+    await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
     return backend.backgrounds.data.items[0].asset
   } finally {
     for (const spy of spies) spy.mockRestore()

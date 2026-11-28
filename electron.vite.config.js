@@ -4,18 +4,22 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+// 公开发行包与候选发布包默认关闭 Fake 诊断模块；仅本地开发或显式测试构建开启。
+const enableFakeDiagnostics =
+  process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS === '1' ||
+  (process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '0' && process.env.NODE_ENV === 'development')
+
 export default defineConfig({
   main: {
     // 发布包只携带公开客户端可用的读取凭据，构建不依赖旧版仓库的本地文件。
     define: {
+      __ENABLE_FAKE_DIAGNOSTICS__: JSON.stringify(enableFakeDiagnostics),
+      'import.meta.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS': JSON.stringify(enableFakeDiagnostics),
       'import.meta.env.DSAKIKO_BUNDLED_DOWNLOAD_TOKEN': JSON.stringify(
         process.env.DSAKIKO_DOWNLOAD_TOKEN ?? ''
       ),
-      'import.meta.env.DSAKIKO_VOICE_R2_URL': JSON.stringify(
-        process.env.DSAKIKO_VOICE_R2_URL ?? ''
-      ),
       'import.meta.env.DSAKIKO_UPDATE_CONFIG': JSON.stringify({
-        cdn: process.env.DSAKIKO_UPDATE_CDN_URL || 'https://updates.dsakiko.org/',
+        cdn: process.env.DSAKIKO_UPDATE_CDN_URL || 'https://updates.dsakiko.com/',
         github:
           process.env.DSAKIKO_UPDATE_GITHUB_URL ||
           'https://raw.githubusercontent.com/MacchaPafe/D_sakiko-electron/refs/heads/update-index/',
@@ -60,6 +64,9 @@ export default defineConfig({
     }
   },
   renderer: {
+    define: {
+      __ENABLE_FAKE_DIAGNOSTICS__: JSON.stringify(enableFakeDiagnostics)
+    },
     resolve: {
       alias: { '@': fileURLToPath(new URL('./src/renderer/src', import.meta.url)) }
     },

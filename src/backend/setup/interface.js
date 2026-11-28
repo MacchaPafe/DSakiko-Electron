@@ -152,7 +152,6 @@ export class ResourceSetup {
       new SetupCatalog({
         directory: catalogDirectory,
         fetch: transport,
-        getVoiceMirror: () => settings?.get?.('downloads.voice') ?? 'modelscope',
         ...options
       })
     this.voiceReuse = new VoiceReuse(assets, transport)
@@ -356,9 +355,13 @@ export class ResourceSetup {
   async getCatalog(options = {}) {
     const context = await this.readOnboardingContext()
     let installed = await this.installations()
+    let refreshProblem
     const components = await this.catalog.components({
       ...options,
-      installedTarget: await this.installedGsvTarget(installed)
+      installedTarget: await this.installedGsvTarget(installed),
+      onRefreshProblem: (problem) => {
+        refreshProblem = problem
+      }
     })
     if (options.selection !== undefined)
       await this.catalog.select(options.selection, { ...options, refresh: false }, components)
@@ -462,6 +465,7 @@ export class ResourceSetup {
       }
     return {
       groups,
+      ...(refreshProblem && { refreshProblem }),
       selectionDownloadBytes:
         options.selection && selectionAvailable
           ? downloadFiles(selectedForEstimate).reduce((sum, file) => sum + file.sizeBytes, 0)

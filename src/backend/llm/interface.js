@@ -6,7 +6,7 @@ import Ajv from 'ajv'
 import { nativeRequest } from './deepseek-chat.js'
 import { chatGPTWebActivity, chatGPTWebSearchTool } from './chatgpt-responses.js'
 import { deepSeekWebActivity } from '../../shared/server-web.js'
-import { generateText, jsonSchema } from 'ai'
+import { generateText, jsonSchema, streamText } from 'ai'
 import { createModel, reasoningOptions } from './adapters.js'
 import { AttachmentPreparation } from '../remote-files/preparation.js'
 import { rejectedRemoteFiles } from '../remote-files/adapter.js'
@@ -21,6 +21,57 @@ import {
   turnFingerprint
 } from './replay.js'
 import { uuid, copy, requireValue, failure, problem } from '../core/support.js'
+import { extractDiagnosticUsage } from '../diagnostics/usage.js'
+import { sanitizeHeaders, sanitizeUrl } from '../diagnostics/sanitize.js'
+
+/**
+ * 包装底层 fetch 传输以记录单 Step 内各次 HTTP attempt 的出站载荷、状态码与原始响应 JSON。
+ * 仅在开发者诊断激活或需要解析原始 usage 时介入，不影响普通请求流。
+ */
+function wrapDiagnosticTransport(baseTransport, collector) {
+  return async (url, init = {}) => {
+    const attemptIndex = collector.attempts.length + 1
+    const startedAt = Date.now()
+    let parsedRequestBody = null
+    if (typeof init.body === 'string') {
+      try {
+        parsedRequestBody = JSON.parse(init.body)
+      } catch {
+        parsedRequestBody = init.body
+      }
+    }
+    const record = {
+      attemptIndex,
+      method: init.method ?? 'POST',
+      url: sanitizeUrl(String(url)),
+      headers: sanitizeHeaders(init.headers),
+      requestBody: collector.captureBody ? parsedRequestBody : undefined,
+      status: null,
+      durationMs: 0,
+      error: null
+    }
+    collector.attempts.push(record)
+    try {
+      const response = await baseTransport(url, init)
+      record.status = response.status
+      record.durationMs = Date.now() - startedAt
+      const contentType = response.headers?.get?.('content-type') ?? ''
+      if (contentType.includes('json')) {
+        try {
+          const rawJson = await response.clone().json()
+          collector.lastRawBody = rawJson
+        } catch {
+          // 非标准 JSON 响应交由上层 SDK 自行处理，不影响主流程。
+        }
+      }
+      return response
+    } catch (error) {
+      record.durationMs = Date.now() - startedAt
+      record.error = error?.problem?.code ?? error?.name ?? 'network_error'
+      throw error
+    }
+  }
+}
 
 class PromptTemplateLoader extends nunjucks.FileSystemLoader {
   getSource(name) {
@@ -243,10 +294,10 @@ export class Agent {
    * @param {import('../../shared/contracts/models.js').ResolvedModelConnection} connection 已解析的模型连接快照。
    * @returns {import('ai').LanguageModel} AI SDK 语言模型实例。
    */
-  model(connection, reasoning, transport = this.transport) {
+  model(connection, reasoning, transport = this.transport, secretOverride = null) {
     return createModel(
       connection,
-      this.credential(connection.credentialScope),
+      secretOverride ?? this.credential(connection.credentialScope),
       reasoning,
       transport
     )
@@ -470,7 +521,12 @@ export class Agent {
       (['responses', 'anthropic-messages'].includes(protocol) ||
         ['deepseek', 'openai'].includes(request.connection.provider))
     return {
-      model: this.model(request.connection, options.reasoning, transport),
+      model: this.model(
+        request.connection,
+        options.reasoning,
+        transport ?? request.transport ?? this.transport,
+        request.secretOverride ?? null
+      ),
       providerOptions,
       maxOutputTokens: contextBudget(request).reservedOutputTokens,
       // 原生推理模型自行控制采样，不发送它们明确不接受的采样参数。
@@ -548,10 +604,19 @@ export class Agent {
    * @returns {Promise<{ status: 'completed' | 'cancelled', usage: TokenUsage | null }>} 生成循环的完成状态与最近一次模型请求的 Token 消耗。
    */
   async run(request, observer, signal) {
-    // 调用方更新设置不能改变正在进行中的工具循环；工具执行函数单独保留。
+    // 调用方更新设置不能改变正在进行中的工具循环；工具执行函数与诊断回调单独保留。
     const fixed = {
-      ...copy({ ...request, tools: [] }),
-      tools: request.tools.map((tool) => ({ ...tool }))
+      ...copy({
+        ...request,
+        tools: [],
+        diagnostics: undefined,
+        transport: undefined,
+        secretOverride: undefined
+      }),
+      tools: request.tools.map((tool) => ({ ...tool })),
+      diagnostics: request.diagnostics ?? null,
+      transport: request.transport ?? null,
+      secretOverride: request.secretOverride ?? null
     }
     this.attachments.transfer(request, fixed)
     const execute = async () => {
@@ -601,9 +666,23 @@ export class Agent {
     if (request.chatgptWebSearch) tools.web_search = chatGPTWebSearchTool
     let repairs = 0
     let usage = null
+    let nextPhase = 'generation'
     const callIds = new Set()
+    const normalizedConn = normalizeConnection(request.connection)
+    const declaredToolNames = (request.toolDefinitions ?? request.tools).map((tool) => tool.name)
+    const allowedToolNames = request.tools.map((tool) => tool.name)
+    const toolDeclarations = request.diagnostics?.captureEnabled
+      ? (request.toolDefinitions ?? request.tools).map(
+          ({ name, description, parametersSchema }) => ({
+            name,
+            description,
+            parametersSchema
+          })
+        )
+      : null
     for (let step = 0; step < request.options.limits.maxSteps; step += 1) {
       signal?.throwIfAborted()
+      const stepPhase = nextPhase
       // 工具执行后只检查，不再更换历史前缀或重跑已完成的副作用。
       const current = await this.inspectContext(request, messages)
       requireValue(
@@ -611,23 +690,123 @@ export class Agent {
         'context_over_budget',
         '本轮新增工具结果或修复消息超出上下文预算，已执行记录已保留。'
       )
+      const baseTransport = request.transport ?? this.transport ?? fetch
       const wire = request.deepseek
-        ? nativeRequest(messages, request.deepseek, this.transport ?? fetch)
+        ? nativeRequest(messages, request.deepseek, baseTransport)
         : { messages }
-      const response = await this.generate({
-        ...this.parameters(request, signal, wire.transport),
-        system,
-        messages: wire.messages,
-        ...(request.deepseek ? { include: { responseBody: true } } : {}),
-        tools
+      const diagCollector = request.diagnostics
+        ? {
+            attempts: [],
+            lastRawBody: null,
+            captureBody: Boolean(request.diagnostics.captureEnabled)
+          }
+        : null
+      const stepTransport = diagCollector
+        ? wrapDiagnosticTransport(wire.transport ?? baseTransport, diagCollector)
+        : (wire.transport ?? request.transport ?? undefined)
+      const stepStartedAt = Date.now()
+      const requestSecret =
+        request.secretOverride ??
+        (request.connection?.credentialScope
+          ? (() => {
+              try {
+                return this.credential(request.connection.credentialScope)
+              } catch {
+                return null
+              }
+            })()
+          : null)
+
+      let response
+      try {
+        const parameters = {
+          ...this.parameters(request, signal, stepTransport),
+          system,
+          messages: wire.messages,
+          ...(request.deepseek ? { include: { responseBody: true } } : {}),
+          tools
+        }
+        if (request.streaming) {
+          // 等 SSE 完成后再解析台词和执行工具，半段 JSON 不进入聊天历史。
+          let streamError
+          const stream = streamText({
+            ...parameters,
+            onError({ error }) {
+              streamError = error
+            }
+          })
+          response = await stream.finalStep.catch((error) => {
+            signal?.throwIfAborted()
+            const reason = streamError ?? error
+            if (reason?.problem) throw reason
+            throw failure('model_stream_failed', '模型流在完整返回台词前结束。', true)
+          })
+          signal?.throwIfAborted()
+          requireValue(response, 'empty_response', '模型流未返回完整响应。')
+        } else response = await this.generate(parameters)
+      } catch (error) {
+        if (request.diagnostics?.recordStep) {
+          const isCancelled = Boolean(signal?.aborted) || error?.name === 'AbortError'
+          const stepUsage = extractDiagnosticUsage({
+            response: null,
+            rawBody: diagCollector?.lastRawBody ?? null,
+            protocol: normalizedConn.protocol,
+            provider: normalizedConn.provider
+          })
+          request.diagnostics.recordStep({
+            phase: stepPhase,
+            status: isCancelled ? 'cancelled' : 'failed',
+            attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+            durationMs: Date.now() - stepStartedAt,
+            usage: stepUsage,
+            secrets: requestSecret ? [requestSecret] : [],
+            snapshot: request.diagnostics.captureEnabled
+              ? {
+                  overview: {
+                    connectionName:
+                      request.connection.connectionName ?? request.connection.connectionId,
+                    modelId: request.connection.modelId,
+                    protocol: normalizedConn.protocol,
+                    reasoning: request.options.reasoning,
+                    declaredTools: declaredToolNames,
+                    allowedTools: allowedToolNames,
+                    worldbookHits: request.supplementalContext ?? [],
+                    contextInspection: {
+                      estimatedInputTokens: current.estimatedInputTokens,
+                      effectiveBudget: current.effectiveBudget,
+                      fit: current.fit
+                    },
+                    usage: stepUsage,
+                    error: error?.problem?.code ?? error?.name ?? 'unknown_error'
+                  },
+                  prompt: {
+                    system,
+                    messages: wire.messages,
+                    toolDeclarations
+                  },
+                  outbound: {
+                    attempts: diagCollector?.attempts ?? [],
+                    responseSummary: {
+                      error: error?.problem?.message ?? error?.message ?? '请求失败'
+                    }
+                  }
+                }
+              : null
+          })
+        }
+        throw error
+      }
+
+      const stepUsage = extractDiagnosticUsage({
+        response,
+        rawBody: diagCollector?.lastRawBody ?? response.response?.body ?? null,
+        protocol: normalizedConn.protocol,
+        provider: normalizedConn.provider
       })
       usage = {
-        inputTokens: response.usage?.inputTokens ?? null,
-        outputTokens: response.usage?.outputTokens ?? null,
-        reasoningTokens:
-          response.usage?.outputTokenDetails?.reasoningTokens ??
-          response.usage?.reasoningTokens ??
-          null
+        inputTokens: stepUsage.inputTokens,
+        outputTokens: stepUsage.outputTokens,
+        reasoningTokens: stepUsage.reasoningTokens
       }
       const responseId = uuid()
       const content = responseContent(response, request.chatgptWebSearch)
@@ -644,6 +823,53 @@ export class Agent {
         if (Object.keys(fields).length) messageOptions.deepseek = fields
       }
       const calls = content.filter((part) => part.type === 'tool-call')
+      if (request.diagnostics?.recordStep) {
+        request.diagnostics.recordStep({
+          phase: stepPhase,
+          status: 'completed',
+          attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+          durationMs: Date.now() - stepStartedAt,
+          usage: stepUsage,
+          secrets: requestSecret ? [requestSecret] : [],
+          snapshot: request.diagnostics.captureEnabled
+            ? {
+                overview: {
+                  connectionName:
+                    request.connection.connectionName ?? request.connection.connectionId,
+                  modelId: request.connection.modelId,
+                  protocol: normalizedConn.protocol,
+                  reasoning: request.options.reasoning,
+                  declaredTools: declaredToolNames,
+                  allowedTools: allowedToolNames,
+                  worldbookHits: request.supplementalContext ?? [],
+                  contextInspection: {
+                    estimatedInputTokens: current.estimatedInputTokens,
+                    effectiveBudget: current.effectiveBudget,
+                    fit: current.fit
+                  },
+                  usage: stepUsage
+                },
+                prompt: {
+                  system,
+                  messages: wire.messages,
+                  toolDeclarations
+                },
+                outbound: {
+                  attempts: diagCollector?.attempts ?? [],
+                  responseSummary: {
+                    finishReason: response.finishReason ?? null,
+                    warnings: (response.warnings ?? []).slice(0, 10),
+                    usage: stepUsage,
+                    toolCalls: calls.map((call) => ({
+                      callId: call.toolCallId,
+                      toolName: call.toolName
+                    }))
+                  }
+                }
+              }
+            : null
+        })
+      }
       const text = content
         .filter((part) => part.type === 'text')
         .map((part) => part.text)
@@ -747,6 +973,7 @@ export class Agent {
           })
         }
         messages.push({ role: 'tool', content: results })
+        nextPhase = 'tool-followup'
         // 工具响应中的普通说明不是最终台词 JSON；不能把它当作格式错误开启新 user 轮次。
         continue
       }
@@ -756,6 +983,7 @@ export class Agent {
         // 为什么格式错误时向当前 messages 追加提示继续循环，而不是从头重新发起整轮生成：
         // 之前的步骤中可能已经执行过具有副作用的工具调用，保留已有工具结果并仅要求模型修正 JSON 格式，可避免重复执行工具。
         repairs += 1
+        nextPhase = 'format-repair'
         messages.push({
           role: 'user',
           content:
@@ -880,21 +1108,119 @@ export class Agent {
       'context_over_budget',
       '待摘要材料超出模型输入预算。'
     )
-    const response = await this.generate({
-      ...this.parameters(request, signal),
-      system,
-      prompt
+    const normalizedConn = normalizeConnection(request.connection)
+    const baseTransport = request.transport ?? this.transport ?? fetch
+    const diagCollector = request.diagnostics
+      ? {
+          attempts: [],
+          lastRawBody: null,
+          captureBody: Boolean(request.diagnostics.captureEnabled)
+        }
+      : null
+    const stepTransport = diagCollector
+      ? wrapDiagnosticTransport(baseTransport, diagCollector)
+      : (request.transport ?? undefined)
+    const startedAt = Date.now()
+    const requestSecret =
+      request.secretOverride ??
+      (request.connection?.credentialScope
+        ? (() => {
+            try {
+              return this.credential(request.connection.credentialScope)
+            } catch {
+              return null
+            }
+          })()
+        : null)
+    let response
+    try {
+      response = await this.generate({
+        ...this.parameters(request, signal, stepTransport),
+        system,
+        prompt
+      })
+    } catch (error) {
+      if (request.diagnostics?.recordStep) {
+        const isCancelled = Boolean(signal?.aborted) || error?.name === 'AbortError'
+        const stepUsage = extractDiagnosticUsage({
+          response: null,
+          rawBody: diagCollector?.lastRawBody ?? null,
+          protocol: normalizedConn.protocol,
+          provider: normalizedConn.provider
+        })
+        request.diagnostics.recordStep({
+          phase: 'summary',
+          status: isCancelled ? 'cancelled' : 'failed',
+          attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+          durationMs: Date.now() - startedAt,
+          usage: stepUsage,
+          secrets: requestSecret ? [requestSecret] : [],
+          snapshot: request.diagnostics.captureEnabled
+            ? {
+                overview: {
+                  connectionName:
+                    request.connection.connectionName ?? request.connection.connectionId,
+                  modelId: request.connection.modelId,
+                  protocol: normalizedConn.protocol,
+                  usage: stepUsage,
+                  error: error?.problem?.code ?? error?.name ?? 'unknown_error'
+                },
+                prompt: { system, prompt },
+                outbound: {
+                  attempts: diagCollector?.attempts ?? [],
+                  responseSummary: {
+                    error: error?.problem?.message ?? error?.message ?? '摘要失败'
+                  }
+                }
+              }
+            : null
+        })
+      }
+      throw error
+    }
+    const stepUsage = extractDiagnosticUsage({
+      response,
+      rawBody: diagCollector?.lastRawBody ?? response.response?.body ?? null,
+      protocol: normalizedConn.protocol,
+      provider: normalizedConn.provider
     })
+    if (request.diagnostics?.recordStep) {
+      request.diagnostics.recordStep({
+        phase: 'summary',
+        status: 'completed',
+        attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+        durationMs: Date.now() - startedAt,
+        usage: stepUsage,
+        secrets: requestSecret ? [requestSecret] : [],
+        snapshot: request.diagnostics.captureEnabled
+          ? {
+              overview: {
+                connectionName:
+                  request.connection.connectionName ?? request.connection.connectionId,
+                modelId: request.connection.modelId,
+                protocol: normalizedConn.protocol,
+                usage: stepUsage
+              },
+              prompt: { system, prompt },
+              outbound: {
+                attempts: diagCollector?.attempts ?? [],
+                responseSummary: {
+                  finishReason: response.finishReason ?? null,
+                  warnings: (response.warnings ?? []).slice(0, 10),
+                  usage: stepUsage
+                }
+              }
+            }
+          : null
+      })
+    }
     requireValue(response.text?.trim(), 'empty_response')
     return {
       text: response.text.trim(),
       usage: {
-        inputTokens: response.usage?.inputTokens ?? null,
-        outputTokens: response.usage?.outputTokens ?? null,
-        reasoningTokens:
-          response.usage?.outputTokenDetails?.reasoningTokens ??
-          response.usage?.reasoningTokens ??
-          null
+        inputTokens: stepUsage.inputTokens,
+        outputTokens: stepUsage.outputTokens,
+        reasoningTokens: stepUsage.reasoningTokens
       }
     }
   }

@@ -164,6 +164,11 @@ export const settingsDefinition = {
     frameRate: config.number({ default: 60, exclusiveMin: 0 }),
     theme: config.enum({ default: 'system', values: ['system', 'light', 'dark'] }),
     startInPetMode: config.boolean({ default: false })
+  },
+  diagnostics: {
+    enabled: config.boolean({ default: false }),
+    commandPalette: config.boolean({ default: true }),
+    showUsageSummary: config.boolean({ default: true })
   }
 }
 

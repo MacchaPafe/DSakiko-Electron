@@ -28,6 +28,12 @@ import { createBuiltinTools, interactionKinds } from './tools/builtins.js'
 import { failure, uuid } from './core/support.js'
 import { Backgrounds } from './backgrounds/interface.js'
 import { Outfits } from './live2d-import/outfits.js'
+import { DiagnosticsStore } from './diagnostics/store.js'
+import { scenarioActions } from './diagnostics/scenarios.js'
+
+/* global __ENABLE_FAKE_DIAGNOSTICS__ */
+const ENABLE_FAKE_DIAGNOSTICS =
+  typeof __ENABLE_FAKE_DIAGNOSTICS__ !== 'undefined' && __ENABLE_FAKE_DIAGNOSTICS__
 
 /**
  * @typedef {object} CoreBackend
@@ -67,6 +73,7 @@ import { Outfits } from './live2d-import/outfits.js'
  * @param {boolean} [options.scanReminders] 是否启动后台扫描到期提醒与待交付抽签结果，默认开启。
  * @param {string} [options.templateDirectory] 自定义的提示词模板目录路径。
  * @param {typeof fetch} [options.fetch] 模型、文件与联网工具共用的网络传输，测试可替换。
+ * @param {typeof fetch} [options.modelFetch] 独立的模型传输；无头评测用于限制模型调用总数。
  * @param {string} [options.recognitionModelDirectory] 宿主准备好的本地 Whisper Small q8 目录。
  * @param {string} [options.recognitionWorkerPath] 打包后的识别工作进程入口。
  * @returns {Promise<CoreBackend>} 组装完成的后端实例。
@@ -91,7 +98,8 @@ export async function createCoreBackend({
   setupOptions = {},
   builtinDirectory,
   builtinConnection,
-  fetch: transport = fetch
+  fetch: transport = fetch,
+  modelFetch = transport
 } = {}) {
   const assets = new MediaAssets({ appDataRoot, resourceLibraryRoot, cacheRoot })
   await assets.state()
@@ -231,7 +239,7 @@ export async function createCoreBackend({
       credential: (scope) => settings.credential(scope),
       assets,
       remoteFiles,
-      fetch: transport,
+      fetch: modelFetch,
       templateDirectory
     })
   settings.probe = async (connection, signal) =>
@@ -274,6 +282,20 @@ export async function createCoreBackend({
       lottery: { create: (...args) => conversations.createLottery(...args) }
     })
   })
+  let fakeServer = null
+  if (ENABLE_FAKE_DIAGNOSTICS) {
+    const { FakeProtocolServer } = await import('./diagnostics/fake-protocol-server.js')
+    fakeServer = new FakeProtocolServer()
+  }
+  const diagnosticsStore = new DiagnosticsStore({
+    readEnabled: async () => Boolean((await settings.get()).diagnostics?.enabled),
+    readShowUsage: async () => (await settings.get()).diagnostics?.showUsageSummary !== false,
+    envOverride: ENABLE_FAKE_DIAGNOSTICS && process.env.DSAKIKO_DEV_DIAGNOSTICS === '1',
+    fakeServer
+  })
+  const stopDiagnosticSettings = await settings.observe(() => {
+    void diagnosticsStore.syncEnabled().catch((error) => assets.reportMaintenance(error))
+  })
   conversations = new Conversations({
     setup,
     remoteFiles,
@@ -285,12 +307,63 @@ export async function createCoreBackend({
     performance,
     assets,
     tools,
+    diagnostics: diagnosticsStore,
     access: {
       readableRoots: [],
       outputLocation: uuid(),
       hostCapabilities: ['interactions', 'reminders', 'files', 'system', 'network', 'live2d']
     }
   })
+  const diagnostics = {
+    ...scenarioActions({ conversations, assets, diagnostics: diagnosticsStore, settings }),
+    getState: () => diagnosticsStore.getState(),
+    comparePromptPrefix: (chatId) => diagnosticsStore.comparePromptPrefix(chatId),
+    listChatRuns: (chatId) => diagnosticsStore.listChatRuns(chatId),
+    getStepSnapshot: (chatId, runId, stepIndex) =>
+      diagnosticsStore.getStepSnapshot(chatId, runId, stepIndex),
+    setChatCapture: (chatId, enabled) => diagnosticsStore.setChatCapture(chatId, enabled),
+    clearChat: async (chatId) => {
+      await diagnosticsStore.requireEnabled()
+      diagnosticsStore.clearChat(chatId)
+    },
+    buildExportPreview: (chatId, runId, options) =>
+      diagnosticsStore.buildExportPreview(chatId, runId, options),
+    ...(ENABLE_FAKE_DIAGNOSTICS && fakeServer
+      ? {
+          startFakeServer: async () => {
+            await diagnosticsStore.requireEnabled()
+            return fakeServer.start()
+          },
+          stopFakeServer: async () => {
+            await diagnosticsStore.requireEnabled()
+            return fakeServer.stop()
+          },
+          createDiagnosticChat: async (characterId) => {
+            await diagnosticsStore.requireEnabled()
+            const list = await characters.list()
+            const chosen = characterId ? list.find((item) => item.id === characterId) : list[0]
+            if (!chosen) throw failure('character_not_found', '找不到可用的诊断角色。')
+            const chatId = await conversations.createChat({
+              title: `[诊断] ${chosen.displayName || chosen.name}`,
+              characterIds: [chosen.id],
+              mode: 'single-character',
+              diagnostic: true
+            })
+            return { chatId, characterId: chosen.id }
+          },
+          setPendingFakeScenario: async (chatId, scenarioId, fault) => {
+            await diagnosticsStore.requireEnabled()
+            const snapshot = await conversations.getSnapshot(chatId)
+            if (snapshot?.chat?.meta?.extensions?.diagnostic !== true) {
+              throw failure('invalid_diagnostic_chat', '仅允许在诊断会话中配置 Fake 剧本。')
+            }
+            if (scenarioId === 'file_roundtrip')
+              await diagnostics.prepareScenario(chatId, 'file-encoding')
+            return fakeServer.setPendingScenario(chatId, scenarioId, fault)
+          }
+        }
+      : {})
+  }
   conversations.interactions = interactions
   const outfits = new Outfits({
     appDataRoot,
@@ -382,6 +455,7 @@ export async function createCoreBackend({
     conversations,
     tools,
     interactions,
+    diagnostics,
     /**
      * 关闭后端并清理运行中的任务与定时器。
      * @returns {Promise<void>}
@@ -391,6 +465,8 @@ export async function createCoreBackend({
       clearInterval(maintenance)
       stopNoticeSettings()
       stopNoticeCharacters()
+      stopDiagnosticSettings()
+      await diagnosticsStore.clearAll()
       await backgrounds.close()
       await outfits.close()
       await setup.close()

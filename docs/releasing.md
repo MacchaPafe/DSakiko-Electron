@@ -4,7 +4,7 @@
 
 ## GitHub 和 R2
 
-工作流从新仓库默认分支手动运行。GitHub Releases 存安装包和差分文件，索引保存在 `update-index` 分支。R2 用自定义域名，同时承载安装包、索引和角色音色。`beta/` 接收正式及预发布，`stable/` 接收正式发布。版本化文件长期缓存，索引和 `published.json` 保持 `Cache-Control: no-store`，CDN 不覆盖该规则。稳定索引只保留正式版本，如果可用差分链必须经过预发布版本，稳定用户会下载完整 ZIP。
+工作流从新仓库默认分支手动运行。GitHub Releases 存安装包和差分文件，索引保存在 `update-index` 分支。R2 通过 `updates.dsakiko.com` 提供安装包、更新索引和打包用的内置角色归档。`beta/` 接收正式及预发布，`stable/` 接收正式发布。版本化文件长期缓存，索引和 `published.json` 保持 `Cache-Control: no-store`，CDN 不覆盖该规则。稳定索引只保留正式版本，如果可用差分链必须经过预发布版本，稳定用户会下载完整 ZIP。
 
 在 GitHub 仓库的「Settings → Secrets and variables → Actions」中配置以下仓库级 Variables 和 Secrets。两个发布工作流分别手动触发。构建候选后，只有再运行「发布已验收候选」，客户端读取的索引才会更新。
 
@@ -24,4 +24,4 @@ Sparkle 公钥为工具 `generate_keys` 输出，私钥为 `generate_keys -x` �
 3. 在 macOS 上验证跨两个差分、最终重启一次和完整包回退。使用带正常下载标记的旧版，并在更新前后测试麦克风。Windows 验证直接跳过版本的差分下载、清除旧安装器缓存时的完整包回退，以及下载和安装期间语音进程的退出。用可以直连的大陆网络访问 R2，并确认 Windows 下载 URL 支持 `206`。
 4. 触发「发布已验收候选」并输入候选编号。工作流重新核对文件哈希、将同一份产物发布到 GitHub，随后更新两个托管端的索引。如果一部分已经发布，重新运行相同候选，直至完成。需要重做候选产物时提升版本号，保证归档和 blockmap 的历史 URL 对应固定字节。
 
-角色音色的 R2 镜像可单独触发「同步角色音色到 R2」。脚本从发布清单逐个下载、校验并上传，发布端只暂存一个音色文件。应用选择「Hugging Face」时从其上游仓库取得基础权重，角色音色从这个 R2 镜像取得。
+角色音色、Whisper 模型和 ASR/GSV 运行环境统一从 ModelScope 下载。GPT-SoVITS 基础权重可在应用设置中选择 ModelScope 或 Hugging Face。

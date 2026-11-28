@@ -74,6 +74,8 @@ export function createProvider(
     name: 'openaiCompatible',
     fetch: completionFetch(value, reasoning, transport),
     metadataExtractor: {
+      // 目前的 SSE 诊断夹具不包含厂商私有推理块，其用量由协议适配器直接读取。
+      createStreamExtractor: () => ({ processChunk() {}, buildMetadata: () => ({}) }),
       // OpenRouter 等服务通过消息级 reasoning_details 回传签名；SDK 的 reasoningText 不包含它。
       extractMetadata: ({ parsedBody }) => {
         const details = parsedBody.choices?.[0]?.message?.reasoning_details

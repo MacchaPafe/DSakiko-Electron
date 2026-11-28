@@ -6,7 +6,7 @@ import { problem, readJson, requireValue } from '../backend/core/support.js'
 import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
-import { open, copyFile, rename, rm } from 'node:fs/promises'
+import { open, copyFile, rename, rm, writeFile } from 'node:fs/promises'
 import { resolveDataDirectories, validateDataDirectories } from './data-directories.js'
 import { IMPORT_PURPOSES } from '../shared/contracts/assets.js'
 import { providerPresets } from '../shared/contracts/llm-providers.js'
@@ -233,6 +233,31 @@ async function startApplication() {
     const temporary = join(dirname(choice.filePath), '.dsakiko-' + randomUUID() + '.tmp')
     try {
       await copyFile(await backend.assets.localPath(asset), temporary)
+      await rename(temporary, choice.filePath)
+      return true
+    } finally {
+      await rm(temporary, { force: true })
+    }
+  })
+  ipcMain.handle('host:save-diagnostic-json', async (event, input) => {
+    checkSender(event)
+    requireValue(
+      input &&
+        typeof input.filename === 'string' &&
+        typeof input.content === 'string' &&
+        Buffer.byteLength(input.content, 'utf8') <= 16 * 1024 * 1024,
+      'invalid_diagnostic_export'
+    )
+    const safeName = input.filename.replace(/[^\w.-]/g, '_') || 'diagnostic-snapshot.json'
+    const choice = await dialog.showSaveDialog(mainWindow, {
+      title: '导出诊断快照',
+      defaultPath: safeName.endsWith('.json') ? safeName : `${safeName}.json`,
+      filters: [{ name: 'JSON 文件', extensions: ['json'] }]
+    })
+    if (choice.canceled || !choice.filePath) return false
+    const temporary = join(dirname(choice.filePath), '.dsakiko-diag-' + randomUUID() + '.tmp')
+    try {
+      await writeFile(temporary, input.content, 'utf8')
       await rename(temporary, choice.filePath)
       return true
     } finally {

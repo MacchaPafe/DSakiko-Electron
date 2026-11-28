@@ -4,10 +4,29 @@ import { expect } from 'vitest'
 export async function verifyStoryStage(page, composer) {
   const expandStage = page.getByRole('button', { name: '全窗口舞台' })
   const originalCanvas = await page.locator('.home-canvas canvas').first().elementHandle()
+  const stageBackgrounds = () =>
+    page
+      .locator('.home-stage')
+      .evaluate((stage) =>
+        [document.documentElement, document.body, stage].map(
+          (element) => getComputedStyle(element).backgroundColor
+        )
+      )
+  expect(await stageBackgrounds()).toEqual(Array(3).fill('rgb(41, 41, 57)'))
   await composer.fill('留在编辑器里的草稿')
   await expandStage.click()
   expect(await composer.inputValue()).toBe('留在编辑器里的草稿')
   expect(await page.locator('.home-sidebar').isVisible()).toBe(false)
+  expect(await stageBackgrounds()).toEqual(Array(3).fill('rgb(36, 36, 57)'))
+  expect(
+    await originalCanvas.evaluate((canvas) => ({
+      inlineWidth: canvas.style.width,
+      inlineHeight: canvas.style.height,
+      fillsStage:
+        canvas.clientWidth === canvas.parentElement.clientWidth &&
+        canvas.clientHeight === canvas.parentElement.clientHeight
+    }))
+  ).toEqual({ inlineWidth: '', inlineHeight: '', fillsStage: true })
   await page.screenshot({ path: '/tmp/sakiko-story-composer.png', scale: 'css' })
   const storyRail = page.getByRole('navigation', { name: '剧情舞台工具栏' })
   const openRail = storyRail.getByRole('button', { name: '展开工具栏' })

@@ -200,7 +200,17 @@ function TurnConfirmCard({ action, remaining, busy, canConfirm, onCancel, onConf
  * @param {object} props 当前轮次和历史快照。
  * @returns {import('react').ReactElement} 按真实轮次绑定的编辑、回溯和回放入口。
  */
-export function HistoryTurn({ snapshot, turn, rows, remaining, client, onBranch, renderRow }) {
+export function HistoryTurn({
+  snapshot,
+  turn,
+  rows,
+  remaining,
+  client,
+  onBranch,
+  renderRow,
+  diagnosticSummary = null,
+  onInspectDiagnostics = null
+}) {
   const [intent, setIntent] = useState(null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -363,6 +373,22 @@ export function HistoryTurn({ snapshot, turn, rows, remaining, client, onBranch,
     <section className="history-turn">
       {rows.map(renderTurnRow)}
       <footer className={footerClassName} data-active={intent ? 'true' : undefined}>
+        {diagnosticSummary && (
+          <div className="diag-usage-bar">
+            <span>{diagnosticSummary}</span>
+            {onInspectDiagnostics && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="diag-usage-link"
+                onClick={() => onInspectDiagnostics(turn.id)}
+              >
+                查看快照
+              </Button>
+            )}
+          </div>
+        )}
         {lastTurn && (
           <Button
             variant="ghost"

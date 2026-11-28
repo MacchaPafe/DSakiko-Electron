@@ -114,7 +114,8 @@ export class Live2DPreview {
       new Application({
         backgroundAlpha: 0,
         antialias: true,
-        autoDensity: true,
+        // 正式舞台由 CSS 铺满，避免 Pixi 的行内尺寸滞后于舞台布局。
+        autoDensity: !stage,
         resolution: Math.min(window.devicePixelRatio || 1, 2),
         autoStart: false
       })

@@ -165,6 +165,11 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     if (process.platform === 'darwin') {
       expect(available.x).toBeGreaterThan(0)
       expect(backdrop.content).toBe('none')
+      expect(
+        await application.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()[0].getBackgroundColor()
+        )
+      ).toBe('#292939')
     } else {
       expect(available.right).toBeLessThan(viewportWidth)
       expect(backdrop.left).toBe(available.right)
@@ -176,6 +181,25 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     expect(region.x).toBeGreaterThanOrEqual(available.x)
     expect(region.x + region.width).toBeLessThanOrEqual(available.right)
     expect(region.height).toBe(available.height)
+    if (process.platform === 'darwin') {
+      await application.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].webContents.openDevTools({ mode: 'right' })
+      )
+      try {
+        await page.waitForFunction((width) => window.innerWidth < width, viewportWidth)
+        const docked = await dragRegion.evaluate((element) => ({
+          region: element.getBoundingClientRect().toJSON(),
+          viewportWidth: window.innerWidth
+        }))
+        expect(docked.region.x).toBe(region.x)
+        expect(docked.region.right).toBe(docked.viewportWidth)
+      } finally {
+        await application.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()[0].webContents.closeDevTools()
+        )
+        await page.waitForFunction((width) => window.innerWidth === width, viewportWidth)
+      }
+    }
     if (process.platform === 'win32') {
       await application.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0].setFullScreen(true)
@@ -218,6 +242,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     'openWebSource',
     'previewStorageCleanup',
     'saveChatArchive',
+    'saveDiagnosticJson',
     'selectLegacyDirectory',
     'selectVertexAccount',
     'setUiPreference',

@@ -1,3 +1,11 @@
+/* 窗口扩大时，Chromium 可能先用页面底色填充新区域，再绘制舞台和侧栏。 */
+:root:has(.home-page) {
+  --stage-background: #292939;
+  background-color: var(--stage-background);
+}
+:root:has(.home-page) body {
+  background-color: inherit;
+}
 .home-page {
   --home-control-duration: 140ms;
   --home-list-duration: 210ms;
@@ -406,7 +414,7 @@
   height: 100%;
   position: relative;
   overflow: hidden;
-  background: #292939 center / cover;
+  background: var(--stage-background) center / cover;
 }
 .home-stage[data-builtin-background] {
   background-image: url('../../assets/welcome/background.png');
@@ -597,9 +605,19 @@ section.home-subtitle::before {
 .home-composer-toolbar button {
   border-radius: 8px;
 }
+.home-composer-toolbar .home-reply-voice[aria-pressed='true'] {
+  background: var(--secondary);
+  color: var(--primary);
+}
+.home-composer-toolbar .home-reply-voice[aria-pressed='false'] {
+  color: var(--muted-foreground);
+}
 .composer-status {
   color: var(--muted-foreground);
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .home-composer-leading > button,
 .home-composer-actions .home-voice-input button,
@@ -618,6 +636,30 @@ section.home-subtitle::before {
   padding: 10px 12px;
   font-size: 12px;
   color: var(--destructive);
+}
+.command-confirmation {
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.command-confirmation h2 {
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.command-confirmation p {
+  color: var(--muted-foreground);
+}
+.command-confirmation p[role='alert'] {
+  margin-top: 6px;
+  color: var(--destructive);
+}
+.command-confirmation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
 }
 .stage-toolbar {
   display: flex;
@@ -844,6 +886,10 @@ section.home-subtitle::before {
   color: var(--primary);
   background: var(--accent);
   opacity: 1;
+}
+.stage-outfit-option:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .stage-outfit-option[aria-disabled='true']:not([aria-pressed='true']) {
   color: var(--muted-foreground);
