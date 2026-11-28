@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -49,6 +49,34 @@ test('JSON 发布失败保留旧文件并清理临时文件，损坏 JSON 不能
   await writeFile(file, '{invalid-json')
   await expect(readJson(file, { revision: 0 })).rejects.toBeInstanceOf(SyntaxError)
 })
+
+test.runIf(process.platform === 'win32')(
+  'Windows 同一 JSON 的读写排队，外部句柄持续占用时保留旧文件',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsakiko-files-'))
+    directories.push(directory)
+    const file = join(directory, 'state.json')
+    const [, first, , second] = await Promise.all([
+      writeJson(file, { revision: 1 }),
+      readJson(file),
+      writeJson(file, { revision: 2 }),
+      readJson(file)
+    ])
+    expect(first).toEqual({ revision: 1 })
+    expect(second).toEqual({ revision: 2 })
+
+    const handle = await open(file, 'r')
+    try {
+      await expect(writeJson(file, { revision: 3 })).rejects.toMatchObject({ syscall: 'rename' })
+      expect(await readJson(file)).toEqual({ revision: 2 })
+      expect(await readdir(directory)).toEqual(['state.json'])
+    } finally {
+      await handle.close()
+    }
+    await writeJson(file, { revision: 3 })
+    expect(await readJson(file)).toEqual({ revision: 3 })
+  }
+)
 
 function speechFixture(fetcher) {
   const assets = {

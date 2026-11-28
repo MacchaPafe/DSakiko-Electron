@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
+import { builtinCharacterFixtures } from '../helpers/builtin-characters.js'
 
 const cleanups = []
 afterEach(async () => {
@@ -71,6 +72,7 @@ async function fixture() {
     appDataRoot: path.join(root, 'app'),
     resourceLibraryRoot: path.join(root, 'library'),
     cacheRoot: path.join(root, 'cache'),
+    builtinDirectory: await builtinCharacterFixtures(root),
     builtinConnection: { secret: 'test-secret' },
     scanReminders: false,
     setupOptions: { catalog },

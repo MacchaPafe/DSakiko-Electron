@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile, symlink, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -9,6 +9,7 @@ import { weatherTool } from '../../src/backend/tools/weather.js'
 import { webSearchTool } from '../../src/backend/tools/web-search.js'
 import { fetchJson } from '../../src/backend/tools/network.js'
 import { Agent } from '../../src/backend/llm/interface.js'
+import { tryFileLink } from '../helpers/platform.js'
 
 const cleanups = []
 
@@ -290,17 +291,18 @@ test('工作文件拒绝路径与符号链接；读取默认不限，配置 root
     'file_read_forbidden'
   )
   const workspace = await assets.workspaceDirectory(chatId)
-  await symlink(external, path.join(workspace, 'linked.txt'))
-  await expect(call('read_file_content', { file_path: 'linked.txt' })).rejects.toThrow()
-  await expect(
-    assets.writeWorkspaceFile(chatId, 'linked.txt', Buffer.from('bad'), 'chat:test', {
-      overwrite: true
-    })
-  ).rejects.toThrow()
-  await rm(await assets.localPath(info.asset))
-  await symlink(external, path.join(workspace, info.name))
-  await expect(assets.read(info.asset)).rejects.toThrow()
-  expect(await readFile(external, 'utf8')).toBe('outside')
+  if (await tryFileLink(external, path.join(workspace, 'linked.txt'))) {
+    await expect(call('read_file_content', { file_path: 'linked.txt' })).rejects.toThrow()
+    await expect(
+      assets.writeWorkspaceFile(chatId, 'linked.txt', Buffer.from('bad'), 'chat:test', {
+        overwrite: true
+      })
+    ).rejects.toThrow()
+    await rm(await assets.localPath(info.asset))
+    expect(await tryFileLink(external, path.join(workspace, info.name))).toBe(true)
+    await expect(assets.read(info.asset)).rejects.toThrow()
+    expect(await readFile(external, 'utf8')).toBe('outside')
+  }
   await settings.update({ tools: { files: { readableRoots: [directory] } } })
   expect((await call('read_file_content', { file_path: external })).value.content).toBe('outside')
   await assets.writeWorkspaceFile(chatId, 'doc.pdf', Buffer.from('%PDF-1.4'), 'chat:test')

@@ -1,12 +1,9 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { _electron as electron } from 'playwright-core'
+import { launchElectron, root } from './electron.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
-
-const root = fileURLToPath(new URL('../../', import.meta.url))
 
 test('完整快照延迟时，Logo 退场已显示上次台词和译文', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sakiko-startup-ui-'))
@@ -70,7 +67,7 @@ test('完整快照延迟时，Logo 退场已显示上次台词和译文', async 
     }
     delete env.ELECTRON_RUN_AS_NODE
     delete env.ELECTRON_RENDERER_URL
-    application = await electron.launch({
+    application = await launchElectron({
       args: [root, '--user-data-dir=' + join(directory, 'desktop')],
       env
     })

@@ -39,10 +39,15 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - run: pnpm install --frozen-lockfile
       - shell: bash
         run: node scripts/release/package.mjs "$RELEASE_VERSION"
       - run: pnpm test
+        env:
+          DSAKIKO_TEST_RELEASE_BUILTINS: ./resources/builtin-characters
       - run: pnpm build:${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
         with:

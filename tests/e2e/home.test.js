@@ -1,9 +1,8 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, test, vi } from 'vitest'
-import { _electron as electron } from 'playwright-core'
+import { launchElectron, root } from './electron.js'
 import { createServer as createViteServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -16,7 +15,6 @@ import { verifyStoryStage, verifyStoryAudio } from './story-stage.js'
 import { verifyHistoryActions } from './history-actions.js'
 import { verifyBackgroundDraft } from './background-flow.js'
 import { verifyPersonaDraft } from './persona-flow.js'
-const root = fileURLToPath(new URL('../../', import.meta.url))
 
 async function verifyCharacterOrder(page, manager, backend, selected) {
   const draft = newCharacter()
@@ -38,11 +36,13 @@ async function verifyCharacterOrder(page, manager, backend, selected) {
 
   async function grabFirst() {
     await first.click({ trial: true })
-    const { x, y, height } = await first.boundingBox()
-    const point = { x: x + 16, y: y + height / 2 }
-    await page.mouse.move(point.x, point.y)
+    const { height } = await first.boundingBox()
+    const position = { x: 16, y: height / 2 }
+    // 等真实拖拽起点可命中，避免取消排序后的回位动画挡住指针。
+    await first.hover({ position })
+    const { x, y } = await first.boundingBox()
     await page.mouse.down()
-    return point
+    return { x: x + position.x, y: y + position.y }
   }
 
   async function dragPastSelected() {
@@ -51,7 +51,7 @@ async function verifyCharacterOrder(page, manager, backend, selected) {
     const target = await card(selected.id).boundingBox()
     await page.mouse.move(point.x, target.y + (target.height * 3) / 4, { steps: 8 })
     await slot.waitFor()
-    expect(await first.getAttribute('data-dragging')).toBe('true')
+    await expect.poll(() => first.getAttribute('data-dragging')).toBe('true')
     expect(await visibleIds()).toEqual(original)
   }
 
@@ -178,6 +178,10 @@ async function verifySearchSelectScrollbar(page, input) {
     const popover = page.locator('.search-select-popover:popover-open')
     const selection = popover.getByRole('option', { selected: true })
     const before = await selection.allTextContents()
+    // 弹层位置稳定后再读取滚动条坐标，避免拖动落在进场动画之前的位置。
+    await popover.evaluate((element) =>
+      Promise.allSettled(element.getAnimations().map((animation) => animation.finished))
+    )
     const { x, y, scrollbarWidth } = await popover.evaluate((element) => {
       element.scrollTop = 0
       const box = element.getBoundingClientRect()
@@ -198,7 +202,9 @@ async function verifySearchSelectScrollbar(page, input) {
     }
     expect(await input.getAttribute('aria-expanded')).toBe('true')
     expect(await input.evaluate((element) => document.activeElement === element)).toBe(true)
-    await expect.poll(() => popover.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+    await expect
+      .poll(() => popover.evaluate((element) => element.scrollTop), { timeout: 10000 })
+      .toBeGreaterThan(0)
     expect(await selection.allTextContents()).toEqual(before)
   } finally {
     await style.evaluate((element) => element.remove())
@@ -1145,9 +1151,18 @@ async function verifyTheatre(page, backend, agent) {
     })
     return { status: 'completed', usage: null }
   })
-  await generate.click()
-  await expect.poll(async () => (await snapshot()).chat.turns.length).toBe(1)
-  await expect.poll(async () => (await snapshot()).activeTurnId, { timeout: 15000 }).toBeNull()
+  const [generation] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith('/api/v1/call/conversations/generateScenario'),
+      { timeout: 30000 }
+    ),
+    generate.click()
+  ])
+  expect(await generation.json()).toMatchObject({ value: expect.any(String) })
+  await expect.poll(async () => (await snapshot()).chat.turns.length, { timeout: 30000 }).toBe(1)
+  await expect.poll(async () => (await snapshot()).activeTurnId, { timeout: 30000 }).toBeNull()
   const theatrePreview = page.locator('.theatre-chat-row.selected .theatre-chat-preview')
   await expect.poll(() => theatrePreview.innerText()).toBe('一起走吧。')
   await backend.settings.update({ display: { preferChinesePreview: false } })
@@ -1248,6 +1263,8 @@ test.each(['production', 'development'])(
   '%s：引导进入主页、交互、真实模型与 HTTP/WS 聊天及恢复',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'sakiko-home-ui-'))
+    const target = `${process.platform}-${process.arch}`
+    const managedResourceDownload = ['win32-x64', 'darwin-arm64'].includes(target)
     let backend, server, application, vite
     let role
     const firstReply = Promise.withResolvers()
@@ -1286,8 +1303,27 @@ test.each(['production', 'development'])(
         cacheRoot: join(directory, 'cache'),
         builtinDirectory: join(root, 'resources/builtin-characters'),
         scanReminders: false,
+        // 下载任务由测试模拟，运行环境可用性也使用固定数据，避免依赖发布端。
+        setupOptions: managedResourceDownload
+          ? {
+              runtimes: {
+                ['asr.' + target]: {
+                  available: true,
+                  version: 'test',
+                  files: [
+                    { source: 'runtimes', path: 'asr.zip', sizeBytes: 123, sha256: 'a'.repeat(64) }
+                  ]
+                }
+              }
+            }
+          : {},
         agent
       })
+      // 保留正式目录计算，同时让页面的刷新只读取测试注入的资源声明。
+      const readComponents = backend.setup.catalog.components.bind(backend.setup.catalog)
+      vi.spyOn(backend.setup.catalog, 'components').mockImplementation((options) =>
+        readComponents({ ...options, refresh: false })
+      )
       let rendererUrl = ''
       if (mode === 'development') {
         vite = await createViteServer({
@@ -1307,9 +1343,12 @@ test.each(['production', 'development'])(
       await writeFile(
         hostFile,
         `const { app, BrowserWindow, ipcMain } = require('electron')
+const uiPreferences = {}
 app.whenReady().then(async () => {
   ipcMain.handle('host:backend-connection', () => JSON.parse(process.env.HOME_TEST_CONNECTION))
   ipcMain.handle('host:get-window-visibility', () => true)
+  ipcMain.handle('host:get-ui-preferences', () => uiPreferences)
+  ipcMain.handle('host:set-ui-preference', (_event, key, value) => { uiPreferences[key] = value })
   const window = new BrowserWindow({
     width: 1440, height: 1024,
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', titleBarOverlay: true } : {}),
@@ -1332,7 +1371,7 @@ app.on('window-all-closed', () => app.quit())`
         HOME_TEST_RENDERER: join(root, 'out/renderer/index.html')
       }
       delete env.ELECTRON_RUN_AS_NODE
-      application = await electron.launch({
+      application = await launchElectron({
         args: [
           hostFile,
           '--user-data-dir=' + join(directory, 'desktop'),
@@ -1345,10 +1384,10 @@ app.on('window-all-closed', () => app.quit())`
       page.setDefaultTimeout(15000)
       const errors = []
       page.on('pageerror', (error) => errors.push(error.message))
-      await page.getByRole('button', { name: '快速开始', exact: true }).click()
+      await page.getByRole('button', { name: '快速开始', exact: true }).click({ timeout: 30000 })
       await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
       await page.getByRole('button', { name: '跳过，直接开始', exact: true }).click()
-      await page.getByRole('main', { name: '数字小祥主页' }).waitFor()
+      await page.getByRole('main', { name: '数字小祥主页' }).waitFor({ timeout: 30000 })
       expect((await backend.onboarding.getState()).initialized).toBe(true)
       if (process.platform === 'darwin') {
         const regions = await page.locator('.app-window').evaluate((windowElement) =>
@@ -1515,8 +1554,6 @@ app.on('window-all-closed', () => app.quit())`
         .click()
       await settings.getByRole('heading', { name: '附加资源下载' }).waitFor()
       await verifyVoiceCleanup(backend, settings)
-      const target = `${process.platform}-${process.arch}`
-      const managedResourceDownload = ['win32-x64', 'darwin-arm64'].includes(target)
       if (managedResourceDownload) {
         await settings.getByRole('heading', { name: '语音识别模型' }).waitFor()
         await verifyResourceDownload(page, backend, settings)
@@ -1714,7 +1751,9 @@ app.on('window-all-closed', () => app.quit())`
         await page.mouse.up()
         await settings.locator('.settings-drop-slot').waitFor({ state: 'detached' })
         await expect
-          .poll(() => testHandle.evaluate((el) => el.closest('article').getAnimations().length))
+          .poll(() => testHandle.evaluate((el) => el.closest('article').getAnimations().length), {
+            timeout: 10000
+          })
           .toBe(0)
         await previewSwap()
         await testHandle.evaluate((handle) => {
@@ -1729,7 +1768,9 @@ app.on('window-all-closed', () => app.quit())`
         await settings.locator('.settings-drop-slot').waitFor({ state: 'detached' })
         expect(writeOrder).not.toHaveBeenCalled()
         await expect
-          .poll(() => testHandle.evaluate((el) => el.closest('article').getAnimations().length))
+          .poll(() => testHandle.evaluate((el) => el.closest('article').getAnimations().length), {
+            timeout: 10000
+          })
           .toBe(0)
         await previewSwap()
         await page.mouse.up()
@@ -2201,8 +2242,10 @@ app.on('window-all-closed', () => app.quit())`
       await server?.close()
       await backend?.close()
       await vite?.close()
-      await rm(directory, { recursive: true, force: true })
+      // Windows 上退出时模型缓存可能仍在收尾，给临时目录清理留出重试时间。
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   },
-  120000
+  // Windows 上真实模型和长链路交互合计可超过两分钟。
+  process.platform === 'win32' ? 360000 : 120000
 )

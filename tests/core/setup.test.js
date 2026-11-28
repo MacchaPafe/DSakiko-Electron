@@ -1,14 +1,4 @@
-import {
-  mkdtemp,
-  mkdir,
-  writeFile,
-  readFile,
-  rm,
-  stat,
-  open,
-  chmod,
-  symlink
-} from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, open, chmod } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
@@ -16,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { link } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import * as tar from 'tar'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { downloadFile } from '../../src/backend/setup/download.js'
@@ -28,6 +19,8 @@ import { startHttpServer } from '../../src/server/http-server.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
 import { matchBangDreamCharacters } from '../../src/backend/characters/bang-dream.js'
 import { OutfitSources } from '../../src/backend/live2d-import/sources.js'
+import { builtinCharacterFixtures } from '../helpers/builtin-characters.js'
+import { directoryLink } from '../helpers/platform.js'
 
 const cleanups = []
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -37,13 +30,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
-async function fixture(options = {}) {
+async function fixture({ builtinDirectory, ...options } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sakiko-setup-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const roots = {
     appDataRoot: path.join(root, 'app'),
     resourceLibraryRoot: path.join(root, 'library'),
-    cacheRoot: path.join(root, 'cache')
+    cacheRoot: path.join(root, 'cache'),
+    builtinDirectory: builtinDirectory ?? (await builtinCharacterFixtures(root))
   }
   const backend = await createCoreBackend({ ...roots, scanReminders: false, ...options })
   cleanups.push(() => backend.close())
@@ -106,9 +100,11 @@ async function done(setup, id) {
   throw Error('资源任务未结束')
 }
 
-// 使用真实发布归档；Windows runner 并行解包时需要更长时间。
-test('快速开始延迟到最终提交才幂等释放三个角色，语音保持可选，UP 凭据不进入公开状态', async () => {
-  const { backend } = await fixture({ builtinConnection: { secret: 'builtin-test-secret' } })
+async function verifyQuickSetup(builtinDirectory) {
+  const { backend } = await fixture({
+    builtinDirectory,
+    builtinConnection: { secret: 'builtin-test-secret' }
+  })
   await backend.onboarding.getState()
   expect(await backend.characters.list()).toEqual([])
   expect(Object.keys((await backend.assets.state()).assets)).toHaveLength(0)
@@ -156,7 +152,20 @@ test('快速开始延迟到最终提交才幂等释放三个角色，语音保�
   const notice = (await backend.notices.list()).notices[0]
   expect(notice).toMatchObject({ kind: 'connection', data: { connectionState: 'builtin' } })
   expect((await backend.notices.dismiss(notice.id)).notices).toEqual([])
-}, 30000)
+}
+
+test('快速开始延迟到最终提交才幂等释放三个角色，语音保持可选，UP 凭据不进入公开状态', async () => {
+  await verifyQuickSetup()
+})
+
+const releaseBuiltins = process.env.DSAKIKO_TEST_RELEASE_BUILTINS
+test.skipIf(!releaseBuiltins)(
+  '发布归档可通过正式引导导入四套模型',
+  async () => {
+    await verifyQuickSetup(path.resolve(releaseBuiltins))
+  },
+  60000
+)
 
 test('内置人格元数据不依赖排序，旧清单仍沿用首人格和共用人设', async () => {
   const { root, backend } = await fixture()
@@ -594,7 +603,7 @@ test('清单拒绝跨平台路径穿越和大小写重名，来源扫描不跟�
     ).toThrow()
   const { root } = await fixture()
   const source = await legacy(root)
-  await symlink(
+  await directoryLink(
     path.join(root, 'app'),
     path.join(source, 'live2d_related/anon/live2D_model/escape')
   )
@@ -1292,9 +1301,16 @@ test('tar 字典包支持普通目录，拒绝链接时返回任务错误而不�
   await tar.c({ file: good, gzip: true, cwd: source }, ['dictionary'])
   await extractArchive(good, path.join(root, 'unpacked'), 'tar.gz', 100)
   expect(await readFile(path.join(root, 'unpacked/dictionary/sys.dic'), 'utf8')).toBe('dictionary')
-  await symlink('dictionary/sys.dic', path.join(source, 'link'))
   const bad = path.join(root, 'bad.tar.gz')
-  await tar.c({ file: bad, gzip: true, cwd: source }, ['link'])
+  // 直接构造带符号链接的归档，解包验证不依赖测试机创建文件链接的权限。
+  const header = new tar.Header({
+    path: 'link',
+    type: 'SymbolicLink',
+    linkpath: 'dictionary/sys.dic',
+    size: 0
+  })
+  header.encode()
+  await writeFile(bad, gzipSync(Buffer.concat([header.block, Buffer.alloc(1024)])))
   await expect(
     extractArchive(bad, path.join(root, 'rejected'), 'tar.gz', 100)
   ).rejects.toMatchObject({ problem: { code: 'archive_link_denied' } })

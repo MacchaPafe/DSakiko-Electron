@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { resolveApplicationBundlePath, StorageSpace } from '../../src/main/storage-space.js'
 import { createUiPreferences } from '../../src/main/ui-preferences.js'
+import { builtinCharacterFixtures } from '../helpers/builtin-characters.js'
 
 const cleanup = []
 afterEach(async () => {
@@ -20,7 +21,11 @@ async function fixture() {
     resourceLibraryRoot: path.join(directory, 'library'),
     cacheRoot: path.join(directory, 'cache')
   }
-  const backend = await createCoreBackend({ ...directories, scanReminders: false })
+  const backend = await createCoreBackend({
+    ...directories,
+    builtinDirectory: await builtinCharacterFixtures(directory),
+    scanReminders: false
+  })
   cleanup.push(() => backend.close())
   return { backend, directories }
 }

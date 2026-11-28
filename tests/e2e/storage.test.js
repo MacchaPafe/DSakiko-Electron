@@ -1,12 +1,9 @@
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { _electron as electron } from 'playwright-core'
+import { launchElectron, root } from './electron.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
-
-const root = fileURLToPath(new URL('../../', import.meta.url))
 
 test('设置存储页提供独立位置卡片、应用数据标签和批量删除', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sakiko-storage-ui-'))
@@ -39,7 +36,7 @@ test('设置存储页提供独立位置卡片、应用数据标签和批量删�
     delete env.ELECTRON_RUN_AS_NODE
     delete env.ELECTRON_RENDERER_URL
     const launch = () =>
-      electron.launch({
+      launchElectron({
         args: [root, '--user-data-dir=' + join(directory, 'electron')],
         env
       })

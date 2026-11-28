@@ -9,6 +9,7 @@ import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { writeJson } from '../../src/backend/core/support.js'
 import { startHttpServer } from '../../src/server/http-server.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
+import { builtinCharacterFixtures } from '../helpers/builtin-characters.js'
 
 const cleanups = []
 afterEach(async () => {
@@ -146,7 +147,8 @@ function roots(root) {
 }
 
 test('初始化完成后生成连接通知，写入失败不回滚完成状态，重启补齐并统一确认', async () => {
-  const config = roots(await directory())
+  const root = await directory()
+  const config = { ...roots(root), builtinDirectory: await builtinCharacterFixtures(root) }
   let backend = await createCoreBackend(config)
   cleanups.push(() => backend.close())
   const failure = vi

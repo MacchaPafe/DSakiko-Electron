@@ -16,7 +16,7 @@
 
 ## 本机开发
 
-需要 Node.js 22.12+、pnpm 12 或更高版本。语音推理另需可运行 GPT-SoVITS 的 Python 环境；未配置语音环境时仍可开发、测试 Node 后端。附加运行环境包的构建与 Windows 操作说明见 [运行环境包构建](docs/runtime-package-build.md)。
+需要 Node.js 22.12+、pnpm 12 或更高版本。语音推理另需可运行 GPT-SoVITS 的 Python 环境。未安装语音推理依赖时仍可开发、测试 Node 后端。附加运行环境包的构建与 Windows 操作说明见 [运行环境包构建](docs/runtime-package-build.md)。
 
 ```sh
 pnpm install
@@ -61,6 +61,8 @@ pnpm dev fresh-temp    # 每次创建一个空档案，退出后自动清理
 | `pnpm build`                      | 构建 main、preload 和 renderer                                                                        |
 | `pnpm test:python`                | 无需真实权重的 Python 调度与 HTTP 协议测试                                                            |
 | `pnpm test:smoke`                 | 构建并启动真实 Electron，验证宿主、通信与退出；内置资源存在时同时验证欢迎页模型、追踪、切换和失败恢复 |
+
+`pnpm test` 使用临时生成的内置角色资源。语音进程测试需要 Python 3.9+，Windows 默认查找 `python`，macOS 默认查找 `python3`，也可以通过环境变量 `DSAKIKO_PYTHON` 指定解释器。设置 `DSAKIKO_TEST_RELEASE_BUILTINS` 为直接包含 `manifest.json` 和 `archives/` 的目录，可同时验证实际发布归档。发布任务会自动启用这项验证。
 
 `scripts/demos/` 是独立的技术验证材料，按各自说明运行，不是原型业务后端的运行依赖。构建脚本保留 Windows/macOS 打包入口，安装包和真实设备推理仍须单独验证。
 

@@ -2,9 +2,8 @@ import { generateKeyPairSync } from 'node:crypto'
 import { mkdtemp, writeFile, rm, unlink, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { test, expect } from 'vitest'
-import { _electron as electron } from 'playwright-core'
+import { launchElectron, root } from './electron.js'
 
 test('在设置表单导入 Vertex 后删除源文件，并从订阅账号目录手选模型', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dsakiko-managed-ui-'))
@@ -39,11 +38,8 @@ test('在设置表单导入 Vertex 后删除源文件，并从订阅账号目录
     }
     delete env.ELECTRON_RUN_AS_NODE
     delete env.ELECTRON_RENDERER_URL
-    app = await electron.launch({
-      args: [
-        fileURLToPath(new URL('../../', import.meta.url)),
-        '--user-data-dir=' + join(directory, 'desktop')
-      ],
+    app = await launchElectron({
+      args: [root, '--user-data-dir=' + join(directory, 'desktop')],
       env
     })
     const page = await app.firstWindow()

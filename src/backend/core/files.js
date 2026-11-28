@@ -1,5 +1,5 @@
 import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { problemError } from '../../shared/problems.js'
@@ -30,6 +30,15 @@ export class SerialQueue {
   }
 }
 
+const windowsJsonQueue = process.platform === 'win32' ? new SerialQueue() : null
+
+function withJsonFile(path, operation) {
+  // Windows 的替换操作可能被同一进程的读取句柄拒绝。按路径排队，等读取关闭句柄再替换。
+  return windowsJsonQueue
+    ? windowsJsonQueue.run(resolve(path).toLowerCase(), operation)
+    : operation()
+}
+
 /**
  * 读取并解析 JSON 文件。
  * @param {string} path 文件路径。
@@ -38,7 +47,7 @@ export class SerialQueue {
  */
 export async function readJson(path, fallback = null) {
   try {
-    return JSON.parse(await readFile(path, 'utf8'))
+    return JSON.parse(await withJsonFile(path, () => readFile(path, 'utf8')))
   } catch (error) {
     // 仅在文件不存在时返回默认值；如果文件已存在但 JSON 格式损坏，必须抛出异常而非当作新文件覆盖。
     if (error.code === 'ENOENT') return fallback
@@ -53,6 +62,10 @@ export async function readJson(path, fallback = null) {
  * @returns {Promise<void>}
  */
 export async function writeJson(path, value) {
+  return withJsonFile(path, () => publishJson(path, value))
+}
+
+async function publishJson(path, value) {
   await mkdir(dirname(path), { recursive: true })
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
@@ -61,9 +74,9 @@ export async function writeJson(path, value) {
     for (let attempt = 0; ; attempt += 1) {
       try {
         await rename(temporary, path)
-        break
+        return
       } catch (error) {
-        // Windows 上文件短时被占用时，等待句柄释放，保留原文件直到替换成功。
+        // 应用内的读写已经排队；仍为杀毒扫描等外部占用保留有限重试。
         if (
           process.platform !== 'win32' ||
           attempt === 6 ||
@@ -73,14 +86,15 @@ export async function writeJson(path, value) {
         await delay(10 * 2 ** attempt)
       }
     }
-  } finally {
+  } catch (error) {
     await unlink(temporary).catch(() => {})
+    throw error
   }
 }
 
 /**
  * 校验 ID 是否可安全用作文件名。
- * 
+ *
  * 校验标准与安全设计：
  * 1. 字符白名单：仅允许 Unicode 文字字符（\p{L}，支持中英日韩等各语言字母与汉字）、
  *    Unicode 数字（\p{N}）、下划线（_）与连字符（-）。

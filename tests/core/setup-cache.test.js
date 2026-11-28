@@ -1,8 +1,9 @@
-import { mkdtemp, writeFile, readdir, mkdir, symlink, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, readdir, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
 import { collectDownloadCache } from '../../src/backend/setup/cache.js'
+import { directoryLink } from '../helpers/platform.js'
 
 test('缓存回收保护可恢复任务和共享哈希，清除终态及孤儿文件，不跟随链接', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'setup-cache-'))
@@ -13,7 +14,7 @@ test('缓存回收保护可恢复任务和共享哈希，清除终态及孤儿�
       await writeFile(path.join(root, hash + '.part'), 'partial')
     }
     await mkdir(path.join(root, '0'.repeat(64)))
-    await symlink('/tmp', path.join(root, '1'.repeat(64)))
+    await directoryLink(path.join(root, '0'.repeat(64)), path.join(root, '1'.repeat(64)))
     await writeFile(path.join(root, 'unrelated'), 'keep')
     const jobs = ['planned', 'paused', 'failed', 'succeeded', 'cancelled'].map((status, index) => ({
       id: String(index),
@@ -102,7 +103,7 @@ test('运行环境提交后才清理安装材料，暂停保留、取消释放�
     const external = path.join(root, 'external')
     await mkdir(external)
     await rm(path.join(directory, 'wheelhouse'), { recursive: true })
-    await symlink(external, path.join(directory, 'wheelhouse'))
+    await directoryLink(external, path.join(directory, 'wheelhouse'))
     await writeFile(path.join(external, 'untouched'), 'keep')
     await backend.setup.cleanRuntimeMaterials(job)
     expect(await readdir(external)).toEqual(['untouched'])

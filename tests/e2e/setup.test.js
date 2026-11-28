@@ -3,13 +3,10 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { _electron as electron } from 'playwright-core'
+import { launchElectron, root } from './electron.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { startHttpServer } from '../../src/server/http-server.js'
-
-const root = fileURLToPath(new URL('../../', import.meta.url))
 
 /** 小型可控下载源；走正式下载、哈希校验、文件登记、HTTP/WS，不执行真实模型推理。 */
 function resourceFixture() {
@@ -139,7 +136,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         SETUP_TEST_RENDERER: join(root, 'out/renderer/index.html')
       }
       delete env.ELECTRON_RUN_AS_NODE
-      application = await electron.launch({
+      application = await launchElectron({
         args: [hostFile, '--user-data-dir=' + join(directory, 'desktop')],
         env
       })

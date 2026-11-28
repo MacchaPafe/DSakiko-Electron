@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import { afterEach, expect, test } from 'vitest'
 import { compressBuiltinCharacters } from '../../scripts/resources/pack-builtin-characters.mjs'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
-import { readJson, writeJson } from '../../src/backend/core/support.js'
+import { readJson } from '../../src/backend/core/support.js'
+import { builtinCharacterFixtures } from '../helpers/builtin-characters.js'
 
 const cleanups = []
 afterEach(async () => {
@@ -14,31 +15,8 @@ afterEach(async () => {
 async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sakiko-builtin-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
-  const source = path.join(root, 'source')
+  const source = await builtinCharacterFixtures(root)
   const output = path.join(root, 'packed')
-  const characters = []
-  for (const id of ['sakiko', 'anon', 'soyo']) {
-    const forms = []
-    for (const formId of id === 'sakiko' ? ['black', 'white'] : ['default']) {
-      const directory = 'models/' + id + '-' + formId
-      await writeJson(path.join(source, directory, 'model.model3.json'), {
-        Version: 3,
-        FileReferences: { Moc: 'model.moc3', Textures: [] }
-      })
-      await writeFile(path.join(source, directory, 'model.moc3'), id + ':' + formId)
-      forms.push({ id: formId, directory, entry: 'model.model3.json' })
-    }
-    characters.push({
-      id,
-      name: id,
-      description: id,
-      themeColor: null,
-      defaultFormId: forms[0].id,
-      previewFormId: forms.at(-1).id,
-      forms
-    })
-  }
-  await writeJson(path.join(source, 'manifest.json'), { version: 1, characters })
   const manifest = await compressBuiltinCharacters({ source, output })
   const roots = {
     appDataRoot: path.join(root, 'app'),

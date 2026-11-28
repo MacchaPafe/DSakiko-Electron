@@ -1,19 +1,10 @@
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-  realpath,
-  symlink,
-  stat,
-  utimes
-} from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile, realpath, stat, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { scanLegacyDirectory, validateLegacySource } from '../../src/backend/setup/legacy.js'
+import { directoryLink } from '../helpers/platform.js'
 
 const cleanups = []
 afterEach(async () => {
@@ -48,7 +39,10 @@ async function scan(backend, root) {
 }
 async function finish(backend, id) {
   await backend.setup.start(id)
-  await expect.poll(async () => (await backend.setup.getJob(id)).status).toBe('succeeded')
+  await expect
+    .poll(() => backend.setup.getJob(id), { timeout: 10000 })
+    .not.toMatchObject({ status: 'running' })
+  expect(await backend.setup.getJob(id)).toMatchObject({ status: 'succeeded' })
 }
 
 test('项目根目录包含新版开发数据时可正常导入，写入的新版数据不会成为旧资料', async () => {
@@ -144,7 +138,7 @@ test('仍拒绝选择新版根目录或其内部；符号链接别名不能绕�
     ).rejects.toHaveProperty('problem.code', 'legacy_directory_overlaps_data')
   }
   const alias = path.join(root, 'alias')
-  await symlink(roots.resourceLibraryRoot, alias)
+  await directoryLink(roots.resourceLibraryRoot, alias)
   await expect(backend.setup.grantLegacySource(alias)).rejects.toHaveProperty(
     'problem.code',
     'legacy_directory_overlaps_data'

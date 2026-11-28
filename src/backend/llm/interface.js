@@ -22,6 +22,15 @@ import {
 } from './replay.js'
 import { uuid, copy, requireValue, failure, problem } from '../core/support.js'
 
+class PromptTemplateLoader extends nunjucks.FileSystemLoader {
+  getSource(name) {
+    const source = super.getSource(name)
+    // 旧工作区可能仍有 CRLF；在解析模板前统一换行，避免影响块标签和实际发送的提示词。
+    if (source) source.src = source.src.replace(/\r\n/g, '\n')
+    return source
+  }
+}
+
 /**
  * @typedef {object} AgentCharacter
  * @property {string} id 角色 ID。
@@ -214,7 +223,7 @@ export class Agent {
       }
     }
     this.templates = new nunjucks.Environment(
-      new nunjucks.FileSystemLoader(templateDirectory, { watch: false, noCache: false }),
+      new PromptTemplateLoader(templateDirectory, { watch: false, noCache: false }),
       { autoescape: false, throwOnUndefined: true, trimBlocks: true, lstripBlocks: true }
     )
     this.validator = new Ajv({ allErrors: true, strict: false })

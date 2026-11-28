@@ -6,7 +6,6 @@ import {
   realpath,
   rename,
   rm,
-  symlink,
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,6 +17,7 @@ import { ChatStore } from '../../src/backend/storage/interface.js'
 import { startHttpServer } from '../../src/server/http-server.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
 import { gptSovitsStartup } from '../helpers/gpt-sovits.js'
+import { directoryLink, testPython } from '../helpers/platform.js'
 import { SpeechProcess } from '../../src/main/processes/speech-process.js'
 import { resolveDataDirectories, validateDataDirectories } from '../../src/main/data-directories.js'
 
@@ -207,7 +207,9 @@ test('模型目录保留相对路径，拒绝越界成员、符号链接和递�
       'problem.code',
       'invalid_asset_path'
     )
-  await symlink(path.join(directory, 'outside'), path.join(model, 'link'))
+  const outside = path.join(directory, 'outside')
+  await mkdir(outside)
+  await directoryLink(outside, path.join(model, 'link'))
   await expect(
     assets.importAsset(
       { kind: 'local-directory', path: model, entry: 'model.model3.json' },
@@ -302,7 +304,7 @@ test('系统默认目录与三个独立覆盖值，安装包和重叠路径被�
     validateDataDirectories({ ...roots, cacheRoot: path.join(bundle, 'cache') }, [bundle])
   ).toThrow()
   const alias = path.join(directory, 'bundle-alias')
-  await symlink(bundle, alias)
+  await directoryLink(bundle, alias)
   expect(() =>
     validateDataDirectories({ ...roots, cacheRoot: path.join(alias, 'cache') }, [bundle])
   ).toThrow()
@@ -331,7 +333,7 @@ test('真实 Python 语音进程在缓存目录启动并完成握手，不加载
         released = true
       },
       assetsRoot: roots.resourceLibraryRoot,
-      pythonExecutable: 'python3',
+      pythonExecutable: testPython,
       maxConcurrent: 1,
       maxResident: 1
     })
@@ -435,11 +437,12 @@ test('模型访问授权保留入口路径，同包相对纹理可读，越界�
   const response = await fetch(textureUrl)
   expect(response.headers.get('content-type')).toBe('image/png')
   expect(await response.text()).toBe('texture')
-  const outside = path.join(directory, 'outside.txt')
-  await writeFile(outside, 'outside')
+  const outside = path.join(directory, 'outside')
+  await mkdir(outside)
+  await writeFile(path.join(outside, 'escape.txt'), 'outside')
   const importedDirectory = path.dirname(await assets.localPath(info.asset))
-  await symlink(outside, path.join(importedDirectory, 'escape.txt'))
-  expect((await fetch(new URL('escape.txt', access.url))).ok).toBe(false)
+  await directoryLink(outside, path.join(importedDirectory, 'linked'))
+  expect((await fetch(new URL('linked/escape.txt', access.url))).ok).toBe(false)
   expect((await fetch(access.url + '?file=' + encodeURIComponent('../outside.txt'))).ok).toBe(false)
   await client.assets.releaseAccess(access.leaseId)
   expect((await fetch(textureUrl)).ok).toBe(false)

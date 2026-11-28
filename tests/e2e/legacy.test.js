@@ -2,11 +2,8 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { _electron as electron } from 'playwright-core'
-
-const root = fileURLToPath(new URL('../../', import.meta.url))
+import { launchElectron, root } from './electron.js'
 
 async function call(page, target, method, args = []) {
   return page.evaluate(
@@ -76,7 +73,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
     delete env.DSAKIKO_RESOURCE_ROOT
     let application
     try {
-      application = await electron.launch({
+      application = await launchElectron({
         args: [root, '--user-data-dir=' + join(directory, 'desktop')],
         env
       })

@@ -1,13 +1,11 @@
 import { mkdtemp, rm, copyFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { _electron as electron } from 'playwright-core'
+import { launchElectron, root } from './electron.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
 
 test('本地多选导入、后台预览、直接应用与移除后保留对话背景', async () => {
-  const root = fileURLToPath(new URL('../../', import.meta.url))
   const directory = await mkdtemp(join(tmpdir(), 'sakiko-background-ui-'))
   const env = {
     ...process.env,
@@ -19,7 +17,7 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
   delete env.ELECTRON_RENDERER_URL
   let application, client
   try {
-    application = await electron.launch({
+    application = await launchElectron({
       args: [root, '--user-data-dir=' + join(directory, 'desktop')],
       env
     })
@@ -32,7 +30,7 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
     )
     await page.getByRole('button', { name: '快速开始', exact: true }).click()
     await page.getByRole('button', { name: '跳过，直接开始', exact: true }).click()
-    await page.getByRole('main', { name: '数字小祥主页' }).waitFor()
+    await page.getByRole('main', { name: '数字小祥主页' }).waitFor({ timeout: 30000 })
     client = createBackendClient(
       await page.evaluate(() => window.dsakikoHost.getBackendConnection())
     )

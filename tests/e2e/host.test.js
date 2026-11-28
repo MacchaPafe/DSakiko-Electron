@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { _electron as electron } from 'playwright-core'
+import electronExecutable from 'electron'
+import { launchElectron, root } from './electron.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
 
 let application
@@ -47,7 +48,8 @@ async function verifyFormVoiceFiles(page, modelFile) {
     .or(page.getByRole('button', { name: '确认角色归属：语音文件测试' }))
     .click()
   await manager.getByText('model.ckpt', { exact: true }).waitFor()
-  expect(await manager.getByLabel('启用回复语音').isDisabled()).toBe(true)
+  const enable = manager.getByRole('checkbox', { name: '启用语音合成', exact: true })
+  expect(await enable.isDisabled()).toBe(true)
   const weights = join(directory, 'voice.pth'),
     recording = join(directory, 'reference.wav')
   await writeFile(weights, 'voice')
@@ -58,12 +60,12 @@ async function verifyFormVoiceFiles(page, modelFile) {
   const language = manager.getByRole('combobox', { name: '默认参考语言' })
   await language.click()
   await manager.getByRole('option', { name: '中文', exact: true }).click()
-  await manager.getByLabel('启用回复语音').check()
+  await enable.check()
   const role = (await client.characters.list()).find((item) => item.name === '语音文件测试')
   await expect
     .poll(async () => (await client.characters.get(role.id)).forms[0].voice?.defaultReference.text)
     .toBe('你好。')
-  await manager.getByLabel('启用回复语音').uncheck()
+  await enable.uncheck()
   await expect
     .poll(
       async () =>
@@ -85,10 +87,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
   delete env.ELECTRON_RUN_AS_NODE
   delete env.ELECTRON_RENDERER_URL
   const launchOptions = {
-    args: [
-      fileURLToPath(new URL('../../', import.meta.url)),
-      '--user-data-dir=' + join(directory, 'desktop')
-    ],
+    args: [root, '--user-data-dir=' + join(directory, 'desktop')],
     env
   }
   if (process.env.DSAKIKO_TEST_EXECUTABLE) {
@@ -99,8 +98,9 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     )
     launchOptions.args = ['-r', loader, '--user-data-dir=' + join(directory, 'desktop')]
   }
-  application = await electron.launch(launchOptions)
+  application = await launchElectron(launchOptions)
   const page = await application.firstWindow()
+  page.setDefaultTimeout(20000)
   await application.evaluate(({ app, BrowserWindow }) => {
     globalThis.secondInstanceCount = 0
     app.on('second-instance', () => {
@@ -109,11 +109,13 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     const window = BrowserWindow.getAllWindows()[0]
     window.hide()
   })
-  const secondArgs = process.env.DSAKIKO_TEST_EXECUTABLE
-    ? []
-    : [fileURLToPath(new URL('../../', import.meta.url))]
+  const secondArgs = launchOptions.executablePath ? [] : [root]
   secondArgs.push('--user-data-dir=' + join(directory, 'desktop'))
-  const second = spawn(application.process().spawnfile, secondArgs, { env, stdio: 'ignore' })
+  // Windows 上 Playwright 的被监控进程是 cmd.exe，第二实例需要直接启动 Electron。
+  const second = spawn(launchOptions.executablePath ?? electronExecutable, secondArgs, {
+    env,
+    stdio: 'ignore'
+  })
   const secondExit = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       second.kill()
@@ -293,4 +295,4 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
       signal: AbortSignal.timeout(1000)
     })
   ).rejects.toThrow()
-})
+}, 60000)

@@ -2,11 +2,8 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { _electron as electron } from 'playwright-core'
-
-const root = fileURLToPath(new URL('../../', import.meta.url))
+import { launchElectron, root } from './electron.js'
 
 async function recordComposition(page) {
   await page.evaluate(() => {
@@ -66,7 +63,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
     delete env.DSAKIKO_RESOURCE_ROOT
     let application
     try {
-      application = await electron.launch({
+      application = await launchElectron({
         args: [root, '--user-data-dir=' + join(directory, 'desktop')],
         env
       })
@@ -107,6 +104,8 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         deviceScaleFactor: 1,
         mobile: false
       })
+      // CDP 鼠标事件仍走页面的追踪逻辑，避免系统切换前台窗口时触发回正。
+      await screen.send('Emulation.setFocusEmulationEnabled', { enabled: true })
       await page.mouse.move(30, 300)
       // 原生窗口失焦会按产品规则回正；先确认焦点再检查真实鼠标追踪。
       await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus())
@@ -126,6 +125,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       )
       await expect.poll(() => page.evaluate(() => Math.abs(window.previewFocus))).toBeLessThan(0.03)
       await page.screenshot({ path: join(output, 'welcome-desktop.png'), scale: 'css' })
+      await screen.send('Emulation.setFocusEmulationEnabled', { enabled: false })
 
       await page.evaluate(() => {
         window.testVisibility = []
@@ -286,11 +286,24 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       const target = `${process.platform}-${process.arch}`
       if (['win32-x64', 'darwin-arm64'].includes(target)) {
         const asr = page.getByRole('checkbox', { name: '语音转文字', exact: true })
-        await expect.poll(() => asr.isEnabled()).toBe(true)
-        await asr.click()
-        await expect.poll(() => asr.isChecked()).toBe(true)
-        await asr.click()
-        await expect.poll(() => asr.isChecked()).toBe(false)
+        // 平台受支持时，是否可安装仍由当前运行环境发布目录决定。
+        const available = await page.evaluate(async () => {
+          const { baseUrl, token } = await window.dsakikoHost.getBackendConnection()
+          const response = await fetch(baseUrl + '/api/v1/call/setup/getCatalog', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ args: [] })
+          })
+          const { value } = await response.json()
+          return value.groups.find((group) => group.id === 'asr').options[0].available
+        })
+        await expect.poll(() => asr.isEnabled()).toBe(available)
+        if (available) {
+          await asr.click()
+          await expect.poll(() => asr.isChecked()).toBe(true)
+          await asr.click()
+          await expect.poll(() => asr.isChecked()).toBe(false)
+        }
       } else
         await page.getByRole('alert').getByText('当前仅支持 Windows x64 和 macOS arm64。').waitFor()
       await expect

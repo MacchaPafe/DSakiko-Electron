@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { gptSovitsStartup } from '../helpers/gpt-sovits.js'
+import { testPython } from '../helpers/platform.js'
 import { SpeechProcess } from '../../src/main/processes/speech-process.js'
 import { MediaAssets } from '../../src/backend/resources/interface.js'
 
@@ -54,7 +55,7 @@ test('真实 Python 持续探测所属后端，运行身份改变后自主退出
       async () => ({
         gptSovits: resources,
         assetsRoot: roots.resourceLibraryRoot,
-        pythonExecutable: 'python3',
+        pythonExecutable: testPython,
         maxConcurrent: 1,
         maxResident: 1,
         hostProbe: {
@@ -103,7 +104,7 @@ test('正常关闭真实 Python 后清理本次输出与缓存，并保留模型
       async () => ({
         gptSovits: gptSovitsStartup(model),
         assetsRoot: directory,
-        pythonExecutable: 'python3',
+        pythonExecutable: testPython,
         maxConcurrent: 1,
         maxResident: 1
       })

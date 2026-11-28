@@ -1,5 +1,7 @@
 import { expect } from 'vitest'
 
+const historyUpdate = { timeout: 20000 }
+
 /** @param {object} page Electron 页面。 @param {object} backend 隔离的后端。 @param {string} chatId 专用会话副本。 */
 export async function verifyHistoryActions(page, backend, chatId) {
   await page.getByRole('button', { name: '设置', exact: true }).click()
@@ -33,25 +35,26 @@ export async function verifyHistoryActions(page, backend, chatId) {
     .waitFor()
   const snapshot = () => backend.conversations.getSnapshot(chatId)
   await expect
-    .poll(async () => (await snapshot()).admission.canGenerate, { timeout: 20000 })
-    .toBe(true)
+    .poll(async () => {
+      const state = await snapshot()
+      return {
+        canGenerate: state.admission.canGenerate,
+        text: state.chat.turns[0]?.messages[0]?.content.text
+      }
+    }, historyUpdate)
+    .toEqual({ canGenerate: true, text: '重新提交' })
   expect(await draft.inputValue()).toBe('尚未发送的草稿')
-  await expect
-    .poll(async () => (await snapshot()).chat.turns[0].messages[0].content.text)
-    .toBe('重新提交')
   const previous = (await snapshot()).chat.turns[0].id
   await history.getByRole('button', { name: '重新生成回复', exact: true }).click()
   await history.getByRole('button', { name: '重新生成', exact: true }).click()
-  await expect.poll(async () => (await snapshot()).chat.turns[0].id).not.toBe(previous)
   await expect
-    .poll(async () => (await snapshot()).admission.canGenerate, { timeout: 20000 })
-    .toBe(true)
+    .poll(async () => (await snapshot()).chat.turns[0].id, historyUpdate)
+    .not.toBe(previous)
+  await expect.poll(async () => (await snapshot()).admission.canGenerate, historyUpdate).toBe(true)
   await draft.fill('第二轮')
   await page.getByRole('button', { name: '发送消息', exact: true }).click()
-  await expect.poll(async () => (await snapshot()).chat.turns.length).toBe(2)
-  await expect
-    .poll(async () => (await snapshot()).admission.canGenerate, { timeout: 20000 })
-    .toBe(true)
+  await expect.poll(async () => (await snapshot()).chat.turns.length, historyUpdate).toBe(2)
+  await expect.poll(async () => (await snapshot()).admission.canGenerate, historyUpdate).toBe(true)
   const first = history.locator('.history-turn').first()
   const before = new Set((await backend.conversations.listChats()).map((item) => item.id))
   await first.getByRole('button', { name: '本轮操作' }).click()
@@ -64,6 +67,6 @@ export async function verifyHistoryActions(page, backend, chatId) {
   await first.getByRole('button', { name: '本轮操作' }).click()
   await page.getByRole('menuitem', { name: '回溯到本轮结束' }).click()
   await history.getByRole('button', { name: '移除后续 1 轮' }).click()
-  await expect.poll(async () => (await snapshot()).chat.turns.length).toBe(1)
+  await expect.poll(async () => (await snapshot()).chat.turns.length, historyUpdate).toBe(1)
   await page.getByRole('button', { name: '收起聊天记录' }).click()
 }

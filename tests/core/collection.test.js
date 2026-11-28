@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink, stat } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, rename, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -8,6 +8,7 @@ import { gptSovitsShared } from '../helpers/gpt-sovits.js'
 import { SpeechResources } from '../../src/backend/speech/resources.js'
 import { ResourceImports } from '../../src/backend/resources/imports.js'
 import { CharacterCatalog } from '../../src/backend/characters/interface.js'
+import { directoryLink } from '../helpers/platform.js'
 
 const cleanups = []
 afterEach(async () => {
@@ -189,16 +190,22 @@ test('目录移走后清理失败不能重新使用，重启可继续清理，�
 })
 
 test('拒绝沿内部符号链接清理，未知文件不会作为候选', async () => {
-  const { directory, assets, resource } = await fixture()
-  const ref = await resource()
-  const file = await assets.localPath(ref)
+  const { directory, assets } = await fixture()
   const outside = path.join(directory, 'outside')
-  await writeFile(outside, 'keep')
-  await rm(file)
-  await symlink(outside, file)
+  const model = path.join(outside, 'model.json')
+  await mkdir(outside)
+  await writeFile(model, '{}')
+  const { asset: ref } = await assets.importAsset(
+    { kind: 'local-directory', path: outside, entry: 'model.json' },
+    'source',
+    'live2d'
+  )
+  const imported = path.dirname(await assets.localPath(ref))
+  await rm(imported, { recursive: true })
+  await directoryLink(outside, imported)
   await assets.releaseOwner('source')
   expect((await assets.collectUnused()).failed[0].asset).toEqual(ref)
-  expect(await readFile(outside, 'utf8')).toBe('keep')
+  expect(await readFile(model, 'utf8')).toBe('{}')
   expect(await assets.inspect(ref)).toBeTruthy()
 })
 
@@ -369,8 +376,10 @@ test('库内逐文件登记不依赖 GPT-SoVITS 目录名，仍拒绝越界和�
   expect(await assets.localPath(refs[name])).toBe(target)
   expect(await assets.registerModelFiles([name], owner)).toEqual(refs)
   await expect(assets.registerModelFiles(['../outside'], owner)).rejects.toThrow()
-  await symlink(target, target + '-link')
-  await expect(assets.registerModelFiles([name + '-link'], owner)).rejects.toThrow()
+  const folder = path.dirname(target)
+  await directoryLink(folder, folder + '-link')
+  const linked = path.posix.join(path.posix.dirname(name) + '-link', path.posix.basename(name))
+  await expect(assets.registerModelFiles([linked], owner)).rejects.toThrow()
 })
 
 test('POSIX 仍检查进程组；Windows 风格的主进程引用在进程消失后可恢复释放', async () => {
