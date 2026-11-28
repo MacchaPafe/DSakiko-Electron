@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
+import { Switch } from '../../components/ui/switch.jsx'
 import { desktopHost } from '../../host/desktop.js'
 import { acceptsPrereleases } from '../../../../shared/contracts/downloads.js'
 
-const status = {
+const statusLabels = {
   unavailable: '当前构建不支持应用内更新。',
   checking: '正在检查更新…',
   downloading: '正在下载更新',
@@ -12,11 +13,33 @@ const status = {
   current: '当前已是最新版本。'
 }
 
-/** @param {object} props 下载偏好及业务客户端。 @returns {import('react').ReactElement} 更新进度和预发布开关。 */
+/**
+ * 汇总更新阶段、目标版本与来源信息为单行状态文案。
+ * @param {object|null} update 主进程上报的更新快照。
+ * @param {boolean} busy 是否处于检查或下载等进行中状态。
+ * @returns {string} 可直接展示的状态文案；空闲时返回空字符串。
+ */
+function formatUpdateStatus(update, busy) {
+  if (!update || !statusLabels[update.phase]) return ''
+  const parts = [statusLabels[update.phase]]
+  if (update.version) parts.push(update.version)
+  if (busy && update.percent !== null) parts.push(`${Math.floor(update.percent)}%`)
+  const summary = parts.join(' ')
+  if (!update.source) return summary
+  return `${summary}${update.source === 'cdn' ? ' · CDN' : ' · GitHub'}`
+}
+
+/**
+ * 渲染“程序更新”分组，拆分为“关于与检查更新”和“使用预发布版本”两张独立卡片。
+ * @param {object} props 下载偏好、业务客户端及跳转到下载镜像的回调。
+ * @returns {import('react').ReactElement} 程序更新设置分组。
+ */
 export function ApplicationUpdate({ preferences, client, onMirrors }) {
   const [update, setUpdate] = useState(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const prereleaseSwitchId = useId()
+  const prereleaseHintId = `${prereleaseSwitchId}-hint`
 
   useEffect(() => {
     const host = desktopHost()
@@ -41,6 +64,8 @@ export function ApplicationUpdate({ preferences, client, onMirrors }) {
 
   const prerelease = acceptsPrereleases(preferences?.prerelease, update?.installedVersion ?? '')
   const busy = ['checking', 'downloading', 'preparing'].includes(update?.phase)
+  const statusText = formatUpdateStatus(update, busy)
+  const displayError = error || update?.error
 
   async function act(action) {
     setError('')
@@ -53,12 +78,12 @@ export function ApplicationUpdate({ preferences, client, onMirrors }) {
     }
   }
 
-  async function togglePrerelease() {
+  async function handleTogglePrerelease(nextChecked) {
     setError('')
     setSaving(true)
     try {
-      await client.settings.update({ downloads: { prerelease: !prerelease } })
-      await act('check')
+      // 仅持久化预发布偏好，避免切换开关时打断界面，由用户主动点击“检查更新”后再查询。
+      await client.settings.update({ downloads: { prerelease: nextChecked } })
     } catch (failure) {
       setError(failure.message)
     } finally {
@@ -66,55 +91,81 @@ export function ApplicationUpdate({ preferences, client, onMirrors }) {
     }
   }
 
-  function check() {
+  function handleCheckUpdate() {
     void act('check')
   }
-  function install() {
+
+  function handleInstallUpdate() {
     void act('install')
   }
 
   return (
     <section aria-label="程序更新">
       <h3>程序更新</h3>
-      <div className="settings-card">
-        {update?.installedVersion && <p>当前版本 {update.installedVersion}</p>}
-        <button
-          className="settings-preview-switch"
-          type="button"
-          role="switch"
-          aria-checked={prerelease}
-          disabled={!preferences || busy || saving}
-          onClick={togglePrerelease}
-        >
-          接收预发布版本
-          <span className="tool-switch" aria-hidden="true" data-state={String(prerelease)}>
-            <i />
-          </span>
-        </button>
-        <p role="status">
-          {status[update?.phase]} {update?.version}{' '}
-          {busy && update.percent !== null ? `${Math.floor(update.percent)}%` : ''}
-          {update?.source && (update.source === 'cdn' ? ' · CDN' : ' · GitHub')}
-        </p>
-        {(error || update?.error) && (
-          <p className="settings-error" role="alert">
-            {error || update.error}
-          </p>
-        )}
-        {update?.error && (
-          <Button size="sm" variant="ghost" onClick={onMirrors}>
-            下载镜像
-          </Button>
-        )}
-        {update?.phase === 'ready' ? (
-          <Button size="sm" onClick={install}>
-            重启并安装
-          </Button>
-        ) : (
-          <Button size="sm" variant="outline" disabled={!update || busy} onClick={check}>
-            检查更新
-          </Button>
-        )}
+      <div className="settings-stack">
+        <article className="settings-card settings-update-card">
+          <div className="settings-update-row">
+            <div className="settings-update-meta">
+              <h4>关于</h4>
+              <p>
+                {update?.installedVersion ? `当前版本 ${update.installedVersion}` : '正在读取版本…'}
+              </p>
+            </div>
+            <div className="settings-update-actions">
+              {update?.phase === 'ready' ? (
+                <Button size="sm" onClick={handleInstallUpdate}>
+                  重启并安装
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!update || busy || update.phase === 'unavailable'}
+                  onClick={handleCheckUpdate}
+                >
+                  {update?.phase === 'checking' ? '正在检查…' : '检查更新'}
+                </Button>
+              )}
+            </div>
+          </div>
+          {statusText && (
+            <p className="settings-update-status" role="status">
+              {statusText}
+            </p>
+          )}
+          {displayError && (
+            <div className="settings-update-error">
+              <p className="settings-error" role="alert">
+                {displayError}
+              </p>
+              {update?.error && onMirrors && (
+                <Button size="sm" variant="ghost" onClick={onMirrors}>
+                  查看下载镜像
+                </Button>
+              )}
+            </div>
+          )}
+        </article>
+
+        <article className="settings-card settings-switch-card">
+          <div className="settings-switch-row">
+            <div className="settings-switch-copy">
+              <label className="settings-switch-title" htmlFor={prereleaseSwitchId}>
+                使用预发布版本
+              </label>
+              <p id={prereleaseHintId}>
+                开启后可在检查更新时获取测试版，提前体验新功能，但稳定性可能不如正式版。
+              </p>
+            </div>
+            <Switch
+              id={prereleaseSwitchId}
+              checked={prerelease}
+              aria-describedby={prereleaseHintId}
+              disabled={!preferences || saving}
+              onCheckedChange={handleTogglePrerelease}
+            />
+          </div>
+        </article>
       </div>
     </section>
   )

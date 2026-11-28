@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Archive, Cable, Download, HardDrive, Monitor, RefreshCw, RotateCcw, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Slider } from '../../components/ui/slider.jsx'
+import { Switch } from '../../components/ui/switch.jsx'
 import {
   DEFAULT_SPEECH_PAUSE_MS,
   DEFAULT_SPEECH_SPEED
@@ -18,7 +19,6 @@ import './settings.css'
 const sections = [
   { id: 'connections', name: '大模型连接', Icon: Cable },
   { id: 'resources', name: '附加资源下载', Icon: Download },
-  { id: 'mirrors', name: '下载镜像', Icon: RefreshCw },
   { id: 'application', name: '应用', Icon: Monitor },
   { id: 'storage', name: '存储空间', Icon: HardDrive },
   { id: 'archive', name: '对话导入 / 导出', Icon: Archive }
@@ -103,13 +103,15 @@ function SpeechSliderCard({
 function DisplayPreference({ display, client, setting, title, hint }) {
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState(null)
+  const switchId = useId()
+  const hintId = `${switchId}-hint`
   const checked = display?.[setting] ?? true
 
-  async function toggle() {
+  async function handleCheckedChange(nextChecked) {
     setSaving(true)
     setProblem(null)
     try {
-      await client.settings.update({ display: { [setting]: !checked } })
+      await client.settings.update({ display: { [setting]: nextChecked } })
     } catch (error) {
       setProblem(error.message)
     } finally {
@@ -118,22 +120,22 @@ function DisplayPreference({ display, client, setting, title, hint }) {
   }
 
   return (
-    <article className="settings-card">
-      <button
-        className="settings-preview-switch"
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-describedby={setting + '-hint'}
-        disabled={!display || saving}
-        onClick={toggle}
-      >
-        {title}
-        <span className="tool-switch" aria-hidden="true" data-state={String(checked)}>
-          <i />
-        </span>
-      </button>
-      <p id={setting + '-hint'}>{hint}</p>
+    <article className="settings-card settings-switch-card">
+      <div className="settings-switch-row">
+        <div className="settings-switch-copy">
+          <label className="settings-switch-title" htmlFor={switchId}>
+            {title}
+          </label>
+          <p id={hintId}>{hint}</p>
+        </div>
+        <Switch
+          id={switchId}
+          checked={checked}
+          aria-describedby={hintId}
+          disabled={!display || saving}
+          onCheckedChange={handleCheckedChange}
+        />
+      </div>
       {problem && (
         <p className="settings-error" role="alert">
           {problem}
@@ -268,10 +270,35 @@ function Preferences({ settings, client }) {
   )
 }
 
-function Application({ settings, client, onMirrors }) {
+function Application({ settings, client, focusTarget }) {
   const [state, setState] = useState(null)
   const [problem, setProblem] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [highlightMirrors, setHighlightMirrors] = useState(() => focusTarget === 'mirrors')
+  const mirrorsRef = useRef(null)
+  const highlightTimerRef = useRef(null)
+
+  function scheduleHighlightClear() {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    highlightTimerRef.current = setTimeout(() => setHighlightMirrors(false), 2400)
+  }
+
+  function focusMirrorsSection() {
+    mirrorsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    setHighlightMirrors(true)
+    scheduleHighlightClear()
+  }
+
+  useEffect(() => {
+    if (focusTarget === 'mirrors') {
+      mirrorsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      scheduleHighlightClear()
+    }
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    }
+  }, [focusTarget])
+
   useEffect(() => {
     let current = true
     const host = desktopHost()
@@ -304,7 +331,17 @@ function Application({ settings, client, onMirrors }) {
   }
   return (
     <>
-      <ApplicationUpdate preferences={settings?.downloads} client={client} onMirrors={onMirrors} />
+      <ApplicationUpdate
+        preferences={settings?.downloads}
+        client={client}
+        onMirrors={focusMirrorsSection}
+      />
+      <DownloadMirrors
+        ref={mirrorsRef}
+        preferences={settings?.downloads}
+        client={client}
+        highlighted={highlightMirrors}
+      />
       <section aria-label="窗口行为">
         <h3>窗口行为</h3>
         <div className="settings-card settings-window-card">
@@ -369,8 +406,16 @@ export function SettingsPanel({
   onStorageDownloads,
   onManageStoredCharacter
 }) {
-  const [section, setSection] = useState(entry.section)
+  const initialSection = entry.section === 'mirrors' ? 'application' : entry.section
+  const initialApplicationTarget =
+    entry.section === 'mirrors'
+      ? 'mirrors'
+      : entry.section === 'application'
+        ? entry.target
+        : undefined
+  const [section, setSection] = useState(initialSection)
   const [resourceTarget, setResourceTarget] = useState(entry.target)
+  const [applicationTarget, setApplicationTarget] = useState(initialApplicationTarget)
   const [menuContainer, setMenuContainer] = useState(null)
   const title = sections.find((item) => item.id === section)?.name
   useEffect(() => {
@@ -383,8 +428,9 @@ export function SettingsPanel({
     setResourceTarget(kind)
     setSection('resources')
   }
-  function showMirrors() {
-    setSection('mirrors')
+  function handleSelectSection(id) {
+    if (id !== 'application') setApplicationTarget(undefined)
+    setSection(id)
   }
   return (
     <div className="settings-layout" ref={setMenuContainer}>
@@ -398,7 +444,7 @@ export function SettingsPanel({
               type="button"
               key={id}
               aria-current={section === id ? 'page' : undefined}
-              onClick={() => setSection(id)}
+              onClick={() => handleSelectSection(id)}
             >
               <Icon size={17} />
               {name}
@@ -450,10 +496,11 @@ export function SettingsPanel({
             />
           )}
           {section === 'application' && (
-            <Application settings={state.settings} client={client} onMirrors={showMirrors} />
-          )}
-          {section === 'mirrors' && (
-            <DownloadMirrors preferences={state.settings?.downloads} client={client} />
+            <Application
+              settings={state.settings}
+              client={client}
+              focusTarget={applicationTarget}
+            />
           )}
           {section === 'storage' && (
             <StoragePage

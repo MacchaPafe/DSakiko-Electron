@@ -157,21 +157,137 @@
   display: grid;
   gap: 12px;
 }
-.settings-preview-switch {
+.settings-switch-card {
+  display: grid;
+  gap: 8px;
+}
+.settings-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
+  gap: 16px;
+}
+.settings-switch-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.settings-switch-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-switch-title {
+  font-size: 15px;
   font-weight: 600;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.settings-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--selected-border);
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.settings-update-card {
+  display: grid;
+  gap: 10px;
+}
+.settings-update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.settings-update-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.settings-update-meta h4,
+.settings-update-meta p,
+.settings-update-status {
+  margin: 0;
+}
+.settings-update-actions {
+  flex: none;
+}
+.settings-update-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.settings-update-error p {
+  margin: 0;
+  flex: 1 1 200px;
 }
 .settings-mirror-card {
   display: grid;
-  gap: 12px;
+  gap: 10px;
+  transition: border-color 180ms ease-out;
 }
-.settings-mirror-card > button:not(.settings-preview-switch) {
-  justify-self: end;
+.settings-mirror-mode-tabs {
+  --tabs-padding: 3px;
+  --tabs-radius: 9px;
+  --tab-height: 26px;
+  --tab-padding: 11px;
+  --tab-radius: 6px;
+  --tab-font-size: 12.5px;
+}
+.settings-mirror-mode-tabs > button[data-state='active'] {
+  font-weight: 600;
+}
+.settings-mirror-list {
+  display: grid;
+}
+.settings-mirror-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 0;
+}
+.settings-mirror-row:first-child {
+  padding-top: 0;
+}
+.settings-mirror-row:last-child {
+  padding-bottom: 0;
+}
+.settings-mirror-row + .settings-mirror-row {
+  border-top: 1px solid var(--border);
+}
+.settings-mirror-row-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.settings-mirror-row-copy h4,
+.settings-mirror-row-copy p {
+  margin: 0;
+}
+.settings-mirror-segment {
+  --tabs-padding: 3px;
+  --tabs-radius: 9px;
+  --tab-height: 28px;
+  --tab-padding: 11px;
+  --tab-radius: 6px;
+  --tab-font-size: 12.5px;
+}
+.settings-mirror-segment > button[data-state='active'] {
+  font-weight: 600;
 }
 .settings-speech-header {
   display: flex;

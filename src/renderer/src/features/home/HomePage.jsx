@@ -1112,7 +1112,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       kind: 'settings',
       title: '设置',
       layout: 'settings-dialog',
-      entry: { section: 'mirrors' }
+      entry: { section: 'application', target: 'mirrors' }
     })
   }
   function viewInstalledOutfit(target) {

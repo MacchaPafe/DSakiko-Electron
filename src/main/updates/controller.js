@@ -148,11 +148,11 @@ export function createUpdateController({
         })
       monitor = setInterval(() => void check(), period)
       monitor.unref()
-      let last = `${preferences.update}/${acceptsPrereleases(preferences.prerelease, installedVersion)}`
+      // 仅在下载来源变更时自动刷新；预发布渠道偏好只保存，待用户手动检查或下次定时检查时生效。
+      let lastUpdateSource = preferences.update
       unsubscribe = await settings.observe(({ downloads }) => {
-        const next = `${downloads.update}/${acceptsPrereleases(downloads.prerelease, installedVersion)}`
-        if (next === last) return
-        last = next
+        if (downloads.update === lastUpdateSource) return
+        lastUpdateSource = downloads.update
         if (active.has(state.phase)) refreshWhenDone = true
         else void check()
       })
