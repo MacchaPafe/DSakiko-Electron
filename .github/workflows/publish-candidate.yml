@@ -1,0 +1,35 @@
+name: 发布已验收候选
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 构建候选显示的运行编号-尝试次数
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-desktop-updates
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release-production
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_ID: ${{ inputs.candidate }}
+      R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      AWS_DEFAULT_REGION: auto
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/release/publish.mjs "$CANDIDATE_ID"
