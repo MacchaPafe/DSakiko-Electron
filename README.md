@@ -12,14 +12,13 @@
 
 「管理背景」打开「舞台资源」的在线图库。下载完成后可以直接应用，也可以从「已下载」多选导入 PNG、JPEG 或 WebP，包括 Python 版 `live2d_related` 里的背景。改名后仍可按原文件名搜索。从图库移除图片，已经使用它的对话会保留背景。
 
-开发与打包时，主进程优先使用 `DSAKIKO_DOWNLOAD_TOKEN`，也可读取同仓库 Python 下载器的私有 `_credentials.py`。下载凭据只用于项目自有资源域名。
+开发与打包时，可以通过 `DSAKIKO_DOWNLOAD_TOKEN` 提供公开客户端可用的只读凭据。下载凭据只用于项目自有资源域名。
 
 ## 本机开发
 
 需要 Node.js 22.12+、pnpm 12 或更高版本。语音推理另需可运行 GPT-SoVITS 的 Python 环境；未配置语音环境时仍可开发、测试 Node 后端。附加运行环境包的构建与 Windows 操作说明见 [运行环境包构建](docs/runtime-package-build.md)。
 
 ```sh
-cd dsakiko-electron
 pnpm install
 # 可将 .env.example 复制为 .env.local，填写资源与 Python 解释器的绝对路径
 pnpm dev
@@ -64,3 +63,5 @@ pnpm dev fresh-temp    # 每次创建一个空档案，退出后自动清理
 | `pnpm test:smoke`                 | 构建并启动真实 Electron，验证宿主、通信与退出；内置资源存在时同时验证欢迎页模型、追踪、切换和失败恢复 |
 
 `scripts/demos/` 是独立的技术验证材料，按各自说明运行，不是原型业务后端的运行依赖。构建脚本保留 Windows/macOS 打包入口，安装包和真实设备推理仍须单独验证。
+
+运行旧版 Python 存档互通测试时，设置 `DSAKIKO_LEGACY_PYTHON_ROOT` 为旧版源码目录，`DSAKIKO_LEGACY_PYTHON` 为对应虚拟环境的 Python 可执行文件路径。常规构建无需旧版检出或模型资源。

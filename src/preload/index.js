@@ -25,6 +25,12 @@ const host = {
   setWindowCloseBehavior: (behavior) =>
     ipcRenderer.invoke('host:set-window-close-behavior', behavior),
   getWindowVisibility: () => ipcRenderer.invoke('host:get-window-visibility'),
+  appUpdate: (action) => ipcRenderer.invoke('host:app-update', action),
+  onAppUpdate(listener) {
+    const receive = (_event, state) => listener(state)
+    ipcRenderer.on('host:update-state', receive)
+    return () => ipcRenderer.removeListener('host:update-state', receive)
+  },
   onWindowVisibility(listener) {
     const receive = (_event, visible) => listener(visible)
     ipcRenderer.on('host:window-visibility', receive)

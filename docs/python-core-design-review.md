@@ -14,7 +14,7 @@
 
 关联：RUN-02、RUN-03、CHAT-07、RUN-06。
 
-Python 的 [start_generation](../../GPT_SoVITS/multi_char_main.py) 直接从 Chat 的小剧场配置构造生成命令；已有内容时先清空整段对话。生成器 [text_generator](../../GPT_SoVITS/dp_local_multi_char.py) 仅发送角色、情境及输出要求，不携带先前生成的聊天历史，并要求约十五段、日语台词及中文翻译。
+Python 的 [start_generation](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/multi_char_main.py) 直接从 Chat 的小剧场配置构造生成命令；已有内容时先清空整段对话。生成器 [text_generator](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local_multi_char.py) 仅发送角色、情境及输出要求，不携带先前生成的聊天历史，并要求约十五段、日语台词及中文翻译。
 
 已确认：小剧场保留非连续生成，根据情景生成一次，之后不继续输入、只重新生成。该限制由前端入口承担，后端不强制限制模式的未来用法；再次生成遵守最后 Turn 替换规则。只有情景的主动生成不应伪造用户文本；当前 createTurn 主要描述 UserSubmission，[InputSessions.prepareSubmission](../src/renderer/src/features/chat/input-sessions.js) 拒绝空输入，正式声明现为 generateScenario，不经 prepareSubmission。旧约十五段、日语及中文翻译可作为迁移配置讨论，不在此擅自固化成后端硬限制。
 
@@ -22,7 +22,7 @@ Python 的 [start_generation](../../GPT_SoVITS/multi_char_main.py) 直接从 Cha
 
 关联：AGENT-05、TOOL-01 至 TOOL-06。
 
-Python [ToolCallingAgentRuntime.run](../../GPT_SoVITS/chat/tool_calling.py) 按 tool_calls 顺序逐个执行，并追加对应结果。模型返回的分组、调用身份与工具执行模式之外，还需要明确工具之间的调度顺序。
+Python [ToolCallingAgentRuntime.run](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/tool_calling.py) 按 tool_calls 顺序逐个执行，并追加对应结果。模型返回的分组、调用身份与工具执行模式之外，还需要明确工具之间的调度顺序。
 
 已确认沿用调用列表顺序：sync 等后端执行完成，async 等可靠受理后即可继续下一个工具，不等其最终交互结果。例如同批“写入文件、读取该文件”仍依次执行。2026-10-13 确认仅保留这两种模式：sync 内部可使用 Promise，但不能等待前端交互；抽签、问答等前端工具统一 async，受理不依赖展示端在线或用户回答。出现不可避免的具体需求前，不提供等待前端结果再继续当前 Loop 的模式。暂不为只读工具另加并行分类；这是执行顺序约定，不改变原响应的分组。
 
@@ -30,7 +30,7 @@ Python [ToolCallingAgentRuntime.run](../../GPT_SoVITS/chat/tool_calling.py) 按 
 
 关联：AGENT-04、AGENT-09、SET-02。
 
-Python [display_unformatted_llm_response](../../GPT_SoVITS/qconfig.py) 控制一个实际存在的分支：[最终输出处理](../../GPT_SoVITS/dp_local2.py) 在格式修复仍失败时，可把原始字符串直接写成角色消息，赋默认情绪并继续语音流程。
+Python [display_unformatted_llm_response](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/qconfig.py) 控制一个实际存在的分支：[最终输出处理](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local2.py) 在格式修复仍失败时，可把原始字符串直接写成角色消息，赋默认情绪并继续语音流程。
 
 已再次确认：保留有限格式修复，取消“将失败原文强行当台词”的兜底及其旧开关；如需留存原文，作为诊断材料，不进入 DialoguePart、语音或正式回复上下文。这是有意的行为差异。
 
@@ -38,7 +38,7 @@ Python [display_unformatted_llm_response](../../GPT_SoVITS/qconfig.py) 控制一
 
 关联：CHAT-09、RUN-04、AGENT-04、AGENT-05、AGENT-09。
 
-Python [错误处理](../../GPT_SoVITS/dp_local2.py) 有按标志回滚最新用户消息及附件的分支，而格式失败明确保留用户输入；[ConversationRuntime._finish_if_ready](../../GPT_SoVITS/runtime/conversation.py) 保存失败时报告内容仍在内存。Python 还单独区分 [ModelScope 临时限流和额度耗尽](../../GPT_SoVITS/dp_local2.py)，对前者有界重试。
+Python [错误处理](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local2.py) 有按标志回滚最新用户消息及附件的分支，而格式失败明确保留用户输入；[ConversationRuntime._finish_if_ready](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/conversation.py) 保存失败时报告内容仍在内存。Python 还单独区分 [ModelScope 临时限流和额度耗尽](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local2.py)，对前者有界重试。
 
 已确认按阶段区分：受理前失败保留草稿；受理后失败保留输入、附件和已接受的过程记录；保存失败重试保存，不重新调用 LLM 或工具。不撤销已提交 reasoning 或工具副作用，模型请求重试与显式重生成分开；不要求持久化 running。
 
@@ -58,7 +58,7 @@ Python [错误处理](../../GPT_SoVITS/dp_local2.py) 有按标志回滚最新用
 
 关联：TTS-04、TTS-08、RUN-07、SET-04。
 
-Python [toggle_voice](../../GPT_SoVITS/dp_local2.py) 修改 voice_output_enabled／if_generate_audio；[ConversationRuntime.process_response](../../GPT_SoVITS/runtime/conversation.py) 据此跳过新台词合成。现有 Electron 设计中，回放 silent、guide.audio 为 null 和语音任务参数分别有意义，不能自动等同于全局语音开关。
+Python [toggle_voice](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local2.py) 修改 voice_output_enabled／if_generate_audio；[ConversationRuntime.process_response](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/conversation.py) 据此跳过新台词合成。现有 Electron 设计中，回放 silent、guide.audio 为 null 和语音任务参数分别有意义，不能自动等同于全局语音开关。
 
 已确认：语音开关在 Turn 开始时固定，修改只影响下一个 Turn；当前轮尚未产生的后续台词也继续用该轮设置。关闭时 Conversation 不发送自动合成任务，直接把无音频台词标为 ready 交给 Performance。此开关不隐式删除历史音频或补合成历史；即时静音和显式回放仍属于播放控制。
 
@@ -68,7 +68,7 @@ Python [toggle_voice](../../GPT_SoVITS/dp_local2.py) 修改 voice_output_enabled
 
 关联：CHAT-02、CHAT-08、CHAT-09、AGENT-08、AGENT-10。
 
-Python [Message 与旧格式读取](../../GPT_SoVITS/chat/chat.py) 采用线性记录，没有新设计的 Turn 身份和 assistant 响应容器；[ToolCallRecordMeta](../../GPT_SoVITS/chat/chat_meta.py) 使用 message_index 关联工具记录；[滚动摘要](../../GPT_SoVITS/chat/rolling_summary.py) 使用 summary_until_message_index。
+Python [Message 与旧格式读取](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/chat.py) 采用线性记录，没有新设计的 Turn 身份和 assistant 响应容器；[ToolCallRecordMeta](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/chat_meta.py) 使用 message_index 关联工具记录；[滚动摘要](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/rolling_summary.py) 使用 summary_until_message_index。
 
 已确认采用一次性、允许信息损失的导入转换：按用户输入边界初步划分 Turn，不要求恢复原始响应分组；保留可读原文，不伪造缺失 reasoning。默认形态、摘要边界和工具残缺信息按以下规则转换，导入后直接使用新格式。
 
@@ -87,7 +87,7 @@ Python [Message 与旧格式读取](../../GPT_SoVITS/chat/chat.py) 采用线性�
 
 关联：WORLD-05、WORLD-08、CHAT-02、AGENT-10。
 
-Python [工具循环](../../GPT_SoVITS/chat/tool_calling.py) 把隐藏工具的调用及结果加入当前 LLM history，只排除面向用户的工具记录。修改前的 AgentTool.visibility 曾将 hidden 描述为“不产生聊天消息”。如果一份 AssistantMessage 同时包含普通工具和隐藏工具，简单删除隐藏调用或结果会改变原响应，或留下没有结果的调用。
+Python [工具循环](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/tool_calling.py) 把隐藏工具的调用及结果加入当前 LLM history，只排除面向用户的工具记录。修改前的 AgentTool.visibility 曾将 hidden 描述为“不产生聊天消息”。如果一份 AssistantMessage 同时包含普通工具和隐藏工具，简单删除隐藏调用或结果会改变原响应，或留下没有结果的调用。
 
 已确认不再隐藏工具：所有工具统一记录调用及结果，不再按世界书工具建立隐藏分支。正式 AgentTool 已移除 visibility，所有调用/结果统一顺序交付。纯检索诊断仍只放 Turn.meta，不进入模型上下文；知识查询范围及启用条件仍由世界书配置决定。工具结果不会因为可展示就变成角色台词。
 
@@ -105,8 +105,8 @@ async 已可靠受理并返回 accepted 的调用已经有协议结果，后续�
 
 ## 不应误列为新缺口的事项
 
-- **退出删除音频**：Python [main2.py 的退出路径](../../GPT_SoVITS/main2.py) 可删除整个生成音频目录。我们已经确定“仅回收无人引用的受管理资源”，因此不能照搬旧行为；不必为保留旧开关而推翻存档音频引用规则。
-- **只发图片与历史图片能力检查**：Python [Message.to_llm_content](../../GPT_SoVITS/chat/chat.py) 支持纯图片输入，并在 [请求前](../../GPT_SoVITS/dp_local2.py) 检查实际上下文中的图片。应作为 ASSET-01／02 的验收项：空文本但有有效图片不等于空提交；模型能力检查不能只看本次新增附件。无需发明新的附件模块。
+- **退出删除音频**：Python [main2.py 的退出路径](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/main2.py) 可删除整个生成音频目录。我们已经确定“仅回收无人引用的受管理资源”，因此不能照搬旧行为；不必为保留旧开关而推翻存档音频引用规则。
+- **只发图片与历史图片能力检查**：Python [Message.to_llm_content](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/chat.py) 支持纯图片输入，并在 [请求前](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local2.py) 检查实际上下文中的图片。应作为 ASSET-01／02 的验收项：空文本但有有效图片不等于空提交；模型能力检查不能只看本次新增附件。无需发明新的附件模块。
 - **非流式生成**：Python 主要入口和当前 Agent 接口均以完整响应／校验批次为基础；无需因为嵌套消息结构就默认增加 token 流功能。
 - **预加载、空闲卸载、识别规范化及外部模块**：已有暂缓或范围决定，不因本次复核重新列为未讨论。
 - **自动续聊累计限制**：已明确本阶段不增加，出现实际问题后再讨论，不列为待补必需设计。

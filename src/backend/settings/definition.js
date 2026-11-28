@@ -5,6 +5,7 @@ import {
 import { ConfigItem, config, isConfigObject, parseConfig } from '../core/config.js'
 import path from 'node:path'
 import { DEFAULT_SPEECH_SPEED, DEFAULT_SPEECH_PAUSE_MS } from '../../shared/contracts/speech.js'
+import { domesticDownloads } from '../../shared/contracts/downloads.js'
 
 /** 模型生成参数的字段定义。连接 ID 与模型 ID 无固定默认值，需由用户显式选择。 */
 export const generationDefinition = {
@@ -149,6 +150,13 @@ export const settingsDefinition = {
     }),
     enabled: config.boolean({ default: false }),
     loop: config.boolean({ default: true })
+  },
+  downloads: {
+    update: config.enum({ default: domesticDownloads.update, values: ['cdn', 'github'] }),
+    live2d: config.enum({ default: domesticDownloads.live2d, values: ['modelscope', 'r2'] }),
+    voice: config.enum({ default: domesticDownloads.voice, values: ['modelscope', 'huggingface'] }),
+    detailed: config.boolean({ default: false }),
+    prerelease: config.enum({ default: null, values: [null, false, true] })
   },
   display: {
     showModelThinking: config.boolean({ default: true }),

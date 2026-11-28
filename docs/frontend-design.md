@@ -44,7 +44,7 @@
 
 - 本文确定当前 checkpoint 的范围、前端组织和新增 Notices 设计。与早期前端计划的范围冲突时，以本文为准。
 - [初始化与资源准备设计](onboarding-and-resource-setup.md)继续定义导入兼容范围、资源选择、计划、持久任务、资源登记和安装规则。
-- [前端与资源初步规划](frontend-and-resource-plan.md)保留整体方向；[后台下载与主页历史约定](../../docs/design/electron-background-voice-setup.md)保留导入兜底、语音启用及窗口行为。后者的“待实现”清单是历史记录，当前代码状态见下一节。
+- [前端与资源初步规划](frontend-and-resource-plan.md)保留整体方向；[后台下载与主页历史约定](design/electron-background-voice-setup.md)保留导入兜底、语音启用及窗口行为。后者的“待实现”清单是历史记录，当前代码状态见下一节。
 - [架构说明](architecture.md)、[数据目录与资源设计](data-directories-and-resources.md)继续约束依赖关系和资源所有权。
 - 视觉依据为 Figma 文件 `D_Sakiko Design` 的 `Designs` 页。代表画板：欢迎页 `5046:2048`、主页 `5005:38511`／`5012:2957`、可选资源 `5054:2534`、后台任务 `5074:1329`、旧版导入 `5078:1853`／`5082:1998`、导入异常 `5086:1708`、语音就绪 `5086:2108`、角色缺失历史 `5090:2788`。
 

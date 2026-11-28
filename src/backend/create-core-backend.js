@@ -298,6 +298,7 @@ export async function createCoreBackend({
     assets,
     characters,
     conversations,
+    settings,
     fetch: transport
   })
   characters.formUsage = (options, commit) => conversations.reassignForm(options, commit)

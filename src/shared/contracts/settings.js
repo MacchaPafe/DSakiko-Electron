@@ -119,6 +119,7 @@
  * @property {SpeechOptions} speech 语音默认值。
  * @property {SpeechStartupSettings} speechStartup 下次启动生效，不能改变在途任务。
  * @property {import('./presentation.js').BgmSettings} bgm 曲目、开关及循环的全局持久偏好；音量由客户端保存，播放位置和错误是运行态。
+ * @property {import('./downloads.js').DownloadPreferences} downloads 下载镜像与应用更新渠道。
  * @property {{ frameRate: number, theme: 'system' | 'light' | 'dark', startInPetMode: boolean, preferChinesePreview: boolean, showModelThinking: boolean }} display 帧率、宿主展示及侧边栏预览语言偏好。
  */
 
@@ -138,6 +139,7 @@
  * @property {Partial<SpeechStartupSettings>} [speechStartup] 要修改的语音服务启动配置（下次启动语音进程时生效）。
  * @property {Partial<GlobalSettings['bgm']>} [bgm] 要修改的背景音乐设置。
  * @property {Partial<GlobalSettings['display']>} [display] 要修改的界面显示设置。
+ * @property {Partial<GlobalSettings['downloads']>} [downloads] 要修改的下载镜像与更新渠道。
  */
 
 export {}

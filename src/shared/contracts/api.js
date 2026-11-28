@@ -180,6 +180,8 @@ export const API_METHODS = {
  * @property {(behavior: 'tray' | 'quit') => Promise<'tray' | 'quit'>} setWindowCloseBehavior 保存 Windows 关闭窗口偏好。
  * @property {() => Promise<boolean>} getWindowVisibility 读取主窗口是否可见且未最小化。
  * @property {(listener: (visible: boolean) => void) => () => void} onWindowVisibility 订阅窗口可见性变更。
+ * @property {(action: 'state'|'check'|'install') => Promise<{result?: import('../../main/updates/controller.js').UpdateSnapshot, problem?: Problem}>} appUpdate 程序更新宿主命令。
+ * @property {(listener: (state: import('../../main/updates/controller.js').UpdateSnapshot) => void) => () => void} onAppUpdate 订阅程序更新状态。
  */
 
 /** @typedef {{ baseUrl: string, token: string }} BackendConnection 仅由可信桌面 bootstrap 或显式 WebUI 授权提供。 */

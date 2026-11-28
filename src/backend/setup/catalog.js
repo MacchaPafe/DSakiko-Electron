@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { readJson, requireValue, copy } from '../core/support.js'
 import { relativeFile } from './files.js'
-import { resourceFetch } from './download.js'
+import { resourceFetch, voiceDownloadSource } from './download.js'
 
 export const setupGroups = [
   {
@@ -120,13 +120,16 @@ export class SetupCatalog {
     fetch: transport = fetch,
     platform = process.platform,
     arch = process.arch,
-    runtimes = {}
+    runtimes = {},
+    getVoiceMirror = async () => 'modelscope'
   }) {
-    Object.assign(this, { directory, transport, platform, arch, runtimes })
+    Object.assign(this, { directory, transport, platform, arch, runtimes, getVoiceMirror })
+    this.voiceReleases = new Map()
     this.releases = null
   }
 
   async components({ refresh = false, accelerator = 'cpu', managed = false } = {}) {
+    const voiceMirror = await this.getVoiceMirror()
     requireValue(['cpu', 'cuda'].includes(accelerator), 'unsupported_accelerator')
     const target = `${this.platform}-${this.arch}`
     requireValue(
@@ -139,12 +142,20 @@ export class SetupCatalog {
       this.releases ?? (await readJson(path.join(this.directory, 'published-packages.json')))
     )
     requireValue(releases, 'resource_catalog_missing')
+    releases.voices =
+      this.voiceReleases.get(voiceMirror) ??
+      (await readJson(path.join(this.directory, 'published-packages.json')))?.voices ??
+      releases.voices
     if (refresh) {
       for (const source of ['voices', 'asr']) {
-        const response = await resourceFetch(source, 'release.json', {
-          fetch: this.transport,
-          signal: AbortSignal.timeout(30000)
-        })
+        const response = await resourceFetch(
+          voiceDownloadSource(source, voiceMirror),
+          'release.json',
+          {
+            fetch: this.transport,
+            signal: AbortSignal.timeout(30000)
+          }
+        )
         requireValue(response.ok, 'resource_catalog_unavailable')
         const text = await response.text()
         requireValue(text.length <= 2 * 1024 * 1024, 'resource_manifest_invalid')
@@ -152,6 +163,7 @@ export class SetupCatalog {
         requireValue(next.packageId === releases[source].packageId, 'resource_manifest_invalid')
         releases[source] = next
       }
+      this.voiceReleases.set(voiceMirror, releases.voices)
       const response = await resourceFetch('runtimes', 'release.json', {
         fetch: this.transport,
         signal: AbortSignal.timeout(30000)

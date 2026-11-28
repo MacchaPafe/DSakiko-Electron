@@ -1,27 +1,28 @@
 import { fileURLToPath } from 'node:url'
-import { cpSync, mkdirSync, readFileSync } from 'node:fs'
+import { cpSync, mkdirSync } from 'node:fs'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-// 只把只读下载凭据注入主进程。开发环境和私有发行包沿用 Python 版的配置。
-function downloadToken() {
-  if (process.env.DSAKIKO_DOWNLOAD_TOKEN) return process.env.DSAKIKO_DOWNLOAD_TOKEN
-  try {
-    const source = readFileSync(
-      new URL('../GPT_SoVITS/live2d_download/hosted/_credentials.py', import.meta.url),
-      'utf8'
-    )
-    return /^DOWNLOAD_TOKEN\s*=\s*(["'])([^"'\r\n]+)\1\s*$/m.exec(source)?.[2] ?? ''
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-    return ''
-  }
-}
-
 export default defineConfig({
   main: {
-    define: { 'import.meta.env.DSAKIKO_BUNDLED_DOWNLOAD_TOKEN': JSON.stringify(downloadToken()) },
+    // 发布包只携带公开客户端可用的读取凭据，构建不依赖旧版仓库的本地文件。
+    define: {
+      'import.meta.env.DSAKIKO_BUNDLED_DOWNLOAD_TOKEN': JSON.stringify(
+        process.env.DSAKIKO_DOWNLOAD_TOKEN ?? ''
+      ),
+      'import.meta.env.DSAKIKO_VOICE_R2_URL': JSON.stringify(
+        process.env.DSAKIKO_VOICE_R2_URL ?? ''
+      ),
+      'import.meta.env.DSAKIKO_UPDATE_CONFIG': JSON.stringify({
+        cdn: process.env.DSAKIKO_UPDATE_CDN_URL || 'https://updates.dsakiko.org/',
+        github:
+          process.env.DSAKIKO_UPDATE_GITHUB_URL ||
+          'https://raw.githubusercontent.com/MacchaPafe/D_sakiko-electron/refs/heads/update-index/',
+        sparklePublicKey: process.env.DSAKIKO_SPARKLE_PUBLIC_KEY || '',
+        windowsPublicKey: process.env.DSAKIKO_WINDOWS_UPDATE_PUBLIC_KEY || ''
+      })
+    },
     build: {
       // 域名后缀表的入口是 JSON，打入主进程可避免外部 ESM 导入丢失 JSON 类型。
       externalizeDeps: { exclude: ['tlds'] },

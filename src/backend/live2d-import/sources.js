@@ -4,7 +4,7 @@ import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { problem, requireValue } from '../core/support.js'
-import { downloadFile, resourceFetch } from '../setup/download.js'
+import { downloadFile, hostedLive2dFetch, resourceFetch } from '../setup/download.js'
 import { relativeFile } from '../setup/files.js'
 import { modelPackageLimit } from './interface.js'
 
@@ -16,7 +16,7 @@ const thumbnailLimit = 2 * 1024 * 1024
 const sourceId = /^[A-Za-z0-9_-]{1,150}$/u
 
 /** @typedef {'bestdori'|'modelscope'} OutfitSource 在线服装来源。 */
-/** @typedef {{source: OutfitSource, id: string, characterId: string, name: string, version: 'v2'|'v3', thumbnail?: string, path?: string, sizeBytes?: number, sha256?: string}} OnlineOutfit 已校验的在线服装条目，下载路径仅由来源适配器使用。 */
+/** @typedef {{source: OutfitSource, mirror?: 'modelscope'|'r2', id: string, characterId: string, name: string, version: 'v2'|'v3', thumbnail?: string, path?: string, sizeBytes?: number, sha256?: string}} OnlineOutfit 已校验的在线服装条目。镜像仅影响下载地址，服装身份和已安装模型相同。 */
 
 function object(value) {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -106,6 +106,30 @@ function validateHostedCatalog(data) {
       ...(row.thumbnail && { thumbnail: artwork(row.thumbnail) })
     }
   })
+}
+
+function originalCatalog(data, characterId) {
+  requireValue(Array.isArray(data?.items) && data.items.length <= 10000, 'invalid_live2d_catalog')
+  const entries = data.items.map((row) => {
+    const filename = relativeFile(row.r2_key)
+    requireValue(
+      row.character_id === characterId && filename.startsWith(`ournotes/${characterId}/`),
+      'invalid_live2d_catalog'
+    )
+    return {
+      id: row.model_id,
+      characterId,
+      name: row.name || row.model_id,
+      path: filename,
+      sizeBytes: row.size_bytes ?? 1,
+      sha256: row.sha256
+    }
+  })
+  return validateHostedCatalog({ schemaVersion: 1, items: entries }).map((entry, index) => ({
+    ...entry,
+    mirror: 'r2',
+    sizeBytes: data.items[index].size_bytes
+  }))
 }
 
 function bestdoriFiles(data) {
@@ -283,7 +307,21 @@ export class OutfitSources {
     )
   }
 
-  async v3(character, refresh) {
+  async v3(character, refresh, mirror = 'modelscope') {
+    if (mirror === 'r2') {
+      return this.cachedCatalog(
+        'r2:' + character.id,
+        async () => {
+          const query = new URLSearchParams({ character: character.id })
+          const response = await hostedLive2dFetch('/api/v3/models?' + query, {
+            transport: this.fetch,
+            signal: AbortSignal.timeout(30000)
+          })
+          return originalCatalog(await json(response), character.id)
+        },
+        refresh
+      )
+    }
     const entries = await this.cachedCatalog(
       'modelscope',
       async () => {
@@ -307,16 +345,16 @@ export class OutfitSources {
    * @param {boolean} refresh 是否跳过目录短期缓存。
    * @returns {Promise<{items: OnlineOutfit[], problems: object[]}>} 可用来源的服装和各自错误。
    */
-  async catalog(character, refresh = false) {
+  async catalog(character, refresh = false, mirror = 'modelscope') {
     const results = await Promise.allSettled([
       this.v2(character, refresh),
-      this.v3(character, refresh)
+      this.v3(character, refresh, mirror)
     ])
     return {
       items: results.flatMap((item) => (item.status === 'fulfilled' ? item.value : [])),
       problems: results.flatMap((item, index) =>
         item.status === 'rejected'
-          ? [{ ...problem(item.reason), source: index === 0 ? 'bestdori' : 'modelscope' }]
+          ? [{ ...problem(item.reason), source: index === 0 ? 'bestdori' : mirror }]
           : []
       )
     }
@@ -344,10 +382,34 @@ export class OutfitSources {
    * @returns {Promise<string>} 下载完成并校验的 ZIP 路径。
    */
   async downloadArchive(item, directory, signal, progress) {
-    return downloadFile({ ...item, source: 'live2d' }, directory, {
+    let sizeBytes = item.sizeBytes
+    const source = item.mirror === 'r2' ? 'live2d-r2' : 'live2d'
+    if (sizeBytes === undefined && source === 'live2d-r2') {
+      // 旧版 R2 目录没有文件长度，先取单字节范围以便继续使用哈希与断点校验。
+      const response = await resourceFetch(source, item.path, {
+        fetch: this.fetch,
+        signal,
+        headers: { Range: 'bytes=0-0' }
+      })
+      sizeBytes = Number(
+        response.status === 206
+          ? /^bytes 0-0\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1]
+          : response.headers.get('content-length')
+      )
+      await response.body?.cancel()
+      requireValue(
+        response.ok &&
+          Number.isSafeInteger(sizeBytes) &&
+          sizeBytes > 0 &&
+          sizeBytes <= modelPackageLimit,
+        'live2d_source_unavailable',
+        '无法确认 R2 模型包大小，请重试。'
+      )
+    }
+    return downloadFile({ ...item, sizeBytes, source }, directory, {
       fetch: this.fetch,
       signal,
-      progress: (completed) => progress(completed, item.sizeBytes)
+      progress: (completed) => progress(completed, sizeBytes)
     })
   }
 

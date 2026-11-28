@@ -160,20 +160,29 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     nodeVisible: typeof window.require !== 'undefined'
   }))
   expect(bootstrap.methods.sort()).toEqual([
+    'appUpdate',
     'chatGPTAccount',
+    'cleanStorage',
     'getBackendConnection',
+    'getCharacterStorageUsage',
     'getRuntimeInfo',
+    'getStorageOverview',
+    'getUiPreferences',
     'getWindowCloseBehavior',
     'getWindowVisibility',
     'importAttachment',
     'importFiles',
     'importOutfitDirectory',
+    'onAppUpdate',
     'onWindowVisibility',
     'openProviderKeyPage',
+    'openStorageFolder',
     'openWebSource',
+    'previewStorageCleanup',
     'saveChatArchive',
     'selectLegacyDirectory',
     'selectVertexAccount',
+    'setUiPreference',
     'setWindowCloseBehavior'
   ])
   expect(
@@ -246,6 +255,18 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
   })
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const settingsDialog = page.getByRole('dialog', { name: '设置' })
+  await settingsDialog.getByRole('button', { name: '下载镜像', exact: true }).click()
+  const mirrorPreset = settingsDialog.getByRole('checkbox', { name: /使用国内镜像下载/ })
+  await expect.poll(() => mirrorPreset.getAttribute('aria-checked')).toBe('true')
+  await settingsDialog.getByRole('button', { name: '详细设置' }).click()
+  const updateMirror = settingsDialog.getByRole('switch', { name: /更新下载来源/ })
+  await updateMirror.click()
+  await expect.poll(() => updateMirror.getAttribute('aria-checked')).toBe('false')
+  await settingsDialog.getByRole('button', { name: '简单设置' }).click()
+  await expect.poll(() => mirrorPreset.getAttribute('aria-checked')).toBe('mixed')
+  expect((await client.settings.get()).downloads.update).toBe('github')
+  await mirrorPreset.click()
+  await expect.poll(() => mirrorPreset.getAttribute('aria-checked')).toBe('true')
   await settingsDialog.getByRole('button', { name: '对话导入 / 导出', exact: true }).click()
   await settingsDialog.getByRole('checkbox', { name: '归档验收', exact: true }).check()
   await settingsDialog.getByRole('button', { name: '导出所选 1 个对话…' }).click()

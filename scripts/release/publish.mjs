@@ -1,0 +1,168 @@
+import { execFileSync } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { digest, getObject, json, putObject, releaseVersion, required } from './storage.mjs'
+
+const candidate = process.argv[2]
+if (!/^\d+-\d+$/.test(candidate ?? '')) throw new Error('候选编号应形如运行编号-尝试次数。')
+const repository = required('GITHUB_REPOSITORY')
+const work = await mkdtemp(join(tmpdir(), 'dsakiko-publish-'))
+
+function command(name, args, cwd, allowFailure = false) {
+  try {
+    return execFileSync(name, args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe']
+    }).trim()
+  } catch (error) {
+    if (allowFailure) return null
+    if (error.stderr) console.error(error.stderr)
+    throw error
+  }
+}
+
+async function getVerified(object, directory) {
+  const destination = join(directory, basename(object.path ?? object.name))
+  if (!(await getObject(object.key, destination)) || (await digest(destination)) !== object.sha256)
+    throw new Error(`候选文件校验失败 ${object.key}。`)
+  return destination
+}
+
+async function publishGithub(record, artifacts, feeds) {
+  const tag = `desktop-v${record.version}`
+  const release = command(
+    'gh',
+    ['release', 'view', tag, '--repo', repository, '--json', 'isDraft,assets'],
+    undefined,
+    true
+  )
+  if (!release) {
+    command('gh', [
+      'release',
+      'create',
+      tag,
+      '--repo',
+      repository,
+      '--target',
+      record.revision,
+      '--draft',
+      ...(record.beta ? ['--prerelease', '--latest=false'] : []),
+      '--title',
+      `数字小祥 ${record.version}`,
+      '--generate-notes',
+      ...artifacts
+    ])
+  } else if (JSON.parse(release).isDraft) {
+    command('gh', ['release', 'upload', tag, '--repo', repository, '--clobber', ...artifacts])
+  } else {
+    const assets = JSON.parse(
+      command('gh', ['api', `repos/${repository}/releases/tags/${tag}`, '--jq', '.assets'])
+    )
+    for (const item of record.assets) {
+      if (
+        !assets.some(
+          (entry) => entry.name === item.name && entry.digest === `sha256:${item.sha256}`
+        )
+      )
+        throw new Error(`GitHub 已发布的安装文件与候选不符 ${item.name}。`)
+    }
+  }
+  if (!release || JSON.parse(release).isDraft)
+    command('gh', ['release', 'edit', tag, '--repo', repository, '--draft=false'])
+
+  const refs = 'refs/heads/update-index'
+  const branch = join(work, 'index')
+  const remote = command('git', ['ls-remote', '--heads', 'origin', refs])
+  if (remote) command('git', ['fetch', 'origin', refs])
+  command('git', ['worktree', 'add', '--detach', branch, remote ? 'FETCH_HEAD' : 'HEAD'])
+  try {
+    if (!remote) command('git', ['switch', '--orphan', 'update-index'], branch)
+    for (const { metadata, file } of feeds) {
+      const destination = join(branch, metadata.path)
+      await mkdir(dirname(destination), { recursive: true })
+      await copyFile(file, destination)
+    }
+    command('git', ['add', '-A'], branch)
+    if (!command('git', ['status', '--porcelain'], branch)) return
+    command(
+      'git',
+      [
+        '-c',
+        'user.name=github-actions[bot]',
+        '-c',
+        'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+        'commit',
+        '-m',
+        `发布 ${record.version} 更新索引`
+      ],
+      branch
+    )
+    command('git', ['push', 'origin', `HEAD:${refs}`], branch)
+  } finally {
+    command('git', ['worktree', 'remove', '--force', branch])
+  }
+}
+
+try {
+  const recordPath = join(work, 'candidate.json')
+  if (!(await getObject(`candidates/${candidate}/candidate.json`, recordPath)))
+    throw new Error('找不到候选记录。')
+  const record = await json(recordPath)
+  releaseVersion(record.version)
+  if (!/^[a-f0-9]{40}$/.test(record.revision)) throw new Error('候选源提交编号有误。')
+  for (const entry of record.indices) {
+    if (
+      !/^(cdn|github)$/.test(entry.mirror) ||
+      !/^(stable|beta)\/(?:macos-arm64\/appcast\.xml|windows-x64\/update\.json)$/.test(entry.path)
+    )
+      throw new Error('候选索引路径有误。')
+  }
+
+  const ledgerPath = join(work, 'published.json')
+  const ledger = (await getObject('published.json', ledgerPath)) ? await json(ledgerPath) : {}
+  if (ledger.latest?.candidate === candidate) {
+    console.log(`候选 ${candidate} 已发布。`)
+    process.exitCode = 0
+  } else {
+    if (ledger.pending && ledger.pending !== candidate)
+      throw new Error(`请先重试未完成的候选 ${ledger.pending}。`)
+    if ((ledger.latest?.version ?? null) !== record.expected)
+      throw new Error('候选使用的上一版已变化，请重新构建候选。')
+    const artifacts = []
+    const files = join(work, 'assets')
+    await mkdir(files)
+    for (const item of record.assets) artifacts.push(await getVerified(item, files))
+    const feeds = []
+    for (const [index, metadata] of record.indices.entries()) {
+      const directory = join(work, String(index))
+      await mkdir(directory)
+      const file = await getVerified(metadata, directory)
+      feeds.push({ metadata, file })
+    }
+
+    // 先记录正在提升的候选，部分发布失败后只需重试同一份候选。
+    await writeFile(ledgerPath, JSON.stringify({ ...ledger, pending: candidate }))
+    await putObject('published.json', ledgerPath, false)
+    await publishGithub(
+      record,
+      artifacts,
+      feeds.filter(({ metadata }) => metadata.mirror === 'github')
+    )
+    for (const { metadata, file } of feeds.filter(({ metadata }) => metadata.mirror === 'cdn'))
+      await putObject(metadata.path, file, false)
+    const latest = {
+      candidate,
+      version: record.version,
+      build: record.build,
+      zip: record.zip,
+      zipHash: record.zipHash
+    }
+    await writeFile(ledgerPath, JSON.stringify({ latest }))
+    await putObject('published.json', ledgerPath, false)
+    console.log(`已发布 ${record.version}。`)
+  }
+} finally {
+  await rm(work, { recursive: true, force: true })
+}

@@ -6,14 +6,28 @@ import { pipeline } from 'node:stream/promises'
 import { failure, requireValue } from '../core/support.js'
 import { sha256, relativeFile } from './files.js'
 
+const modelsOrigin = 'https://models.dsakiko.org'
+const voiceMirror =
+  import.meta.env?.DSAKIKO_VOICE_R2_URL || 'https://updates.dsakiko.org/models/character-voices/'
 const sources = {
   voices:
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/character-voices/',
   asr: 'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/asr-whisper-small-q8/',
   gsv: 'https://www.modelscope.cn/models/XXXXRT/GPT-SoVITS-Pretrained/resolve/master/',
+  'gsv-huggingface': 'https://huggingface.co/XXXXRT/GPT-SoVITS-Pretrained/resolve/main/',
+  'voices-r2': voiceMirror,
   runtimes:
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/runtimes/',
-  live2d: 'https://www.modelscope.cn/datasets/Jerry4787/dsakiko-live2d/resolve/master/'
+  live2d: 'https://www.modelscope.cn/datasets/Jerry4787/dsakiko-live2d/resolve/master/',
+  'live2d-r2': modelsOrigin + '/'
+}
+
+/** @param {string} source 清单中的资源类别。 @param {string} mirror 语音来源偏好。 @returns {string} 本次下载使用的来源。 */
+export function voiceDownloadSource(source, mirror) {
+  if (mirror !== 'huggingface') return source
+  if (source === 'gsv') return 'gsv-huggingface'
+  if (source === 'voices') return 'voices-r2'
+  return source
 }
 
 /** 资源地址只由已编译的来源和相对路径构造，不接受客户端或清单提供任意 URL。 */
@@ -22,20 +36,25 @@ export function resourceUrl(source, name) {
   return sources[source] + relativeFile(name).split('/').map(encodeURIComponent).join('/')
 }
 
-function allowedRedirect(url) {
+function allowedRedirect(url, source) {
   const value = new URL(url)
+  if (value.protocol !== 'https:' || value.username || value.password) return false
+  if (source === 'gsv-huggingface')
+    return (
+      value.hostname === 'huggingface.co' ||
+      /^cdn-lfs(?:-[a-z0-9-]+)?\.(?:huggingface\.co|hf\.co)$/.test(value.hostname) ||
+      value.hostname === 'cas-bridge.xethub.hf.co'
+    )
+  if (source === 'voices-r2') return value.origin === new URL(voiceMirror).origin
   return (
-    value.protocol === 'https:' &&
-    !value.username &&
-    !value.password &&
-    ([
+    [
       'www.modelscope.cn',
       'modelscope.cn',
       'cdn-lfs-cn-1.modelscope.cn',
       'cdn-lfs-cn-2.modelscope.cn'
     ].includes(value.hostname) ||
-      /^cdn-lfs-[a-z0-9-]+\.modelscope\.cn$/.test(value.hostname) ||
-      /^modelscope-[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(value.hostname))
+    /^cdn-lfs-[a-z0-9-]+\.modelscope\.cn$/.test(value.hostname) ||
+    /^modelscope-[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(value.hostname)
   )
 }
 
@@ -46,15 +65,41 @@ export async function resourceFetch(
   { fetch: transport = fetch, signal, headers = {} } = {}
 ) {
   let url = resourceUrl(source, name)
+  if (source === 'live2d-r2')
+    return hostedLive2dFetch(new URL(url).pathname, { transport, signal, headers })
   for (let redirects = 0; redirects < 8; redirects += 1) {
     const response = await transport(url, { signal, headers, redirect: 'manual' })
     if (![301, 302, 303, 307, 308].includes(response.status)) return response
     const next = new URL(response.headers.get('location'), url)
     await response.body?.cancel()
-    requireValue(allowedRedirect(next), 'resource_redirect_denied', '资源重定向地址不受支持。')
+    requireValue(
+      allowedRedirect(next, source),
+      'resource_redirect_denied',
+      '资源重定向地址不受支持。'
+    )
     url = next.href
   }
   throw failure('resource_redirect_denied', '资源重定向次数过多。')
+}
+
+/** @param {string} pathname 固定资源服务的目录或文件路径。 @param {object} options 请求选项。 @returns {Promise<Response>} 原版资源响应。 */
+export function hostedLive2dFetch(pathname, { transport = fetch, signal, headers = {} } = {}) {
+  const token =
+    process.env.DSAKIKO_DOWNLOAD_TOKEN || import.meta.env?.DSAKIKO_BUNDLED_DOWNLOAD_TOKEN
+  requireValue(
+    token,
+    'live2d_token_missing',
+    '未配置原版 R2 下载凭据，请改用 ModelScope 或使用完整发行包。'
+  )
+  requireValue(
+    pathname.startsWith('/api/v3/models?') || pathname.startsWith('/ournotes/'),
+    'resource_source_denied'
+  )
+  return transport(modelsOrigin + pathname, {
+    signal,
+    headers: { ...headers, Authorization: 'Bearer ' + token, 'Accept-Encoding': 'identity' },
+    redirect: 'error'
+  })
 }
 
 /** 固定哈希决定分片身份；完整文件验证成功后才原子交付。 */
@@ -81,7 +126,8 @@ export async function downloadFile(
     offset = 0
   }
   if (offset < file.sizeBytes) {
-    const response = await resourceFetch(file.source, file.path, {
+    const downloadPath = file.source === 'voices-r2' ? 'objects/' + file.sha256 : file.path
+    const response = await resourceFetch(file.source, downloadPath, {
       fetch: transport,
       signal,
       headers: offset

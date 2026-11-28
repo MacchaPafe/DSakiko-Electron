@@ -35,12 +35,13 @@ function active(job) {
 
 /** 管理既有角色形态的服装，从本地文件夹或受支持的在线目录安装。 */
 export class Outfits {
-  constructor({ appDataRoot, cacheRoot, assets, characters, conversations, fetch }) {
+  constructor({ appDataRoot, cacheRoot, assets, characters, conversations, settings, fetch }) {
     Object.assign(this, { assets, characters, conversations })
     this.file = path.join(appDataRoot, 'outfit-jobs.json')
     this.cache = path.join(cacheRoot, 'outfit-downloads')
     this.importer = new Live2dImporter({ assets, cacheRoot })
     this.sources = new OutfitSources(fetch)
+    this.settings = settings
     /** @type {Map<string, OutfitJob>} */
     this.jobs = new Map()
     this.downloadJobs = new DownloadJobFeed()
@@ -162,7 +163,8 @@ export class Outfits {
     const { role, form } = await this.target(target)
     const character = bangDreamCharacters.get(role.bangDreamId)
     if (!character) return { items: [], problems: [], affiliation: null }
-    const catalog = await this.sources.catalog(character, refresh === true)
+    const mirror = await this.settings?.get('downloads.live2d')
+    const catalog = await this.sources.catalog(character, refresh === true, mirror)
     return {
       affiliation: character.id,
       items: catalog.items.map((item) => ({
@@ -183,8 +185,11 @@ export class Outfits {
     const character = bangDreamCharacters.get(role.bangDreamId)
     requireValue(character, 'bang_dream_character_required', '请先确认该角色的 BanG Dream! 归属。')
     requireValue(['bestdori', 'modelscope'].includes(source) && typeof id === 'string')
+    const mirror = await this.settings?.get('downloads.live2d')
     const catalog =
-      source === 'bestdori' ? await this.sources.v2(character) : await this.sources.v3(character)
+      source === 'bestdori'
+        ? await this.sources.v2(character)
+        : await this.sources.v3(character, false, mirror)
     const item = catalog.find((entry) => entry.id === id)
     requireValue(item, 'outfit_not_available', '这套服装已不在来源目录中，请刷新。')
     return { role, form, item }
@@ -485,6 +490,13 @@ export class Outfits {
       requireValue(job, 'outfit_job_missing', '找不到下载任务。')
       const task = this.tasks.get(id)
       if (action === 'resume' && !task && ['failed', 'interrupted'].includes(job.status)) {
+        if (job.item.source === 'modelscope') {
+          const mirror = (await this.settings?.get('downloads.live2d')) ?? 'modelscope'
+          if (mirror !== (job.item.mirror ?? 'modelscope')) {
+            const { item } = await this.onlineItem(job.target, job.item.source, job.item.id)
+            job.item = item
+          }
+        }
         await this.launch(job)
       } else if (task && job.status === 'running' && action !== 'resume') {
         task.cancel = action === 'cancel'

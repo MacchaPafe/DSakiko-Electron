@@ -166,6 +166,13 @@
   text-align: left;
   font-weight: 600;
 }
+.settings-mirror-card {
+  display: grid;
+  gap: 12px;
+}
+.settings-mirror-card > button:not(.settings-preview-switch) {
+  justify-self: end;
+}
 .settings-speech-header {
   display: flex;
   justify-content: space-between;

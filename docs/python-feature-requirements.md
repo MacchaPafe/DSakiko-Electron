@@ -51,7 +51,7 @@
 
 ## 对话数据结构与存储
 
-Python 依据：[chat.py](../../GPT_SoVITS/chat/chat.py)、[chat_meta.py](../../GPT_SoVITS/chat/chat_meta.py)、[历史操作界面](../../GPT_SoVITS/qtUI.py)、[可靠存储](../../GPT_SoVITS/runtime/conversation_storage.py)。
+Python 依据：[chat.py](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/chat.py)、[chat_meta.py](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/chat_meta.py)、[历史操作界面](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/qtUI.py)、[可靠存储](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/conversation_storage.py)。
 
 Electron 对照：[对话数据结构](../src/shared/contracts/conversation.js)、[Conversations](../src/backend/conversation/interface.js)、[ChatStore](../src/backend/storage/interface.js)。
 
@@ -71,7 +71,7 @@ Electron 对照：[对话数据结构](../src/shared/contracts/conversation.js)�
 
 ## 对话运行与多角色编排
 
-Python 依据：[公共对话运行时](../../GPT_SoVITS/runtime/conversation.py)、[小剧场生成](../../GPT_SoVITS/dp_local_multi_char.py)、[小剧场界面](../../GPT_SoVITS/multi_char_main.py)。
+Python 依据：[公共对话运行时](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/conversation.py)、[小剧场生成](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local_multi_char.py)、[小剧场界面](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/multi_char_main.py)。
 
 Electron 对照：[Conversations](../src/backend/conversation/interface.js)、[后端 Performance](../src/backend/performance/interface.js)、[客户端播放](../src/renderer/src/performance/interface.js)。
 
@@ -89,7 +89,7 @@ Electron 对照：[Conversations](../src/backend/conversation/interface.js)、[�
 
 ## Agent 与 LLM 请求
 
-Python 依据：[dp_local2.py](../../GPT_SoVITS/dp_local2.py)、[输出约束](../../GPT_SoVITS/chat/output_contract.py)、[滚动摘要](../../GPT_SoVITS/chat/rolling_summary.py)、[模型 token 信息](../../GPT_SoVITS/chat/model_token_usage.py)。
+Python 依据：[dp_local2.py](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/dp_local2.py)、[输出约束](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/output_contract.py)、[滚动摘要](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/rolling_summary.py)、[模型 token 信息](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/model_token_usage.py)。
 
 Electron 对照：[Agent](../src/backend/llm/interface.js)。
 
@@ -123,7 +123,7 @@ Electron 对照：[Agent](../src/backend/llm/interface.js)。
 
 ## 工具能力与自动触发
 
-Python 依据：[工具选项及依赖](../../GPT_SoVITS/chat/tool_options.py)、[工具实现](../../GPT_SoVITS/chat/tool_calling.py)、[提醒管理](../../GPT_SoVITS/chat/reminder_manager.py)。
+Python 依据：[工具选项及依赖](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/tool_options.py)、[工具实现](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/tool_calling.py)、[提醒管理](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/reminder_manager.py)。
 
 Electron 对照：[AgentTool](../src/backend/llm/interface.js)、[提醒及内部轮次](../src/shared/contracts/conversation.js)。
 
@@ -140,9 +140,9 @@ Electron 对照：[AgentTool](../src/backend/llm/interface.js)、[提醒及内�
 
 ## 世界书与角色知识
 
-Python 依据：[回合快照](../../GPT_SoVITS/runtime/worldbook.py)、[世界书对话服务](../../GPT_SoVITS/rag/worldbook/runtime/service.py)、[世界书管理界面](../../GPT_SoVITS/ui/interfaces/worldbook_area.py)。
+Python 依据：[回合快照](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/worldbook.py)、[世界书对话服务](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/rag/worldbook/runtime/service.py)、[世界书管理界面](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/ui/interfaces/worldbook_area.py)。
 
-相关决策：[共享角色映射并冻结回合](../../docs/adr/0033-share-character-knowledge-mappings-and-freeze-turn-context.md)、[直接上下文与静默工具](../../docs/adr/0034-deliver-worldbook-knowledge-through-direct-context-and-hidden-tools.md)、[事件知情授权](../../docs/adr/0040-authorize-story-event-retrieval-by-character.md)。
+相关决策：[共享角色映射并冻结回合](adr/0033-share-character-knowledge-mappings-and-freeze-turn-context.md)、[直接上下文与静默工具](adr/0034-deliver-worldbook-knowledge-through-direct-context-and-hidden-tools.md)、[事件知情授权](adr/0040-authorize-story-event-retrieval-by-character.md)。
 
 Electron 对照：[Agent 接入点](../src/backend/llm/interface.js)、[Turn 元数据](../src/shared/contracts/conversation.js)。
 
@@ -163,7 +163,7 @@ Electron 对照：[Agent 接入点](../src/backend/llm/interface.js)、[Turn 元
 
 ## Live2D 渲染与演出
 
-Python 依据：[单角色演出](../../GPT_SoVITS/runtime/single_character_performance.py)、[模型能力目录](../../GPT_SoVITS/live2d_support/performance_catalog.py)、[模型选择目录](../../GPT_SoVITS/live2d_support/model_catalog.py)、[小剧场](../../GPT_SoVITS/multi_char_main.py)。
+Python 依据：[单角色演出](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/single_character_performance.py)、[模型能力目录](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/live2d_support/performance_catalog.py)、[模型选择目录](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/live2d_support/model_catalog.py)、[小剧场](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/multi_char_main.py)。
 
 Electron 对照：[Performance](../src/renderer/src/performance/interface.js)、[演出材料](../src/shared/contracts/presentation.js)。
 
@@ -208,7 +208,7 @@ LIVE-06 已决定按对话、按形态保存；2026-10-09 补充确认模型配�
 
 ## GPT-SoVITS 语音合成
 
-Python 依据：[音频生成](../../GPT_SoVITS/audio_generator.py)、[角色参考材料](../../GPT_SoVITS/character.py)、[驻留策略](../../GPT_SoVITS/runtime/voice_residency.py)。
+Python 依据：[音频生成](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/audio_generator.py)、[角色参考材料](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/character.py)、[驻留策略](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/voice_residency.py)。
 
 Electron 对照：[Speech 数据](../src/shared/contracts/speech.js)、[Speech 客户端接口](../src/backend/speech/interface.js)、[Python 调度契约](../python/speech/contracts.py)、[调度接口](../python/speech/interface.py)。
 
@@ -239,7 +239,7 @@ TTS-08 已区分固定语义与当前声音资源，并声明目标内容失效�
 
 ## 语音输入与草稿
 
-Python 依据：[语音输入服务](../../GPT_SoVITS/runtime/voice_input.py)、[识别进程](../../GPT_SoVITS/runtime/asr_worker.py)、[草稿管理](../../GPT_SoVITS/runtime/drafts.py)。
+Python 依据：[语音输入服务](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/voice_input.py)、[识别进程](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/asr_worker.py)、[草稿管理](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/runtime/drafts.py)。
 
 Electron 对照：[InputSessions](../src/renderer/src/features/chat/input-sessions.js)、[Recognition](../src/backend/recognition/interface.js)。
 
@@ -257,7 +257,7 @@ Electron 对照：[InputSessions](../src/renderer/src/features/chat/input-sessio
 
 ## 角色定义与用户人格
 
-Python 依据：[角色定义](../../GPT_SoVITS/character.py)、[角色创建](../../GPT_SoVITS/character_creation.py)、[身份管理界面](../../GPT_SoVITS/ui/interfaces/character_area.py)。
+Python 依据：[角色定义](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/character.py)、[角色创建](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/character_creation.py)、[身份管理界面](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/ui/interfaces/character_area.py)。
 
 Electron 对照：[CharacterCatalog](../src/backend/characters/interface.js)、[人格数据](../src/shared/contracts/persona.js)。
 
@@ -275,7 +275,7 @@ Electron 对照：[CharacterCatalog](../src/backend/characters/interface.js)、[
 
 ## 附件与资源管理
 
-Python 依据：[本地附件](../../GPT_SoVITS/chat/attachments.py)、[远端附件](../../GPT_SoVITS/chat/remote_attachments.py)、[模型导入](../../GPT_SoVITS/live2d_support/model_importer.py)、[模型下载](../../GPT_SoVITS/live2d_download/live2d_service.py)。
+Python 依据：[本地附件](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/attachments.py)、[远端附件](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/remote_attachments.py)、[模型导入](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/live2d_support/model_importer.py)、[模型下载](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/live2d_download/live2d_service.py)。
 
 Electron 对照：[MediaAssets](../src/backend/resources/interface.js)、[RemoteFiles](../src/backend/remote-files/interface.js)。
 
@@ -292,7 +292,7 @@ Electron 对照：[MediaAssets](../src/backend/resources/interface.js)、[Remote
 
 ## 设置
 
-Python 依据：[全局配置](../../GPT_SoVITS/qconfig.py)、[对话配置](../../GPT_SoVITS/chat/chat_meta.py)、角色及模型配置文件。
+Python 依据：[全局配置](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/qconfig.py)、[对话配置](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/chat_meta.py)、角色及模型配置文件。
 
 Electron 对照：[Settings 声明](../src/backend/settings/interface.js)、[Conversation 分组写入](../src/backend/conversation/interface.js)。
 
@@ -327,7 +327,7 @@ Electron 对照：[Settings 声明](../src/backend/settings/interface.js)、[Con
 
 ## 桌宠与远端访问及应用维护
 
-Python 依据：[桌宠](../../docs/desktop-pet.md)、[WebUI](../../dsakiko_webui/README.md)、[反馈协议](../../GPT_SoVITS/feedback/protocol.py)、[更新模型](../../GPT_SoVITS/update/update_models.py)、[修复功能](../../docs/repair-feature-guide.md)、[世界书制作流程](../../GPT_SoVITS/rag/pipeline/cli.py)。
+Python 依据：[桌宠](../../docs/desktop-pet.md)、[WebUI](../../dsakiko_webui/README.md)、[反馈协议](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/feedback/protocol.py)、[更新模型](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/update/update_models.py)、[修复功能](../../docs/repair-feature-guide.md)、[世界书制作流程](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/rag/pipeline/cli.py)。
 
 Electron 对照：[Performance 展示模式](../src/renderer/src/performance/interface.js)、[桌宠方案](desktop-pet.md)、[原型暂缓范围](prototype.md)。
 
@@ -369,7 +369,7 @@ Electron 对照：[Performance 展示模式](../src/renderer/src/performance/int
 - 重生成创建新的 Turn 和 UUID，替换旧 Turn；保留输入内容不要求保留旧 TurnId。TurnId 在同一次生成及其 Agent Loop 内稳定，终止或完成后不重新进入 running。由此不再为重生成另设一个内部轮次执行编号；正式接口已实现并返回新 TurnId；验收边界见[实现说明](backend-implementation.md)。
 - 重新解析当前连接、模型、采样、语言、翻译、小剧场设定、角色形态和能力、工具、世界书及新回复的语音配置，形成新的执行快照；Agent 使用当前应用内置模板渲染提示词。不隐式复用上次只在 createTurn(options) 中传入的临时覆盖。
 - 新执行替代旧回复、reasoning 和工具过程记录；已经创建的提醒、导出文件等副作用不自动撤销。重新生成可以产生新的提醒；同一次工具调用的通信重试仍须去重。
-- 该重生成语义在 Electron 设计中更新 ADR-0033 的旧配置复用约定，见 [ADR-0049](../../docs/adr/0049-regenerate-last-electron-turn-with-current-settings.md)；不改变 Python 当前实现。
+- 该重生成语义在 Electron 设计中更新 ADR-0033 的旧配置复用约定，见 [ADR-0049](adr/0049-regenerate-last-electron-turn-with-current-settings.md)；不改变 Python 当前实现。
 - 编辑并重发只允许最后一轮，沿用人工可编辑输入的范围；移除旧末轮，按编辑后的输入及当前配置创建新 TurnId／新组，旧组保持失效。Conversation 应先校验新输入和末轮身份，再统一受理替换，不让调用方执行两个独立的删除／创建请求；校验或受理保存失败不丢失旧轮，共用附件不能提前回收。早期原地编辑仍保留后文，不触发生成。
 
 ### Message 容器与只读投影

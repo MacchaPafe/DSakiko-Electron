@@ -17,12 +17,15 @@ import { createMainWindow } from './windows/main-window.js'
 import { installWindowCloseBehavior, publishWindowVisibility } from './windows/close-behavior.js'
 import { createUiPreferences } from './ui-preferences.js'
 import { resolveApplicationBundlePath, StorageSpace } from './storage-space.js'
+import { createUpdateController } from './updates/controller.js'
 
 let mainWindow = null
 let backend = null
 let transport = null
 let speechProcess = null
 let quitting = false
+let cleanupFinished = false
+let updates = null
 let directories
 let uiPreferences
 const instance = installSingleInstance(app, () => mainWindow, publishWindowVisibility)
@@ -347,6 +350,27 @@ async function startApplication() {
     checkSender(event)
     return mainWindow.isVisible() && !mainWindow.isMinimized()
   })
+  updates = createUpdateController({
+    app,
+    settings: backend.settings,
+    config: import.meta.env.DSAKIKO_UPDATE_CONFIG,
+    notify: (snapshot) => {
+      if (!mainWindow?.isDestroyed()) mainWindow?.webContents.send('host:update-state', snapshot)
+    },
+    quit: () => app.quit()
+  })
+  ipcMain.handle('host:app-update', async (event, action) => {
+    checkSender(event)
+    try {
+      if (action === 'check') await updates.check()
+      else if (action === 'install') await updates.install()
+      else requireValue(action === 'state', 'invalid_input')
+      return { result: updates.snapshot() }
+    } catch (error) {
+      return { problem: problem(error) }
+    }
+  })
+  void updates.start().catch((error) => console.error('更新初始化失败', error))
   // 解压与页面加载并行；失败留给欢迎页重试，不阻止窗口打开。
   void backend.onboarding
     .prepareStartupPreview()
@@ -358,10 +382,11 @@ async function startApplication() {
 }
 // 语音先拒绝新任务并完成音频交接；此时保留心跳，避免 Python 抢先清理输出。
 app.on('before-quit', (event) => {
-  if (!instance.primary) return
+  if (!instance.primary || cleanupFinished) return
   event.preventDefault()
   if (quitting) return
   quitting = true
+  updates?.stop()
   backend?.settings.accounts.cancel()
   // 退出时先结束渲染进程，避免页面把随后关闭的 WebSocket 当成意外断线。
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
@@ -377,7 +402,11 @@ app.on('before-quit', (event) => {
     .then(() => uiPreferences?.flush())
     .catch((error) => console.error('退出清理失败', error))
     .finally(() => {
-      app.exit(0)
+      cleanupFinished = true
+      if (updates?.installAfterCleanup()) {
+        // NSIS 会再次请求退出。如果启动安装器失败，仍然结束已完成清理的实例。
+        setTimeout(() => app.exit(0), 1000).unref()
+      } else app.exit(0)
     })
 })
 if (instance.primary) {

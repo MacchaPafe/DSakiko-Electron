@@ -75,7 +75,28 @@ function describeProgress(job, media) {
   }
 }
 
-function DownloadRow({ job, roles, definitions, pending, error, onControl, onDestination }) {
+const downloadSources = {
+  'gsv-huggingface': 'Hugging Face',
+  'voices-r2': 'R2',
+  voices: 'ModelScope',
+  gsv: 'ModelScope',
+  asr: 'ModelScope',
+  runtimes: 'ModelScope',
+  bestdori: 'Bestdori',
+  modelscope: 'ModelScope',
+  r2: 'R2'
+}
+
+function DownloadRow({
+  job,
+  roles,
+  definitions,
+  pending,
+  error,
+  onControl,
+  onDestination,
+  onMirrors
+}) {
   const outfit = 'item' in job
   const background = job.kind === 'background'
   const media = outfit || background
@@ -100,6 +121,12 @@ function DownloadRow({ job, roles, definitions, pending, error, onControl, onDes
   const pause = job.status === 'running' && !installing
   const resume = ['paused', 'failed', 'interrupted'].includes(job.status)
   const problem = error ?? job.problem?.message
+  let source = job.download?.source
+  if (outfit) source = job.item.mirror ?? job.item.source
+  if (background) source = 'r2'
+  const selectable =
+    (outfit && job.item.version === 'v3') ||
+    ['voices', 'voices-r2', 'gsv', 'gsv-huggingface'].includes(source)
 
   let destinationLabel = '查看资源'
   if (outfit) destinationLabel = '查看已安装'
@@ -119,7 +146,10 @@ function DownloadRow({ job, roles, definitions, pending, error, onControl, onDes
         <strong>{title}</strong>
         {outfit && <p>安装到 {outfitTargetName(job, roles, definitions)}</p>}
         <div className="download-center-progress-label">
-          <span>{status}</span>
+          <span>
+            {status}
+            {downloadSources[source] && ` · ${downloadSources[source]}`}
+          </span>
           {progress && <span>{progress.description}</span>}
         </div>
         {!completed && (progress || pause || installing) && (
@@ -141,6 +171,11 @@ function DownloadRow({ job, roles, definitions, pending, error, onControl, onDes
         )}
       </div>
       <div className="download-center-actions">
+        {problem && selectable && onMirrors && (
+          <Button size="sm" variant="ghost" onClick={onMirrors}>
+            下载镜像
+          </Button>
+        )}
         {pause && (
           <Button size="sm" variant="outline" disabled={pending} value="pause" onClick={control}>
             暂停
@@ -178,7 +213,8 @@ export function DownloadCenter({
   onClose,
   onOutfit,
   onBackground,
-  onResource
+  onResource,
+  onMirrors
 }) {
   const [category, setCategory] = useState(initial)
   const [operations, setOperations] = useState({})
@@ -254,6 +290,7 @@ export function DownloadCenter({
         error={operations[job.id]?.error}
         onControl={control}
         onDestination={destination}
+        onMirrors={onMirrors}
       />
     )
   }

@@ -21,7 +21,7 @@ import { diskFiles, reclaimableFileBytes, resourceUsage } from '../storage/disk-
 import { SetupCatalog, setupGroups } from './catalog.js'
 import { scanLegacyDirectory, validateLegacySource } from './legacy.js'
 import { checkSpace, copyNew, sourcePath, stamp, walk } from './files.js'
-import { downloadFile } from './download.js'
+import { downloadFile, voiceDownloadSource } from './download.js'
 import { configuredVoice } from '../../shared/reply-voice.js'
 import { voiceBaseline, voiceChanges, applyVoiceChanges } from './voice-update.js'
 import { VoiceReuse, voiceDefinition } from './voice-reuse.js'
@@ -129,7 +129,13 @@ export class ResourceSetup {
     this.library = resourceLibraryRoot
     this.cache = path.join(cacheRoot, 'setup')
     this.catalog =
-      catalog ?? new SetupCatalog({ directory: catalogDirectory, fetch: transport, ...options })
+      catalog ??
+      new SetupCatalog({
+        directory: catalogDirectory,
+        fetch: transport,
+        getVoiceMirror: () => settings?.get?.('downloads.voice') ?? 'modelscope',
+        ...options
+      })
     this.voiceReuse = new VoiceReuse(assets, transport)
     this.directorySizes = new Map()
     this.bus = new SnapshotBus()
@@ -1167,6 +1173,7 @@ export class ResourceSetup {
         job.kind === 'download'
           ? {
               bytes: downloaded,
+              source: job.progress?.source ?? null,
               totalBytes: job.planBytes.download,
               bytesPerSecond: rate,
               remainingSeconds: rate
@@ -1265,6 +1272,7 @@ export class ResourceSetup {
         await this.save(job)
         throw error
       }
+      if (job.kind === 'download') job.voiceMirror = await this.settings?.get?.('downloads.voice')
       job.status = 'running'
       job.startedAt ??= Date.now()
       job.problem = null
@@ -1966,16 +1974,18 @@ export class ResourceSetup {
       for (const file of component.files) {
         signal.throwIfAborted()
         job.phase = 'downloading'
+        const source = voiceDownloadSource(file.source, job.voiceMirror)
         job.progress = {
           component: component.id,
           completed: job.downloaded[file.sha256] ?? 0,
-          total: file.sizeBytes
+          total: file.sizeBytes,
+          source
         }
         job.downloadRate = null
         await this.save(job)
         let last = Date.now()
         let sampledBytes = null
-        const cached = await downloadFile(file, this.cache, {
+        const cached = await downloadFile({ ...file, source }, this.cache, {
           fetch: this.transport,
           signal,
           progress: (bytes) => {

@@ -135,9 +135,10 @@ test('旧 Python ZIP 转换为独立的对话与轮次；同名台词不合并',
   expect(new Set(chats[0].turns[0].messages.map((item) => item.id)).size).toBe(3)
 })
 
-const python = resolve('../.venv/bin/python')
+const legacyProject = process.env.DSAKIKO_LEGACY_PYTHON_ROOT
+const python = process.env.DSAKIKO_LEGACY_PYTHON
 const helper = resolve('tests/integration/python-archive-bridge.py')
-test.skipIf(!existsSync(python))(
+test.skipIf(!legacyProject || !python || !existsSync(python))(
   'Electron → Python 保存、进程重启、编辑、分叉 → Electron 保留对应历史与资源',
   async () => {
     const { assets, chat } = fixture()
@@ -150,7 +151,7 @@ test.skipIf(!existsSync(python))(
       for (const action of ['import', 'edit'])
         execFileSync(python, [helper, root, action], {
           cwd: work,
-          env: { ...process.env, PYTHONPATH: resolve('../GPT_SoVITS') }
+          env: { ...process.env, PYTHONPATH: resolve(legacyProject, 'GPT_SoVITS') }
         })
       async function restored(name) {
         const { chats } = await decodeArchive(assets, await readFile(join(root, name)), 'test', [])

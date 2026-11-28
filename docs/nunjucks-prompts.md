@@ -133,4 +133,4 @@ Nunjucks 不提供模板执行沙箱，因此模板源码及 include 目标仅�
 - [模板执行范围说明](https://mozilla.github.io/nunjucks/api.html#user-defined-templates-warning)：不提供用户模板沙箱。
 - [版本记录](https://github.com/mozilla/nunjucks/blob/master/CHANGELOG.md)：选型基线 3.2.4 的发布记录。
 - [LiquidJS 文件模板](https://liquidjs.com/tutorials/render-file.html)、[Hugging Face Jinja](https://github.com/huggingface/huggingface.js/tree/main/packages/jinja)：候选定位。
-- [现有 Python 模板](../../GPT_SoVITS/templates/single_character.jinja)及[渲染入口](../../GPT_SoVITS/chat/chat.py)：沿用文件模板和数据渲染方式，按 JS 契约重组输入。
+- [现有 Python 模板](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/templates/single_character.jinja)及[渲染入口](https://github.com/MacchaPafe/D_sakiko/blob/master/GPT_SoVITS/chat/chat.py)：沿用文件模板和数据渲染方式，按 JS 契约重组输入。

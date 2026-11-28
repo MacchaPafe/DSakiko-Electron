@@ -9,6 +9,8 @@ import {
 import { desktopHost } from '../../host/desktop.js'
 import { Connections } from './Connections.jsx'
 import { Resources } from './Resources.jsx'
+import { DownloadMirrors } from './DownloadMirrors.jsx'
+import { ApplicationUpdate } from './ApplicationUpdate.jsx'
 import { ChatArchive } from '../home/ChatArchive.jsx'
 import { StoragePage } from './StoragePage.jsx'
 import './settings.css'
@@ -16,6 +18,7 @@ import './settings.css'
 const sections = [
   { id: 'connections', name: '大模型连接', Icon: Cable },
   { id: 'resources', name: '附加资源下载', Icon: Download },
+  { id: 'mirrors', name: '下载镜像', Icon: RefreshCw },
   { id: 'application', name: '应用', Icon: Monitor },
   { id: 'storage', name: '存储空间', Icon: HardDrive },
   { id: 'archive', name: '对话导入 / 导出', Icon: Archive }
@@ -265,7 +268,7 @@ function Preferences({ settings, client }) {
   )
 }
 
-function Application({ settings, client }) {
+function Application({ settings, client, onMirrors }) {
   const [state, setState] = useState(null)
   const [problem, setProblem] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -301,6 +304,7 @@ function Application({ settings, client }) {
   }
   return (
     <>
+      <ApplicationUpdate preferences={settings?.downloads} client={client} onMirrors={onMirrors} />
       <section aria-label="窗口行为">
         <h3>窗口行为</h3>
         <div className="settings-card settings-window-card">
@@ -379,6 +383,9 @@ export function SettingsPanel({
     setResourceTarget(kind)
     setSection('resources')
   }
+  function showMirrors() {
+    setSection('mirrors')
+  }
   return (
     <div className="settings-layout" ref={setMenuContainer}>
       <aside className="settings-sidebar">
@@ -442,7 +449,12 @@ export function SettingsPanel({
               menuContainer={menuContainer}
             />
           )}
-          {section === 'application' && <Application settings={state.settings} client={client} />}
+          {section === 'application' && (
+            <Application settings={state.settings} client={client} onMirrors={showMirrors} />
+          )}
+          {section === 'mirrors' && (
+            <DownloadMirrors preferences={state.settings?.downloads} client={client} />
+          )}
           {section === 'storage' && (
             <StoragePage
               client={client}

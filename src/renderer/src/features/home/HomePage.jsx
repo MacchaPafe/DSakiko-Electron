@@ -1107,6 +1107,14 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     })
     void setup.refreshManagedCatalog()
   }
+  function showDownloadMirrors() {
+    push({
+      kind: 'settings',
+      title: '设置',
+      layout: 'settings-dialog',
+      entry: { section: 'mirrors' }
+    })
+  }
   function viewInstalledOutfit(target) {
     showOutfits({ ...target, tab: 'installed' })
   }
@@ -1459,6 +1467,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             onOutfit={viewInstalledOutfit}
             onBackground={() => showBackgrounds('installed')}
             onResource={viewInstalledResource}
+            onMirrors={showDownloadMirrors}
           />
         )
       case 'resource':
