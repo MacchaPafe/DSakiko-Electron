@@ -62,7 +62,7 @@ export function createUpdateController({
   }
 
   async function selectedFeed() {
-    const preferences = await settings.get('downloads')
+    const { downloads: preferences } = await settings.get()
     const base = preferences.update === 'github' ? config.github : config.cdn
     const channel = acceptsPrereleases(preferences.prerelease, installedVersion) ? 'beta' : 'stable'
     const filename = platform === 'darwin' ? 'macos-arm64/appcast.xml' : 'windows-x64/update.json'
@@ -141,7 +141,7 @@ export function createUpdateController({
     snapshot: () => state,
     async start() {
       if (!app.isPackaged) return
-      const preferences = await settings.get('downloads')
+      const { downloads: preferences } = await settings.get()
       if (preferences.prerelease === null)
         await settings.update({
           downloads: { prerelease: acceptsPrereleases(null, installedVersion) }

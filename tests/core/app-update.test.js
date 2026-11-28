@@ -1,6 +1,10 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { expect, test } from 'vitest'
-import { verifyWindowsUpdate } from '../../src/main/updates/windows.js'
+import { EventEmitter } from 'node:events'
+import { expect, test, vi } from 'vitest'
+import { createDefaultSettings } from '../../src/backend/settings/definition.js'
+import { Settings } from '../../src/backend/settings/interface.js'
+import { createUpdateController } from '../../src/main/updates/controller.js'
+import * as windowsUpdates from '../../src/main/updates/windows.js'
 import {
   acceptsPrereleases,
   domesticDownloads,
@@ -8,6 +12,50 @@ import {
   internationalDownloads
 } from '../../src/shared/contracts/downloads.js'
 import { resourceUrl, voiceDownloadSource } from '../../src/backend/setup/download.js'
+
+test('已打包的应用启动和手动检查时都读取下载设置并选择更新渠道', async () => {
+  const snapshot = createDefaultSettings()
+  snapshot.downloads.update = 'github'
+  snapshot.downloads.prerelease = true
+  const settings = new Settings({ directory: '.', assets: { registerOwnerReader() {} } })
+  vi.spyOn(settings, 'state').mockResolvedValue({ settings: snapshot })
+  const updater = new EventEmitter()
+  updater.checkForUpdates = async () => {
+    updater.emit('update-not-available')
+    return null
+  }
+  const createUpdater = vi.spyOn(windowsUpdates, 'createWindowsUpdater').mockReturnValue(updater)
+  const controller = createUpdateController({
+    app: { getVersion: () => '0.1.0', isPackaged: true },
+    settings,
+    config: { github: 'https://example.org/', windowsPublicKey: 'test-key' },
+    notify() {},
+    quit() {},
+    platform: 'win32'
+  })
+
+  try {
+    await controller.start()
+    await vi.waitFor(() => expect(controller.snapshot().phase).toBe('current'))
+    expect(createUpdater).toHaveBeenNthCalledWith(
+      1,
+      'https://example.org/beta/windows-x64/update.json',
+      'test-key'
+    )
+
+    snapshot.downloads.prerelease = false
+    await controller.check()
+    expect(controller.snapshot().phase).toBe('current')
+    expect(createUpdater).toHaveBeenNthCalledWith(
+      2,
+      'https://example.org/stable/windows-x64/update.json',
+      'test-key'
+    )
+  } finally {
+    controller.stop()
+    createUpdater.mockRestore()
+  }
+})
 
 test('Windows 仅接受可信签名绑定的安装地址和摘要', () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -27,10 +75,10 @@ test('Windows 仅接受可信签名绑定的安装地址和摘要', () => {
     payload: payload.toString('base64'),
     signature: sign(null, payload, privateKey).toString('base64')
   }
-  expect(verifyWindowsUpdate(envelope, encodedKey)).toEqual(info)
+  expect(windowsUpdates.verifyWindowsUpdate(envelope, encodedKey)).toEqual(info)
   info.files[0].url = 'https://example.org/replaced.exe'
   expect(() =>
-    verifyWindowsUpdate(
+    windowsUpdates.verifyWindowsUpdate(
       { ...envelope, payload: Buffer.from(JSON.stringify(info)).toString('base64') },
       encodedKey
     )
