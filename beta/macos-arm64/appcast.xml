@@ -4,6 +4,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>数字小祥</title>
     <item>
+      <title>0.1.0-beta.3</title>
+      <pubDate>Sat, 28 Nov 2026 17:31:59 +0000</pubDate>
+      <sparkle:version>8</sparkle:version>
+      <sparkle:shortVersionString>0.1.0-beta.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <enclosure url="https://github.com/MacchaPafe/DSakiko-Electron/releases/download/desktop-v0.1.0-beta.3/dsakiko-0.1.0-beta.3-macos-arm64.zip" length="186652448" type="application/octet-stream" sparkle:edSignature="U+9H9eXUg1l936oAmpEoUr4dIT8hSBft4lWWtx+N8aPPDo9sbf+u3eLleGYTKAYmP9esh2g/YPcSGG6RNdFWCQ=="></enclosure>
+      <sparkle:deltas>
+        <enclosure url="https://github.com/MacchaPafe/DSakiko-Electron/releases/download/desktop-v0.1.0-beta.3/dsakiko-0.1.0-beta.3-macos-arm64-from-7.delta" sparkle:deltaFrom="7" length="92526" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="1013136" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="LwWTVkiyQfr55xF1d1BSNahUczfyiAejUo+eoceEgE0yV+Lj6a9H+CMROrAeSFDUZdb/18+4008fsGSPeFVvBA=="></enclosure>
+      </sparkle:deltas>
+    </item>
+    <item>
       <title>0.1.0-beta.2</title>
       <pubDate>Sat, 28 Nov 2026 17:15:22 +0000</pubDate>
       <sparkle:version>7</sparkle:version>
@@ -26,6 +38,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 4gVv/lSLGtF30xNqO5d/zMiqjm0uXaZzCE++QY//Eis1uj+R3v33SryeOhofKhOxGEfG5FBzXxl6D5gdksTuCw==
-length: 2344
+edSignature: DVaIGusO8oxdzq95CgY9u3r0nf4Jgmq3FcqZPK/i/0nYTsbb9eYbgII/JbK5GF02rVmmP3hq60u5M6akh4RsBQ==
+length: 3546
 -->
