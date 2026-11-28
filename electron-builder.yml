@@ -30,6 +30,11 @@ win:
 nsis:
   artifactName: dsakiko-${version}-windows-${arch}-setup.${ext}
   shortcutName: 数字小祥
+  oneClick: false
+  include: build/installer.nsh
+  installerLanguages: [en_US, zh_CN]
+  createDesktopShortcut: false
+  createStartMenuShortcut: false
 mac:
   icon: build/macos-icon/Icon.icns
   extendInfo:

@@ -412,14 +412,18 @@ app.on('before-quit', (event) => {
 if (instance.primary) {
   // Chromium 也使用缓存目录，需在 ready 事件前指定。
   try {
+    const windowsAppDirectory =
+      app.isPackaged && process.platform === 'win32' ? dirname(process.execPath) : undefined
     directories = resolveDataDirectories({
       platform: process.platform,
       home: app.getPath('home'),
-      env: process.env
+      env: process.env,
+      windowsAppDirectory
     })
     const readOnlyRoots = []
     if (app.isPackaged) {
       readOnlyRoots.push(process.resourcesPath, app.getAppPath())
+      if (windowsAppDirectory) readOnlyRoots.push(windowsAppDirectory)
       if (process.platform === 'darwin')
         readOnlyRoots.push(dirname(dirname(dirname(process.execPath))))
     }

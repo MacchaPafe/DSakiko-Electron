@@ -286,6 +286,23 @@ test('系统默认目录与三个独立覆盖值，安装包和重叠路径被�
     env: { LOCALAPPDATA: 'D:\\Profile\\Local' }
   })
   expect(win.resourceLibraryRoot).toBe('D:\\Profile\\Local\\D_Sakiko\\library')
+  const installed = {
+    platform: 'win32',
+    home: 'C:\\Users\\example',
+    env: { LOCALAPPDATA: 'C:\\Users\\example\\AppData\\Local' },
+    windowsAppDirectory: 'D:\\我的应用\\数字小祥\\app'
+  }
+  expect(resolveDataDirectories(installed)).toEqual({
+    appDataRoot: 'C:\\Users\\example\\AppData\\Local\\D_Sakiko\\core-v1',
+    resourceLibraryRoot: 'D:\\我的应用\\数字小祥\\library',
+    cacheRoot: 'D:\\我的应用\\数字小祥\\cache'
+  })
+  expect(
+    resolveDataDirectories({
+      ...installed,
+      env: { ...installed.env, DSAKIKO_RESOURCE_LIBRARY_DIR: 'E:\\模型' }
+    }).resourceLibraryRoot
+  ).toBe('E:\\模型')
   const custom = resolveDataDirectories({
     platform: process.platform,
     home: directory,

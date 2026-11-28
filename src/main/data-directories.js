@@ -24,12 +24,13 @@ function actualPath(target) {
 
 /**
  * 根据系统目录和启动配置确定三个可写根目录。
- * @param {{platform: string, home: string, env: Record<string, string | undefined>}} options 宿主环境。
+ * @param {{platform: string, home: string, env: Record<string, string | undefined>, windowsAppDirectory?: string}} options 宿主环境和 Windows 打包程序所在目录。
  * @returns {DataDirectories} 启动期间固定的目录配置。
  */
-export function resolveDataDirectories({ platform, home, env }) {
+export function resolveDataDirectories({ platform, home, env, windowsAppDirectory }) {
   const paths = platform === 'win32' ? path.win32 : path.posix
   let base
+  let resourceBase
   let cache
   if (platform === 'win32') {
     requireValue(
@@ -38,7 +39,10 @@ export function resolveDataDirectories({ platform, home, env }) {
       '无法确定 LocalAppData 目录。'
     )
     base = paths.join(env.LOCALAPPDATA, 'D_Sakiko')
-    cache = paths.join(base, 'cache')
+    // NSIS 只接管总目录下的 app。直接运行 win-unpacked 时仍使用系统资料目录。
+    if (windowsAppDirectory && paths.basename(windowsAppDirectory).toLowerCase() === 'app')
+      resourceBase = paths.dirname(windowsAppDirectory)
+    cache = paths.join(resourceBase ?? base, 'cache')
   } else if (platform === 'darwin') {
     base = paths.join(home, 'Library', 'Application Support', 'D_Sakiko')
     cache = paths.join(home, 'Library', 'Caches', 'D_Sakiko')
@@ -48,7 +52,8 @@ export function resolveDataDirectories({ platform, home, env }) {
   }
   const roots = {
     appDataRoot: env.DSAKIKO_DATA_DIR || paths.join(base, 'core-v1'),
-    resourceLibraryRoot: env.DSAKIKO_RESOURCE_LIBRARY_DIR || paths.join(base, 'library'),
+    resourceLibraryRoot:
+      env.DSAKIKO_RESOURCE_LIBRARY_DIR || paths.join(resourceBase ?? base, 'library'),
     cacheRoot: env.DSAKIKO_CACHE_DIR || cache
   }
   for (const root of Object.values(roots))

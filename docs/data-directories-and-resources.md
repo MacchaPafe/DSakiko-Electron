@@ -135,6 +135,8 @@ macOS 正式发布采用标准 `.app` 应用包。运行时不在包内保存设
 
 ### 启动配置与兼容限制
 
+Windows 安装版由 NSIS 将程序写入所选总目录的 `app`，宿主默认使用同级的 `library` 和 `cache`。应用数据位于 `%LOCALAPPDATA%\D_Sakiko\core-v1`。直接运行 `win-unpacked` 时，资源库及缓存使用 `%LOCALAPPDATA%\D_Sakiko` 下的系统默认位置。
+
 - `DSAKIKO_DATA_DIR` 对应应用数据，`DSAKIKO_RESOURCE_LIBRARY_DIR` 对应资源库，`DSAKIKO_CACHE_DIR` 对应缓存。开发默认值分别为 `.local/core-v1`、`.local/library`、`.local/cache`。三个根目录不得重叠，打包后的宿主拒绝与安装包重叠的可写位置。
 - 旧 `DSAKIKO_RESOURCE_ROOT` 已停用，残留配置会明确阻止启动，提示更新配置；不悄悄改用另一处基础模型。已有基础模型可以准备在资源库的 `models/GPT_SoVITS/pretrained_models`，G2PW 资源保留其相邻布局，再通过受限后端入口逐文件登记并保存版本清单；不自动扫描或接管旧项目。Python 启动只使用已配置清单。
 - 旧单目录索引与损坏索引均明确拒绝，不当成空索引覆盖；没有兼容迁移工具。测试新布局时应使用新的应用数据目录，保留原数据。
