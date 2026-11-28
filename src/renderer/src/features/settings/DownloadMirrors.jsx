@@ -158,7 +158,7 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
                     </p>
                   </div>
                   <div
-                    className="segmented-tabs settings-mirror-segment"
+                    className="segmented-tabs settings-segment"
                     role="group"
                     aria-label={`${item.title}下载来源`}
                   >

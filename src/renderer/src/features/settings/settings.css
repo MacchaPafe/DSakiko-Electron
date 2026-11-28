@@ -90,8 +90,7 @@
   margin-top: 23px;
 }
 .settings-group-title,
-.settings-card-title,
-.settings-platform-row {
+.settings-card-title {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -278,7 +277,7 @@
 .settings-mirror-row-copy p {
   margin: 0;
 }
-.settings-mirror-segment {
+.settings-segment {
   --tabs-padding: 3px;
   --tabs-radius: 9px;
   --tab-height: 28px;
@@ -286,7 +285,7 @@
   --tab-radius: 6px;
   --tab-font-size: 12.5px;
 }
-.settings-mirror-segment > button[data-state='active'] {
+.settings-segment > button[data-state='active'] {
   font-weight: 600;
 }
 .settings-speech-header {
@@ -550,8 +549,7 @@
   gap: 8px;
   justify-content: flex-end;
 }
-.settings-form-footer select,
-.settings-platform-row select {
+.settings-form-footer select {
   width: auto;
 }
 .settings-confirm {

@@ -30,6 +30,11 @@ const SPEECH_PAUSE_MIN_S = 0.1
 const SPEECH_PAUSE_MAX_S = 0.8
 const SPEECH_SLIDER_STEP = 0.05
 
+const WINDOW_CLOSE_OPTIONS = [
+  { value: 'tray', label: '缩小到托盘' },
+  { value: 'quit', label: '退出程序' }
+]
+
 function roundTwoDecimals(value) {
   return Math.round(value * 100) / 100
 }
@@ -274,6 +279,8 @@ function Application({ settings, client, focusTarget }) {
   const [state, setState] = useState(null)
   const [problem, setProblem] = useState(null)
   const [saving, setSaving] = useState(false)
+  const closeBehaviorTitleId = useId()
+  const closeBehaviorHintId = useId()
   const [highlightMirrors, setHighlightMirrors] = useState(() => focusTarget === 'mirrors')
   const mirrorsRef = useRef(null)
   const highlightTimerRef = useRef(null)
@@ -316,8 +323,8 @@ function Application({ settings, client, focusTarget }) {
       current = false
     }
   }, [])
-  async function change(event) {
-    const value = event.target.value
+  async function handleCloseBehaviorChange(value) {
+    if (value === state.behavior) return
     setSaving(true)
     setProblem(null)
     try {
@@ -346,23 +353,34 @@ function Application({ settings, client, focusTarget }) {
         <h3>窗口行为</h3>
         <div className="settings-card settings-window-card">
           {state?.platform === 'win32' ? (
-            <label className="settings-platform-row">
-              <span>关闭窗口时</span>
-              <select
-                className="field-input"
-                value={state.behavior ?? ''}
-                onChange={change}
-                disabled={saving}
+            <div className="settings-switch-row">
+              <div>
+                <h4 id={closeBehaviorTitleId}>关闭窗口时</h4>
+                {!state.behavior && <p id={closeBehaviorHintId}>首次关闭时询问</p>}
+              </div>
+              <div
+                className="segmented-tabs settings-segment"
+                role="group"
+                aria-labelledby={closeBehaviorTitleId}
+                aria-describedby={state.behavior ? undefined : closeBehaviorHintId}
               >
-                {!state.behavior && (
-                  <option value="" disabled>
-                    首次关闭时询问
-                  </option>
-                )}
-                <option value="tray">缩小到托盘</option>
-                <option value="quit">退出程序</option>
-              </select>
-            </label>
+                {WINDOW_CLOSE_OPTIONS.map(({ value, label }) => {
+                  const active = state.behavior === value
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      data-state={active ? 'active' : 'inactive'}
+                      aria-pressed={active}
+                      disabled={saving}
+                      onClick={() => handleCloseBehaviorChange(value)}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
           ) : (
             state && (
               <div>
