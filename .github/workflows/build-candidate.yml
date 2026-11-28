@@ -22,7 +22,6 @@ jobs:
           - runner: windows-2025
             platform: win
     runs-on: ${{ matrix.runner }}
-    environment: release-candidate
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       DSAKIKO_MAC_BUILD_NUMBER: ${{ github.run_number }}
@@ -59,7 +58,6 @@ jobs:
   candidate:
     needs: build
     runs-on: macos-15
-    environment: release-candidate
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_REVISION: ${{ github.sha }}

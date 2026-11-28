@@ -6,12 +6,12 @@
 
 工作流从新仓库默认分支手动运行。GitHub Releases 存安装包和差分文件，索引保存在 `update-index` 分支。R2 用自定义域名，同时承载安装包、索引和角色音色。`beta/` 接收正式及预发布，`stable/` 接收正式发布。版本化文件长期缓存，索引和 `published.json` 保持 `Cache-Control: no-store`，CDN 不覆盖该规则。稳定索引只保留正式版本，如果可用差分链必须经过预发布版本，稳定用户会下载完整 ZIP。
 
-配置以下 Actions 环境。
+在 GitHub 仓库的「Settings → Secrets and variables → Actions」中配置以下仓库级 Variables 和 Secrets。两个发布工作流分别手动触发。构建候选后，只有再运行「发布已验收候选」，客户端读取的索引才会更新。
 
-| 环境                 | Variables                                                                                                                                                 | Secrets                                                                                                                                   |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `release-candidate`  | `R2_ENDPOINT`、`R2_BUCKET`、`DSAKIKO_UPDATE_CDN_URL`、`DSAKIKO_BUILTIN_CHARACTERS_URL`、`DSAKIKO_SPARKLE_PUBLIC_KEY`、`DSAKIKO_WINDOWS_UPDATE_PUBLIC_KEY` | `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`DSAKIKO_DOWNLOAD_TOKEN`、`DSAKIKO_SPARKLE_PRIVATE_KEY`、`DSAKIKO_WINDOWS_UPDATE_PRIVATE_KEY` |
-| `release-production` | `R2_ENDPOINT`、`R2_BUCKET`                                                                                                                                | `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`                                                                                                |
+| 配置项    | 名称                                                                                                                                                      |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Variables | `R2_ENDPOINT`、`R2_BUCKET`、`DSAKIKO_UPDATE_CDN_URL`、`DSAKIKO_BUILTIN_CHARACTERS_URL`、`DSAKIKO_SPARKLE_PUBLIC_KEY`、`DSAKIKO_WINDOWS_UPDATE_PUBLIC_KEY` |
+| Secrets   | `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`DSAKIKO_DOWNLOAD_TOKEN`、`DSAKIKO_SPARKLE_PRIVATE_KEY`、`DSAKIKO_WINDOWS_UPDATE_PRIVATE_KEY`                 |
 
 `R2_ENDPOINT` 是 R2 S3 API 终点。两个公开下载 URL 以 `/` 结尾。`DSAKIKO_BUILTIN_CHARACTERS_URL` 提供 `manifest.json` 和 `archives/{sakiko,anon,soyo}.tar.gz`，使用已准备的三份内置角色归档。GSV 权重、语音运行环境和其他大型资源仍按需获取。`DSAKIKO_DOWNLOAD_TOKEN` 是公开客户端使用的只读资源凭据。
 

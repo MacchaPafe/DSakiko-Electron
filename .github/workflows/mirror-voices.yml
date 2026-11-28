@@ -9,7 +9,6 @@ permissions:
 jobs:
   mirror:
     runs-on: ubuntu-latest
-    environment: release-production
     env:
       R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
       R2_BUCKET: ${{ vars.R2_BUCKET }}
