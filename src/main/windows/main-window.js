@@ -9,12 +9,9 @@ import { fileURLToPath } from 'node:url'
 export function createMainWindow() {
   const resourceRoot = app.isPackaged ? process.resourcesPath : app.getAppPath()
   const workArea = screen.getPrimaryDisplay().workAreaSize
-  const window = new BrowserWindow({
+  /** @type {import('electron').BrowserWindowConstructorOptions} */
+  const windowOptions = {
     title: '数字小祥',
-    // 保留原生窗口按钮，并把按钮占用的区域交给页面布局避让。
-    ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset', titleBarOverlay: true }
-      : {}),
     // macOS 的应用图标由打包资源管理，避免覆盖后续的系统外观变体。
     icon: process.platform === 'darwin' ? undefined : join(resourceRoot, 'resources', 'icon.png'),
     width: Math.min(1360, workArea.width),
@@ -33,7 +30,19 @@ export function createMainWindow() {
       backgroundThrottling: false,
       autoplayPolicy: 'no-user-gesture-required'
     }
-  })
+  }
+
+  // 保留原生窗口按钮，并把按钮占用的区域交给页面布局避让。
+  if (process.platform === 'darwin') {
+    windowOptions.titleBarStyle = 'hiddenInset'
+    windowOptions.titleBarOverlay = true
+  } else if (process.platform === 'win32') {
+    windowOptions.titleBarStyle = 'hidden'
+    // 由页面统一绘制底板，避免 Electron 给每个按钮分别叠加背景色。
+    windowOptions.titleBarOverlay = { color: '#00000000', symbolColor: '#403b36' }
+  }
+
+  const window = new BrowserWindow(windowOptions)
 
   window.once('ready-to-show', function showWindow() {
     window.show()

@@ -147,11 +147,42 @@ body,
 [data-window-controls-overlay] .window-drag-region {
   display: block;
   position: absolute;
-  inset: 0 0 auto calc(env(titlebar-area-x, 0px) + 8px);
-  /* 侧栏与舞台共用原生标题栏的高度，给下方的角色留出操作空间。 */
+  top: 0;
+  left: calc(env(titlebar-area-x, 0px) + 8px);
+  /* 使用系统报告的空白区域，同时避开 macOS 左侧和 Windows 右侧的按钮。 */
+  width: max(0px, calc(env(titlebar-area-width, 0px) - 8px));
   height: var(--window-titlebar-height);
   app-region: drag;
   user-select: none;
+}
+.app-window:is(
+    [data-window-controls-overlay='right'],
+    [data-window-controls-overlay='left']
+  )::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  /* 启动遮罩出现时，原生按钮仍然可用。 */
+  z-index: 121;
+  height: var(--window-titlebar-height);
+  background: var(--glass-toolbar);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    inset 0 -1px var(--glass-highlight),
+    0 2px 8px var(--shadow-ink);
+  /* 原生符号的深色由主进程设置，底板需在系统强制配色时继续维持对比度。 */
+  forced-color-adjust: none;
+  pointer-events: none;
+}
+.app-window[data-window-controls-overlay='right']::after {
+  left: calc(env(titlebar-area-x, 0px) + env(titlebar-area-width, 100%));
+  right: 0;
+  border-bottom-left-radius: var(--radius);
+}
+.app-window[data-window-controls-overlay='left']::after {
+  left: 0;
+  right: calc(100% - env(titlebar-area-x, 0px));
+  border-bottom-right-radius: var(--radius);
 }
 [data-window-controls-overlay] dialog {
   app-region: no-drag;

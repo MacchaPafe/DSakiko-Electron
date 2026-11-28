@@ -143,15 +143,51 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
   // 旧页面仍可能报告缺少原型桥；此测试只验收真实 preload、IPC 和业务传输，不冒充页面验收。
   await page.waitForFunction(() => Boolean(window.dsakikoHost))
   const dragRegion = page.locator('.window-drag-region')
-  if (process.platform === 'darwin') {
+  if (process.platform === 'darwin' || process.platform === 'win32') {
     await dragRegion.waitFor()
     const region = await dragRegion.boundingBox()
-    const controls = await page.evaluate(() =>
-      navigator.windowControlsOverlay.getTitlebarAreaRect().toJSON()
-    )
-    expect(controls.x).toBeGreaterThan(0)
-    expect(region.x).toBeGreaterThanOrEqual(controls.x)
-    expect(region.height).toBe(controls.height)
+    const { available, viewportWidth, backdrop } = await page.evaluate(() => {
+      const appWindow = document.querySelector('.app-window')
+      const style = getComputedStyle(appWindow, '::after')
+      return {
+        available: navigator.windowControlsOverlay.getTitlebarAreaRect().toJSON(),
+        viewportWidth: window.innerWidth,
+        backdrop: {
+          content: style.content,
+          left: parseFloat(style.left),
+          width: parseFloat(style.width),
+          height: parseFloat(style.height),
+          radius: parseFloat(style.borderBottomLeftRadius),
+          pointerEvents: style.pointerEvents
+        }
+      }
+    })
+    if (process.platform === 'darwin') {
+      expect(available.x).toBeGreaterThan(0)
+      expect(backdrop.content).toBe('none')
+    } else {
+      expect(available.right).toBeLessThan(viewportWidth)
+      expect(backdrop.left).toBe(available.right)
+      expect(backdrop.width).toBe(viewportWidth - available.right)
+      expect(backdrop.height).toBe(available.height)
+      expect(backdrop.radius).toBeGreaterThan(0)
+      expect(backdrop.pointerEvents).toBe('none')
+    }
+    expect(region.x).toBeGreaterThanOrEqual(available.x)
+    expect(region.x + region.width).toBeLessThanOrEqual(available.right)
+    expect(region.height).toBe(available.height)
+    if (process.platform === 'win32') {
+      await application.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].setFullScreen(true)
+      )
+      await page.waitForFunction(
+        () => getComputedStyle(document.querySelector('.app-window'), '::after').content === 'none'
+      )
+      await application.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].setFullScreen(false)
+      )
+      await dragRegion.waitFor()
+    }
   } else {
     await dragRegion.waitFor({ state: 'hidden' })
   }
@@ -245,6 +281,18 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     'model'
   )
   await verifyFormVoiceFiles(page, modelFile)
+  if (process.platform === 'win32') {
+    const stage = await page.locator('.home-stage').boundingBox()
+    const { right, viewportWidth, viewportHeight } = await page.evaluate(() => ({
+      right: navigator.windowControlsOverlay.getTitlebarAreaRect().right,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight
+    }))
+    expect(stage.y).toBe(0)
+    expect(stage.height).toBe(viewportHeight)
+    expect(stage.x + stage.width).toBe(viewportWidth)
+    expect(right).toBeGreaterThan(stage.x)
+  }
   const archivePath = join(directory, '跨端归档.dsakiko-chat.zip')
   await application.evaluate(({ dialog }, path) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })

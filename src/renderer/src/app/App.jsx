@@ -25,15 +25,23 @@ function observeWindowControls(onChange) {
   return () => overlay?.removeEventListener('geometrychange', onChange)
 }
 
-function windowControlsVisible() {
-  return navigator.windowControlsOverlay?.visible ?? false
+function windowControlsPlacement() {
+  const overlay = navigator.windowControlsOverlay
+  if (!overlay?.visible) return undefined
+  const platform = navigator.userAgentData?.platform ?? navigator.platform
+  if (!/^win/i.test(platform)) return 'system'
+  const area = overlay.getTitlebarAreaRect()
+  // Windows 全屏时 Electron 仍可能报告一像素高的窗口边缘。
+  if (area.height <= 1) return undefined
+  // 按实际保留区域定位底板，兼容 Electron 在从右向左的系统语言下镜像按钮的位置。
+  return area.x > 0 ? 'left' : 'right'
 }
 
 /** @returns {import('react').ReactElement} 在所有应用页面提供窗口拖动区，随原生全屏状态调整。 */
 export function App() {
-  const controlsVisible = useSyncExternalStore(observeWindowControls, windowControlsVisible)
+  const controlsPlacement = useSyncExternalStore(observeWindowControls, windowControlsPlacement)
   return (
-    <div className="app-window" data-window-controls-overlay={controlsVisible || undefined}>
+    <div className="app-window" data-window-controls-overlay={controlsPlacement}>
       <div className="window-drag-region" aria-hidden="true" />
       <AppContent />
     </div>
