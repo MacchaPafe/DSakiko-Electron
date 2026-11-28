@@ -106,6 +106,7 @@ async function done(setup, id) {
   throw Error('资源任务未结束')
 }
 
+// 使用真实发布归档；Windows runner 并行解包时需要更长时间。
 test('快速开始延迟到最终提交才幂等释放三个角色，语音保持可选，UP 凭据不进入公开状态', async () => {
   const { backend } = await fixture({ builtinConnection: { secret: 'builtin-test-secret' } })
   await backend.onboarding.getState()
@@ -155,7 +156,7 @@ test('快速开始延迟到最终提交才幂等释放三个角色，语音保�
   const notice = (await backend.notices.list()).notices[0]
   expect(notice).toMatchObject({ kind: 'connection', data: { connectionState: 'builtin' } })
   expect((await backend.notices.dismiss(notice.id)).notices).toEqual([])
-}, 15000)
+}, 30000)
 
 test('内置人格元数据不依赖排序，旧清单仍沿用首人格和共用人设', async () => {
   const { root, backend } = await fixture()

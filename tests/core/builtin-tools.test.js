@@ -179,7 +179,8 @@ test('非图片入 workspace，图片保留附件；检查不复制，重复受�
   const [file] = await backend.conversations.listWorkspaceFiles(chatId)
   expect(file.asset).not.toEqual(doc.asset)
   expect((await backend.assets.state()).owners['chat:' + chatId]).not.toContain(doc.asset.id)
-  expect(await backend.assets.localPath(file.asset)).toContain(`/workspaces/${chatId}/note.txt`)
+  const localFile = await backend.assets.localPath(file.asset)
+  expect(localFile.split(path.sep).slice(-3)).toEqual(['workspaces', chatId, 'note.txt'])
   const projection = agent.run.mock.calls[0][0].input.message
   expect(projection.attachments).toEqual([image])
   expect(projection.text).toContain('note.txt')

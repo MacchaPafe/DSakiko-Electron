@@ -148,10 +148,11 @@ function roots(root) {
 test('初始化完成后生成连接通知，写入失败不回滚完成状态，重启补齐并统一确认', async () => {
   const config = roots(await directory())
   let backend = await createCoreBackend(config)
+  cleanups.push(() => backend.close())
   const failure = vi
     .spyOn(backend.notices, 'write')
     .mockRejectedValue(new Error('disk unavailable'))
-  // 此处从持久可选资源阶段完成，避免通知测试重复解包所有内置模型。
+  // 从已保存的可选资源阶段恢复，再走正式提交与通知写入。
   await backend.onboarding.save({
     version: 1,
     path: 'quick',
@@ -165,7 +166,6 @@ test('初始化完成后生成连接通知，写入失败不回滚完成状态�
   await backend.close()
   failure.mockRestore()
   backend = await createCoreBackend(config)
-  cleanups.push(() => backend.close())
   const notice = (await backend.notices.list()).notices[0]
   expect(notice).toMatchObject({ kind: 'connection', data: { connectionState: 'missing' } })
   await backend.notices.dismiss(notice.id)

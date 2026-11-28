@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { problemError } from '../../shared/problems.js'
 
@@ -57,7 +58,21 @@ export async function writeJson(path, value) {
   try {
     await writeFile(temporary, JSON.stringify(value, null, 2), { mode: 0o600 })
     // 先写入同目录临时文件再通过 rename 原子替换，防止写入中途进程崩溃留下半截损坏的 JSON 文件。
-    await rename(temporary, path)
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(temporary, path)
+        break
+      } catch (error) {
+        // Windows 上文件短时被占用时，等待句柄释放，保留原文件直到替换成功。
+        if (
+          process.platform !== 'win32' ||
+          attempt === 6 ||
+          !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)
+        )
+          throw error
+        await delay(10 * 2 ** attempt)
+      }
+    }
   } finally {
     await unlink(temporary).catch(() => {})
   }
