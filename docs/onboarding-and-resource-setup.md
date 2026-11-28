@@ -23,7 +23,7 @@
 
 ## 平台、环境与发布
 
-- GSV 环境仅覆盖 Windows x64 CPU、Windows x64 CUDA、macOS arm64。Windows 根据受验证的 GPU/驱动要求推荐 CUDA，否则 CPU，可改选 CPU。macOS 首先使用 CPU，MPS 完成验证后才启用。
+- GSV 环境覆盖 Windows x64 CPU、Windows x64 CUDA、macOS arm64 CPU。Windows 首次下载根据清单中的 CUDA 变体、GPU 计算能力和驱动版本自动选择。CUDA 安装失败时，可在原任务选择改用 CPU。
 - ASR 首版使用 CPU，仅需 Windows x64、macOS arm64 两种运行包。完整依赖在发布端安装、原生库准备和验证；客户端解压后由 Electron 的 Node 子进程按绝对入口加载，不运行 npm install。
 - ASR 依赖从主应用生产依赖/打包产物中排除。开发环境可显式使用开发依赖，不允许正式应用静默回退到系统包。
 - GSV 发布独立解释器、完整预编译 wheels、锁定依赖清单、私有 uv 和必要动态库。客户端在最终安装位置创建环境并离线安装，不访问临时包源、不编译、不修改全局 PATH。
@@ -111,7 +111,7 @@
 - ASR 依赖已移为开发依赖，生产工作进程仅动态加载安装记录中的绝对入口。macOS 增加外部原生库加载所需的签名 entitlement，仍需真实签名包验收。
 - 内置 UP 连接使用发布配置注入，不从用户选择的旧 Python 程序执行代码提取密钥。发布配置缺失时返回 `model-connection-missing`。
 
-刷新 `runtimes/release.json` 后，macOS arm64 的两个运行环境包可用；Windows 的三个运行环境包尚未发布，相应下载选项显示不可用，任务不能跳过该依赖后声称整组就绪。Windows CUDA 目前由调用方明确选择，安装时检查 CUDA 可用性；在运行包提供明确驱动约束并经过目标机验证前，默认使用 CPU。
+客户端从 `runtimes/release.json` 读取运行包。Windows x64 的首次引导和附加资源共用自动选择规则。清单发布了 cu128 且检测到兼容的 NVIDIA GPU 时选择 CUDA，其余情况选择 CPU。用户确认的设备用于锁定本次下载计划。安装 CUDA 包时执行实际张量运算，失败后可在引导或下载中心切换到 CPU，原任务继续使用已安装组件和已下载材料。
 
 ## 后端调用顺序
 

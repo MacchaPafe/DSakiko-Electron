@@ -26,6 +26,7 @@ class RealInferenceTests(unittest.IsolatedAsyncioTestCase):
         """测试夹具使用硬链接避免复制大模型，不属于产品导入功能。"""
         config_path = Path(os.environ["DSAKIKO_TEST_SPEECH_CONFIG"])
         config = json.loads(config_path.read_text(encoding="utf-8"))
+        request_timeout = float(os.environ.get("DSAKIKO_TEST_SPEECH_TIMEOUT_SECONDS", "180"))
         with tempfile.TemporaryDirectory(prefix="dsakiko-path-smoke-") as temporary:
             root = Path(temporary)
             counter = 0
@@ -57,7 +58,7 @@ class RealInferenceTests(unittest.IsolatedAsyncioTestCase):
                 for index, (text, language) in enumerate((("你好。", "zh"), ("こんにちは。", "ja"))):
                     output = root / f"output-{index}.wav"
                     request = SpeechRequest(text, language, voice, 0)
-                    duration = await asyncio.wait_for(worker.synthesize(request, output), timeout=180)
+                    duration = await asyncio.wait_for(worker.synthesize(request, output), timeout=request_timeout)
                     self.assertGreater(duration, 0)
                     with wave.open(str(output), "rb") as audio:
                         self.assertGreater(audio.getnframes(), 0)

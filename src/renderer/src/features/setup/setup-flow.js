@@ -1,7 +1,7 @@
 /**
  * @typedef {import('../../../../shared/contracts/setup.js').SetupSnapshot} SetupSnapshot
- * @typedef {{id: string, name: string, ready: boolean, available: boolean, sizeKnown: boolean, downloadBytes: number, requiresSelection?: string|null, unavailableReason: string|null}} ResourceOption
- * @typedef {{groups: Array<{id: string, options: ResourceOption[]}>, selectionDownloadBytes: number|null}} ResourceCatalog
+ * @typedef {{id: string, name: string, ready: boolean, available: boolean, sizeKnown: boolean, downloadBytes: number, accelerator?: 'cpu'|'cuda', requiresSelection?: string|null, unavailableReason: string|null}} ResourceOption
+ * @typedef {{groups: Array<{id: string, options: ResourceOption[]}>, selectionDownloadBytes: number|null, accelerator?: 'cpu'|'cuda'}} ResourceCatalog
  * @typedef {object} SetupFlowState
  * @property {'loading'|'welcome'|'legacy'|'import'|'resources'|'download'|'home'|'error'} view 当前页面；快速开始返回前需确认后端撤回准备身份。
  * @property {boolean} restoringHome 启动时直接恢复已初始化的主页。
@@ -332,7 +332,11 @@ export class SetupFlow {
         this.watchJob(existing)
         return
       }
-      this.planRequest ??= { requestId: this.randomId(), selection: [...this.state.selection] }
+      this.planRequest ??= {
+        requestId: this.randomId(),
+        selection: [...this.state.selection],
+        accelerator: this.state.catalog?.accelerator
+      }
       const job = await this.client.call(
         'setup',
         'createPlan',
@@ -340,6 +344,7 @@ export class SetupFlow {
           {
             kind: 'download',
             selection: this.planRequest.selection,
+            accelerator: this.planRequest.accelerator,
             preparationId: this.state.onboarding?.preparationId ?? null
           }
         ],
@@ -359,9 +364,11 @@ export class SetupFlow {
 
   /**
    * @param {string} selection 设置页选中的资源。
+   * @param {import('../../../../shared/contracts/setup.js').VoiceUpdateSelection|undefined} voiceUpdate 已核对的推荐语音改动。
+   * @param {'cpu'|'cuda'} [accelerator] 用户已核对下载量的推理设备。
    * @returns {Promise<void>} 安装任务在页面关闭后仍继续。
    */
-  async downloadManaged(selection, voiceUpdate) {
+  async downloadManaged(selection, voiceUpdate, accelerator) {
     if (this.state.pending) throw new Error('资源任务正在处理，请稍后再试。')
     const generation = this.generation
     this.update({ pending: 'download', problem: null })
@@ -377,6 +384,7 @@ export class SetupFlow {
           kind: 'download',
           managed: true,
           selection: [selection],
+          accelerator,
           voiceUpdate
         }))
       if (!this.current(generation)) return
@@ -397,7 +405,7 @@ export class SetupFlow {
 
   /**
    * @param {string} id 下载中心所选资源任务。
-   * @param {'pause'|'resume'|'cancel'} action 下载操作。
+   * @param {'pause'|'resume'|'cancel'|'use-cpu'} action 下载操作。
    * @returns {Promise<void>} 继续其它任务时同步恢复就绪状态的订阅。
    */
   async controlDownload(id, action) {
@@ -407,11 +415,12 @@ export class SetupFlow {
       await this.sendJobCommand('controlJob', [id, action])
     } else {
       const job = await this.client.setup.controlJob(id, action)
-      if (action === 'resume' && this.current(generation)) this.watchJob(job)
+      if ((action === 'resume' || action === 'use-cpu') && this.current(generation))
+        this.watchJob(job)
     }
   }
 
-  /** @param {'pause'|'resume'|'cancel'} action 显式暂停或继续，同一身份支持失败重试。 @returns {Promise<void>} 等待后端安全节点。 */
+  /** @param {'pause'|'resume'|'cancel'|'use-cpu'} action 显式暂停、继续或切换 CPU，同一身份支持失败重试。 @returns {Promise<void>} 等待后端安全节点。 */
   control = async (action) => {
     if (this.state.pending || !this.state.job) return
     const generation = this.generation

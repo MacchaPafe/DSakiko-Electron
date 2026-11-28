@@ -2,6 +2,7 @@ import path from 'node:path'
 import { readJson, requireValue, copy } from '../core/support.js'
 import { relativeFile } from './files.js'
 import { resourceFetch, voiceDownloadSource } from './download.js'
+import { detectWindowsCuda } from './windows-cuda.js'
 
 export const setupGroups = [
   {
@@ -96,9 +97,15 @@ export function runtimePackages(manifest) {
     )
     const key = item.kind + '.' + item.target
     requireValue(!result[key], 'resource_manifest_invalid')
+    requireValue(
+      item.cuda == null ||
+        (item.target === 'win32-x64-cuda' && ['cu118', 'cu126', 'cu128'].includes(item.cuda)),
+      'resource_manifest_invalid'
+    )
     result[key] = {
       version: item.version,
       available: true,
+      ...(item.cuda && { cuda: item.cuda }),
       files: item.files.map((file) => ({
         path: file.path,
         sizeBytes: file.sizeBytes,
@@ -121,20 +128,34 @@ export class SetupCatalog {
     platform = process.platform,
     arch = process.arch,
     runtimes = {},
+    detectCuda = detectWindowsCuda,
     getVoiceMirror = async () => 'modelscope'
   }) {
-    Object.assign(this, { directory, transport, platform, arch, runtimes, getVoiceMirror })
+    Object.assign(this, {
+      directory,
+      transport,
+      platform,
+      arch,
+      runtimes,
+      detectCuda,
+      getVoiceMirror
+    })
     this.voiceReleases = new Map()
     this.releases = null
   }
 
-  async components({ refresh = false, accelerator = 'cpu', managed = false } = {}) {
+  async components({
+    refresh = false,
+    accelerator = 'auto',
+    installedTarget,
+    managed = false
+  } = {}) {
     const voiceMirror = await this.getVoiceMirror()
-    requireValue(['cpu', 'cuda'].includes(accelerator), 'unsupported_accelerator')
+    requireValue(['auto', 'cpu', 'cuda'].includes(accelerator), 'unsupported_accelerator')
     const target = `${this.platform}-${this.arch}`
     requireValue(
       ['win32-x64', 'darwin-arm64'].includes(target) &&
-        (accelerator === 'cpu' || target === 'win32-x64'),
+        (accelerator !== 'cuda' || target === 'win32-x64'),
       'unsupported_platform',
       '当前仅支持 Windows x64 和 macOS arm64。'
     )
@@ -191,6 +212,8 @@ export class SetupCatalog {
       this.releases = releases
     }
     for (const release of Object.values(releases)) validateRelease(release)
+    if (accelerator === 'auto')
+      accelerator = await this.autoAccelerator(target, installedTarget, refresh)
     const runtime = (kind, variant) => ({
       id: `${kind}.runtime`,
       kind: 'runtime',
@@ -238,6 +261,18 @@ export class SetupCatalog {
           .map((file) => ({ ...file, source: 'voices' }))
       })
     return result
+  }
+
+  async autoAccelerator(target, installedTarget, refresh) {
+    if (target !== 'win32-x64' || installedTarget === 'win32-x64-cpu') return 'cpu'
+    // 已启用环境在常规资源更新期间沿用；首次下载只识别有明确兼容规则的 cu128。
+    if (installedTarget === 'win32-x64-cuda') return 'cuda'
+    if (this.runtimes['gsv.win32-x64-cuda']?.cuda !== 'cu128') return 'cpu'
+    if (refresh || !this.cudaDetection)
+      this.cudaDetection = Promise.resolve()
+        .then(() => this.detectCuda())
+        .catch(() => false)
+    return (await this.cudaDetection) ? 'cuda' : 'cpu'
   }
 
   async select(selection, options = {}, availableComponents) {

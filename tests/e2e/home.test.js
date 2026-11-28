@@ -902,7 +902,10 @@ async function verifyHistory(page, application, backend, selected) {
   await page.getByRole('button', { name: '展开聊天记录' }).click()
   const replay = panel.getByRole('button', { name: '回放本轮回复' })
   await replay.click()
-  await expect.poll(() => page.evaluate(() => window.historyAudio.length)).toBe(5)
+  // 整轮回放先由后端解析保存的演出材料，再启动浏览器音频。
+  await expect
+    .poll(() => page.evaluate(() => window.historyAudio.length), { timeout: 10000 })
+    .toBe(5)
   await expect.poll(() => subtitle.innerText()).toBe(lines[0].text)
   await expect
     .poll(() => page.evaluate(() => window.historyAudio.length), { timeout: 6000 })
@@ -954,15 +957,14 @@ async function verifyHistory(page, application, backend, selected) {
   expect(await stopLine.locator('svg.lucide-square').count()).toBe(1)
   expect(await stopLine.textContent()).toBe('')
   expect(await stopLine.getAttribute('title')).toBeNull()
-  await expect.poll(() => spoken.count()).toBeLessThan(lastLength)
+  // 静态末句也要先读取回放材料，逐字进度在材料到达后才从头开始。
+  await expect.poll(() => spoken.count(), { timeout: 10000 }).toBeLessThan(lastLength)
   expect(await page.evaluate(() => window.historyAudio.length)).toBe(6)
   await stopLine.click()
   await expect.poll(() => spoken.count()).toBe(lastLength)
 
   await page.getByRole('button', { name: '展开聊天记录' }).click()
   await replay.click()
-  await expect.poll(() => page.evaluate(() => window.historyAudio.length)).toBe(7)
-  await expect.poll(() => subtitle.innerText()).toBe(lines[0].text)
   await page.getByRole('button', { name: '收起聊天记录' }).click()
   expect(
     await page
@@ -970,9 +972,18 @@ async function verifyHistory(page, application, backend, selected) {
       .getByRole('button', { name: /停止.*回放/ })
       .count()
   ).toBe(0)
-  expect(await stageStop.locator('svg.lucide-square').count()).toBe(1)
-  expect(await stageStop.textContent()).toBe('')
-  expect(await stageStop.getAttribute('title')).toBeNull()
+  // 在等首句开播前检查按钮，开播后立即停止，避免自然推进到第二句。
+  expect(
+    await stageStop.evaluate((button) => ({
+      hasStopIcon: Boolean(button.querySelector('svg.lucide-square')),
+      text: button.textContent,
+      title: button.getAttribute('title')
+    }))
+  ).toEqual({ hasStopIcon: true, text: '', title: null })
+  await expect
+    .poll(() => page.evaluate(() => window.historyAudio.length), { timeout: 10000 })
+    .toBe(7)
+  await expect.poll(() => subtitle.innerText()).toBe(lines[0].text)
   await stageStop.click()
   await expect.poll(() => subtitle.innerText()).toBe(last.text)
   expect(await page.evaluate(() => window.historyAudio[6].paused)).toBe(true)

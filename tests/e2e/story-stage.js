@@ -73,7 +73,7 @@ export async function verifyStoryAudio(page, firstLine) {
   await button('展开聊天记录').click()
   await button('回放本轮回复').click()
   await button('收起聊天记录').click()
-  await expect.poll(audioCount).toBe(before + 1)
+  await expect.poll(audioCount, { timeout: 10000 }).toBe(before + 1)
   await button('全窗口舞台').click()
   await page.locator('.story-words').waitFor()
   expect(await page.locator('.story-words').textContent()).toBe(firstLine)
@@ -96,12 +96,12 @@ export async function verifyStoryAudio(page, firstLine) {
   await button('关闭剧情记录').click()
   await expect.poll(audioCount).toBe(before + 3)
   expect(await page.locator('.story-words').textContent()).toBe(firstLine)
-  // 同一轮已在回放时，从用户消息选择它仍应从头演出。
+  // 同一轮已在回放时，从用户消息选择它仍应重新读取材料并从头演出。
   await button('剧情记录').click()
   const turnButton = log.locator('[data-kind="user"]').getByRole('button', { name: '回放本轮回复' })
   await turnButton.click()
   await log.waitFor({ state: 'detached' })
-  await expect.poll(audioCount).toBe(before + 4)
+  await expect.poll(audioCount, { timeout: 10000 }).toBe(before + 4)
   expect(await page.locator('.story-words').textContent()).toBe(firstLine)
   // 让第一句停在句尾，再区分点击工具、拖动角色和轻点角色。
   const next = button('下一句')

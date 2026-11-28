@@ -68,6 +68,25 @@ function downloadFiles(components) {
   ]
 }
 
+function downloadPlanBytes(components) {
+  const logical = components
+    .flatMap((component) => component.files)
+    .reduce((sum, file) => sum + (file.expandedBytes ?? file.sizeBytes), 0)
+  const added = components.reduce((sum, component) => sum + (component.installBytes ?? 0), logical)
+  const download = downloadFiles(components).reduce((sum, file) => sum + file.sizeBytes, 0)
+  return { logical, added, download, cache: download }
+}
+
+function canUseCpu(job) {
+  return Boolean(
+    job.status === 'failed' &&
+    job.cpuFallback &&
+    job.progress?.component === 'gsv.runtime' &&
+    !job.prepared?.['gsv.runtime'] &&
+    !job.completed.includes('gsv.runtime')
+  )
+}
+
 function legacySummary(scan, builtinConnection) {
   const { definitions, pending, useBuiltin } = legacyConnections(scan.config)
   const connectionCount = new Set(definitions.map(({ definition }) => definition.id)).size
@@ -323,21 +342,33 @@ export class ResourceSetup {
     }
   }
 
+  async installedGsvTarget(installed) {
+    const runtime = installed['gsv.runtime']
+    if (runtime?.runtime && (await this.installedReady({ id: 'gsv.runtime' }, installed)))
+      return runtime.target
+    return null
+  }
+
   /** 返回三个产品分组及整体可选性，不暴露内部组件开关。
-   * @param {{refresh?: boolean, managed?: boolean, accelerator?: 'cpu'|'cuda', selection?: import('../../shared/contracts/setup.js').ResourceChoice[]}} options 设置页读取安装版本和使用状态；引导只读可用性与估算。
+   * @param {{refresh?: boolean, managed?: boolean, accelerator?: 'auto'|'cpu'|'cuda', selection?: import('../../shared/contracts/setup.js').ResourceChoice[]}} options 设置页读取安装版本和使用状态；引导只读可用性与估算。
    * @returns {Promise<object>} 三组资源的可用性、已准备状态和空间提示。
    */
   async getCatalog(options = {}) {
     const context = await this.readOnboardingContext()
-    const components = await this.catalog.components(options)
+    let installed = await this.installations()
+    const components = await this.catalog.components({
+      ...options,
+      installedTarget: await this.installedGsvTarget(installed)
+    })
     if (options.selection !== undefined)
       await this.catalog.select(options.selection, { ...options, refresh: false }, components)
-    let installed = await this.installations()
     if (options.managed) {
       await this.reconcileVoicePackages(components, installed)
       installed = await this.installations()
     }
     const groups = copy(setupGroups)
+    const gsvRuntime = components.find((item) => item.id === 'gsv.runtime')
+    const accelerator = gsvRuntime?.target?.endsWith('-cuda') ? 'cuda' : 'cpu'
     const selectedForEstimate = []
     let selectionAvailable = true
     for (const group of groups)
@@ -379,6 +410,8 @@ export class ResourceSetup {
         option.sizeKnown = option.available
         option.unavailableReason =
           missing.find((item) => !item.available)?.unavailableReason ?? null
+        if (option.id === 'gsv' || missing.some((item) => item.id === 'gsv.runtime'))
+          option.accelerator = accelerator
         // 公共引擎已单列展示，角色行只计自身语音；底部总量仍按完整依赖去重。
         const ownMissing = voice ? missing.filter((item) => item.id === voice.id) : missing
         option.downloadBytes = downloadFiles(ownMissing).reduce(
@@ -435,7 +468,7 @@ export class ResourceSetup {
           : null,
       platform: this.catalog.platform,
       arch: this.catalog.arch,
-      accelerator: options.accelerator ?? 'cpu',
+      accelerator,
       runtimePublished: components
         .filter((item) => item.kind === 'runtime')
         .every((item) => item.available)
@@ -1043,7 +1076,8 @@ export class ResourceSetup {
         job.voicePreferenceRevision = (await this.settings.voicePreference()).revision
         job.voiceTargets = {}
         for (const component of await this.catalog.select(options.selection, {
-          accelerator: options.accelerator ?? 'cpu'
+          accelerator: options.accelerator,
+          installedTarget: await this.installedGsvTarget(installed)
         })) {
           if (component.kind === 'voice') {
             const target = await this.voiceTarget(component.characterId)
@@ -1080,17 +1114,14 @@ export class ResourceSetup {
           if (component.id === 'gsv.models' && !updating)
             await this.reuseGsv(component, installed['gsv.models'], job)
           job.selected.push(component)
-          for (const file of component.files) {
-            job.planBytes.added += file.expandedBytes ?? file.sizeBytes
-            job.planBytes.logical += file.expandedBytes ?? file.sizeBytes
-          }
-          job.planBytes.added += component.installBytes ?? 0
         }
-        job.planBytes.download = downloadFiles(job.selected).reduce(
-          (sum, file) => sum + file.sizeBytes,
-          0
-        )
-        job.planBytes.cache = job.planBytes.download
+        if (job.selected.some((item) => item.target === 'win32-x64-cuda')) {
+          const components = await this.catalog.select(['gsv'], { accelerator: 'cpu' })
+          const cpu = components.find((item) => item.id === 'gsv.runtime')
+          // 固定回退时的发布记录，重启或目录离线后也可继续原任务。
+          if (cpu?.available) job.cpuFallback = { ...cpu, contentId: componentContentId(cpu) }
+        }
+        job.planBytes = downloadPlanBytes(job.selected)
       }
       job.volumes = await this.space(job)
       job.phase = 'planned'
@@ -1149,6 +1180,7 @@ export class ResourceSetup {
   }
   snapshot(job) {
     const downloaded = Object.values(job.downloaded ?? {}).reduce((sum, bytes) => sum + bytes, 0)
+    const gsv = job.selected.find((component) => component.id === 'gsv.runtime')
     const rate =
       job.status === 'running' && job.phase === 'downloading' ? (job.downloadRate ?? null) : null
     return {
@@ -1175,6 +1207,10 @@ export class ResourceSetup {
               bytes: downloaded,
               source: job.progress?.source ?? null,
               totalBytes: job.planBytes.download,
+              ...(gsv && { accelerator: gsv.target?.endsWith('-cuda') ? 'cuda' : 'cpu' }),
+              cpuFallbackBytes: canUseCpu(job)
+                ? downloadPlanBytes([job.cpuFallback]).download
+                : null,
               bytesPerSecond: rate,
               remainingSeconds: rate
                 ? Math.ceil(Math.max(0, job.planBytes.download - downloaded) / rate)
@@ -1306,8 +1342,35 @@ export class ResourceSetup {
   }
 
   async controlJob(id, action) {
-    requireValue(['pause', 'resume', 'cancel'].includes(action))
+    requireValue(['pause', 'resume', 'cancel', 'use-cpu'].includes(action))
     if (action === 'resume') return this.start(id)
+    if (action === 'use-cpu') {
+      await this.queue.run('admission', async () => {
+        requireValue(!this.running.size, 'setup_busy', '已有资源准备任务正在执行。')
+        const job = await this.readJob(id)
+        requireValue(
+          job && canUseCpu(job),
+          'setup_cpu_fallback_unavailable',
+          '这项任务无法改用 CPU。'
+        )
+        // 失败的 CUDA 目录从未启用，清理后再核对 CPU 安装空间。
+        await rm(path.join(this.library, 'runtimes', safeId(id), 'gsv.runtime'), {
+          recursive: true,
+          force: true
+        })
+        const gpu = job.selected.find((item) => item.id === 'gsv.runtime')
+        for (const file of gpu.files) delete job.downloaded[file.sha256]
+        job.selected = job.selected.map((item) => (item === gpu ? job.cpuFallback : item))
+        delete job.cpuFallback
+        job.planBytes = downloadPlanBytes(job.selected)
+        job.status = 'paused'
+        job.phase = 'paused'
+        job.problem = null
+        job.progress = null
+        await this.save(job)
+      })
+      return this.start(id)
+    }
     return this.queue.run('admission', async () => {
       const active = this.running.get(id)
       if (active) {

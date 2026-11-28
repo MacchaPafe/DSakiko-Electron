@@ -137,7 +137,13 @@ export async function runRuntimeCommand(executable, args, { cwd, signal, env = {
 }
 
 /** 在最终不可移动目录离线创建 GSV 环境，完成实际依赖导入才允许启用。 */
-export async function prepareRuntime(component, directory, signal, run = runRuntimeCommand) {
+export async function prepareRuntime(
+  component,
+  directory,
+  signal,
+  run = runRuntimeCommand,
+  { skipCudaDeviceCheck = false } = {}
+) {
   const windows = component.target.startsWith('win32-')
   if (component.id === 'asr.runtime') {
     const entry = await sourcePath(
@@ -204,15 +210,27 @@ export async function prepareRuntime(component, directory, signal, run = runRunt
   )
   await run(
     interpreter,
-    [
-      '-I',
-      '-c',
-      'import torch,transformers,soundfile,pyopenjtalk,onnxruntime; assert torch.cuda.is_available() if ' +
-        (component.target.endsWith('-cuda') ? 'True' : 'False') +
-        ' else True'
-    ],
+    ['-I', '-c', 'import torch,torchaudio,transformers,soundfile,pyopenjtalk,onnxruntime'],
     { cwd: directory, signal, env }
   )
+  if (component.target.endsWith('-cuda')) {
+    const check = skipCudaDeviceCheck
+      ? 'assert torch.version.cuda is not None'
+      : "assert torch.ones(8,device='cuda').sum().item() == 8; torch.cuda.synchronize()"
+    try {
+      await run(interpreter, ['-I', '-c', 'import torch; ' + check], {
+        cwd: directory,
+        signal,
+        env
+      })
+    } catch (error) {
+      if (signal?.aborted || skipCudaDeviceCheck) throw error
+      throw failure(
+        'runtime_cuda_unavailable',
+        'NVIDIA GPU 无法执行 CUDA 运算。请检查驱动，或改用 CPU。'
+      )
+    }
+  }
   requireValue((await stat(interpreter)).isFile(), 'runtime_validation_failed')
   await run(ffmpeg, ['-version'], { cwd: directory, signal, env })
   return { pythonExecutable: interpreter, ffmpegExecutable: ffmpeg }

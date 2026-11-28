@@ -2,7 +2,7 @@ import { RefreshCw } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { previewCharacters } from '../onboarding/characters.js'
-import { formatBytes } from './presentation.js'
+import { acceleratorLabel, formatBytes } from './presentation.js'
 
 function SizeBadge({ option }) {
   let label = '大小待确认'
@@ -51,6 +51,8 @@ export function ResourceSelection({ state, flow }) {
   const options = state.catalog?.groups.flatMap((group) => group.options) ?? []
   const asr = options.find((item) => item.id === 'asr')
   const gsv = options.find((item) => item.id === 'gsv')
+  const accelerator = acceleratorLabel(gsv?.accelerator)
+  const engineDescription = [accelerator, '让角色开口说话'].filter(Boolean).join(' · ')
   const locked = Boolean(state.pending || state.refreshing)
   const voices = previewCharacters
     .map((character) => ({
@@ -98,7 +100,7 @@ export function ResourceSelection({ state, flow }) {
                 <ResourceChoice
                   option={gsv}
                   title="GPT-SoVITS"
-                  description={gsv.unavailableReason || '让角色开口说话'}
+                  description={gsv.unavailableReason || engineDescription}
                   selection={state.selection}
                   locked={locked}
                   onToggle={flow.toggle}

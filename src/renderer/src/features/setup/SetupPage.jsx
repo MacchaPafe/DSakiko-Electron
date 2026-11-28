@@ -102,6 +102,10 @@ function SetupFooter({ state, flow }) {
 
 /** @param {{state: import('./setup-flow.js').SetupFlowState, flow: import('./setup-flow.js').SetupFlow}} props 应用级任务容器。 @returns {import('react').ReactElement} 两阶段暖纸引导，共用舞台和固定底部。 */
 export function SetupPage({ state, flow }) {
+  function useCpu() {
+    void flow.control('use-cpu')
+  }
+
   return (
     <SetupLayout
       firstStage={state.onboarding?.path === 'legacy' ? '导入旧版数据' : '快速开始'}
@@ -114,7 +118,7 @@ export function SetupPage({ state, flow }) {
         </p>
       )}
       {state.view === 'download' ? (
-        <DownloadProgress state={state} />
+        <DownloadProgress state={state} onUseCpu={useCpu} />
       ) : (
         <ResourceSelection state={state} flow={flow} />
       )}

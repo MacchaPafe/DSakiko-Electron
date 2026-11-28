@@ -1,2 +1,3 @@
 # 随应用发送的提示词模板在各平台使用相同换行。
 *.njk text eol=lf
+scripts/runtime/build-ffmpeg-windows.sh text eol=lf

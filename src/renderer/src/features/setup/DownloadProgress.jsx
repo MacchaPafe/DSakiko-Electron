@@ -7,6 +7,7 @@ import {
   CircleAlert
 } from 'lucide-react'
 import { Progress } from '../../components/ui/progress.jsx'
+import { Button } from '../../components/ui/button.jsx'
 import { previewCharacters } from '../onboarding/characters.js'
 import { formatBytes, remainingTime, statusLabel, taskRows } from './presentation.js'
 
@@ -37,8 +38,8 @@ function ResourceStatus({ row }) {
   )
 }
 
-/** @param {{state: import('./setup-flow.js').SetupFlowState}} props 真实任务及功能快照。 @returns {import('react').ReactElement} 字节进度与安装就绪分开表达的下载详情。 */
-export function DownloadProgress({ state, compact = false }) {
+/** @param {{state: import('./setup-flow.js').SetupFlowState, compact?: boolean, onUseCpu?: () => void}} props 真实任务及功能快照。 @returns {import('react').ReactElement} 字节进度与安装就绪分开表达的下载详情。 */
+export function DownloadProgress({ state, compact = false, onUseCpu }) {
   const job = state.job
   const rows = taskRows(job)
   const engine = rows.filter((row) => !row.id.startsWith('voice.'))
@@ -113,6 +114,11 @@ export function DownloadProgress({ state, compact = false }) {
         <p className="setup-problem" role="alert">
           {job.problem.message}
         </p>
+      )}
+      {onUseCpu && job.download?.cpuFallbackBytes != null && (
+        <Button variant="outline" size="sm" onClick={onUseCpu} disabled={Boolean(state.pending)}>
+          改用 CPU · {formatBytes(job.download.cpuFallbackBytes)}
+        </Button>
       )}
       <section className="resource-group" aria-label="资源准备状态">
         <h2>角色说话</h2>

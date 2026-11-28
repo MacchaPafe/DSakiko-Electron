@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Download, MoreHorizontal } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { formatBytes } from '../setup/presentation.js'
+import { acceleratorLabel, formatBytes } from '../setup/presentation.js'
 
 function resourceDetails(option, isVoice) {
   // 版本字段可能同时包含运行环境版本和按日期发布的模型批次。
@@ -10,6 +10,7 @@ function resourceDetails(option, isVoice) {
     .split(' / ')
     .filter((version) => version && !/^\d{4}-\d{2}-\d{2}$/.test(version))
   const details = [
+    option.id === 'gsv' && acceleratorLabel(option.accelerator),
     option.waiting && '已安装，等待生效',
     option.updateAvailable && '有可用更新',
     isVoice && option.installed && '推荐语音包',
@@ -229,9 +230,7 @@ export function Resources({
           group && (
             <section className="settings-stack" key={id}>
               <h3>{group.name}</h3>
-              {id === 'voices' && (
-                <p>在角色管理中可进一步修改角色的语音。</p>
-              )}
+              {id === 'voices' && <p>在角色管理中可进一步修改角色的语音。</p>}
               {group.options.map((option) => (
                 <ResourceCard
                   key={option.id}
@@ -288,7 +287,8 @@ export function ResourceDownloadConfirmation({
         setReview(value)
         setSelection(selected)
       }
-      if (current) setDetail({ item, bytes: catalog.selectionDownloadBytes })
+      if (current)
+        setDetail({ item, bytes: catalog.selectionDownloadBytes, accelerator: catalog.accelerator })
     }
     read().catch((error) => {
       if (current) setProblem(error.message)
@@ -328,7 +328,7 @@ export function ResourceDownloadConfirmation({
           return
         }
       }
-      await setup.downloadManaged(target, voiceUpdate)
+      await setup.downloadManaged(target, voiceUpdate, detail.accelerator)
       onStarted()
     } catch (error) {
       setProblem(error.message)
@@ -339,6 +339,7 @@ export function ResourceDownloadConfirmation({
   function close() {
     if (!pending) onClose()
   }
+  const accelerator = acceleratorLabel(detail?.item?.accelerator)
   return (
     <div className="settings-resource-download-content" data-dialog-busy={pending || undefined}>
       <header>
@@ -348,6 +349,7 @@ export function ResourceDownloadConfirmation({
         {detail?.item && detail.bytes != null && (
           <p role="status">
             {detail.item?.name}
+            {accelerator && ' · ' + accelerator}
             {review?.version && ' · v' + review.version} · 预计下载 {formatBytes(detail.bytes)}
           </p>
         )}

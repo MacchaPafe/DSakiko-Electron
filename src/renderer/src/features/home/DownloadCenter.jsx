@@ -171,6 +171,11 @@ function DownloadRow({
         )}
       </div>
       <div className="download-center-actions">
+        {!media && job.download?.cpuFallbackBytes != null && (
+          <Button size="sm" variant="outline" disabled={pending} value="use-cpu" onClick={control}>
+            改用 CPU · {formatBytes(job.download.cpuFallbackBytes)}
+          </Button>
+        )}
         {problem && selectable && onMirrors && (
           <Button size="sm" variant="ghost" onClick={onMirrors}>
             下载镜像

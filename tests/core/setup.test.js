@@ -13,6 +13,8 @@ import { downloadFile } from '../../src/backend/setup/download.js'
 import { validateRelease } from '../../src/backend/setup/catalog.js'
 import { scanLegacyDirectory } from '../../src/backend/setup/legacy.js'
 import { prepareRuntime, extractArchive } from '../../src/backend/setup/installers.js'
+import { supportsCu128 } from '../../src/backend/setup/windows-cuda.js'
+import { problemError } from '../../src/shared/problems.js'
 import { writeJson } from '../../src/backend/core/support.js'
 import { chatSettings } from '../../src/backend/core/defaults.js'
 import { startHttpServer } from '../../src/server/http-server.js'
@@ -555,6 +557,77 @@ test('角色语音容量排除公共引擎，多选总量仍包含依赖且只�
   expect(catalog.selectionDownloadBytes).toBe(gsvBytes + anonBytes + soyoBytes)
   const single = await backend.setup.getCatalog({ selection: ['voice.anon'] })
   expect(single.selectionDownloadBytes).toBe(gsvBytes + anonBytes)
+})
+
+test('Windows 按 cu128 硬件条件选择运行包，CUDA 失败后同一任务改用 CPU', async () => {
+  expect(supportsCu128('12.0, 581.15')).toBe(true)
+  expect(supportsCu128('6.1, 570.65')).toBe(true)
+  expect(supportsCu128('12.0, 570.64')).toBe(false)
+  expect(supportsCu128('3.5, 581.15')).toBe(false)
+  expect(supportsCu128('N/A, 581.15')).toBe(false)
+
+  const runtime = (name, sizeBytes) => ({
+    version: 'test',
+    available: true,
+    files: [
+      {
+        source: 'runtimes',
+        path: name + '.zip',
+        sizeBytes,
+        sha256: createHash('sha256').update(name).digest('hex')
+      }
+    ]
+  })
+  const { backend } = await fixture({
+    setupOptions: {
+      platform: 'win32',
+      arch: 'x64',
+      detectCuda: async () => true,
+      runtimes: {
+        'asr.win32-x64': runtime('asr', 2),
+        'gsv.win32-x64-cpu': runtime('cpu', 3),
+        'gsv.win32-x64-cuda': { ...runtime('cuda', 10), cuda: 'cu128' }
+      }
+    }
+  })
+  backend.setup.catalog.gsvModels = { version: 'test', files: [] }
+  backend.setup.catalog.releases = {
+    asr: { schemaVersion: 1, version: 'test', files: [] },
+    voices: { schemaVersion: 1, version: 'test', files: [] }
+  }
+  const catalog = await backend.setup.getCatalog({ selection: ['asr', 'gsv'], managed: true })
+  expect(catalog).toMatchObject({ accelerator: 'cuda', selectionDownloadBytes: 12 })
+  const visited = []
+  vi.spyOn(backend.setup, 'installComponent').mockImplementation(async (job, component) => {
+    visited.push(component.target ?? component.id)
+    if (component.target === 'win32-x64-cuda') {
+      job.phase = 'installing'
+      job.progress = { component: component.id }
+      throw problemError('runtime_cuda_unavailable', '测试中的 CUDA 检查失败')
+    }
+    return true
+  })
+  const plan = await backend.setup.createPlan({
+    kind: 'download',
+    selection: ['asr', 'gsv'],
+    accelerator: catalog.accelerator,
+    managed: true
+  })
+  await backend.setup.start(plan.id)
+  expect(await done(backend.setup, plan.id)).toMatchObject({
+    status: 'failed',
+    download: { accelerator: 'cuda', cpuFallbackBytes: 3 }
+  })
+  const retry = await backend.setup.controlJob(plan.id, 'use-cpu')
+  expect(retry).toMatchObject({ id: plan.id, download: { accelerator: 'cpu', totalBytes: 5 } })
+  expect(await done(backend.setup, plan.id)).toMatchObject({ status: 'succeeded' })
+  expect(visited).toEqual([
+    'win32-x64',
+    'asr.models',
+    'win32-x64-cuda',
+    'win32-x64-cpu',
+    'gsv.models'
+  ])
 })
 
 test('固定来源下载断点续传，哈希不符删除分片，拒绝任意重定向', async () => {

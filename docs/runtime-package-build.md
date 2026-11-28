@@ -31,34 +31,36 @@ node scripts/runtime/build.mjs --kind gsv
 
 先确认 `node -p "process.platform + '-' + process.arch"` 输出 `win32-x64`，以及 `uv --version` 正常。
 
+Windows GSV 使用可随包提供完整对应源码的 LGPL FFmpeg。下载官方 `ffmpeg-7.1.5.tar.xz` 和签名，核验后在同一父目录解压。用含 MinGW-w64 GCC 和 Make 的 shell 进入解压目录，运行仓库的 `scripts/runtime/build-ffmpeg-windows.sh`。脚本在源码旁生成 `ffmpeg-win32-x64/bin/`，其中有可执行文件和配套 DLL。将源码归档、分离签名、源码中的 `COPYING.LGPLv2.1` 以及构建脚本放进 `ffmpeg-win32-x64/` 后，传给 `--windows-ffmpeg`。 [FFmpeg 源码与签名](https://ffmpeg.org/download.html#release_7.1)
+
 ```powershell
 node scripts/runtime/build.mjs --kind asr
-node scripts/runtime/build.mjs --kind gsv --accelerator cpu
-node scripts/runtime/build.mjs --kind gsv --accelerator cuda --cuda cu126
+node scripts/runtime/build.mjs --kind gsv --accelerator cpu --windows-ffmpeg .runtime-build/ffmpeg/ffmpeg-win32-x64
+node scripts/runtime/build.mjs --kind gsv --accelerator cuda --cuda cu128 --windows-ffmpeg .runtime-build/ffmpeg/ffmpeg-win32-x64
 ```
 
-CUDA 默认使用 PyTorch 2.7.1 + cu126；也可明确选择 cu118 或 cu128。CPU 包锁定 `torch==2.7.1+cpu`、`torchaudio==2.7.1+cpu`。每次发布仅选择一个 CUDA 变体，固定文件名不会同时保留多个 CUDA 版本；支持哪些显卡和驱动需要在目标机器实际验证。
+Windows GPU 包默认使用 PyTorch 2.7.1 + cu128。也可用 `--cuda` 明确指定 cu118 或 cu126。CPU 包锁定 `torch==2.7.1+cpu`、`torchaudio==2.7.1+cpu`。发布清单的 `cuda` 字段声明实际变体。固定文件名每次只发布一个 CUDA 变体。
 
 没有 NVIDIA GPU 的构建机可以生成候选包：
 
 ```powershell
-node scripts/runtime/build.mjs --kind gsv --accelerator cuda --cuda cu126 --skip-gpu-test
+node scripts/runtime/build.mjs --kind gsv --accelerator cuda --cuda cu128 --skip-gpu-test --windows-ffmpeg .runtime-build/ffmpeg/ffmpeg-win32-x64
 ```
 
-候选 ZIP 和 `.build.json` 会生成，但不会加入 `release.json`。把两者放到 NVIDIA 验收机的同一工程 `dist/runtimes/` 下，再执行：
+候选 ZIP 和 `.build.json` 会生成。默认只输出本地候选归档。需要通过客户端向协作者提供该包时，显式追加 `--publish-unverified-cuda` 登记到 `release.json`，构建记录仍标记 GPU 实机验收未完成。把 ZIP 和构建记录放到 NVIDIA 验收机的同一工程 `dist/runtimes/` 下，再执行：
 
 ```powershell
-node scripts/runtime/build.mjs --kind gsv --accelerator cuda --cuda cu126 --verify-existing
+node scripts/runtime/build.mjs --kind gsv --accelerator cuda --cuda cu128 --verify-existing
 ```
 
-该命令直接验收现有归档，不重新收集 wheels；通过后才登记到本机 `release.json`。它检查 CUDA 可用性，真实语音合成仍应通过下述模型验收完成。
+该命令直接验收现有归档，并运行 CUDA 张量运算。真实 GPU 语音合成仍需在应用中验证。
 
 ## 构建和校验过程
 
 1. 自动准备独立 CPython 3.11.18，仅写入 `.runtime-build/python/`，不修改全局 Python、Windows 注册表或 PATH。
 2. ASR 依据 `scripts/runtime/asr/package-lock.json` 执行 `npm ci`。明确允许 ONNX Runtime、Sharp、protobufjs 的必要安装脚本；仅保留当前目标的 ONNX Runtime 原生库，其他依赖及许可证随包保留。
 3. GSV 导出 `python/uv.lock` 的完整依赖，在当前 Python 3.11/平台收集和构建 wheels。Windows 根据选项替换 Torch 变体；按交付 wheel 的真实 SHA-256 重新生成 `requirements.lock`，不沿用源码包哈希。
-4. 加入独立 Python、uv 0.13.6、imageio-ffmpeg 0.6.0 发行材料中的 FFmpeg、许可证和来源说明。Python、环境与模型互不混装；包内没有预先创建的虚拟环境。
+4. 加入独立 Python、uv 0.13.6 和 FFmpeg。Windows 包收录 LGPL FFmpeg 的二进制文件、对应源码、许可证和构建脚本。macOS 使用 imageio-ffmpeg 0.6.0 发行材料。包内没有预先创建的虚拟环境。
 5. 生成普通文件 ZIP64，拒绝符号链接。使用客户端同一个解包器和离线安装器，在包含中文和空格的路径重建环境。ASR 使用工程 Electron 导入依赖；GSV 导入原生推理依赖、检查依赖闭包、执行 FFmpeg，CUDA 检查设备可用性。
 6. macOS 扫描 Mach-O 引用，拒绝依赖 Homebrew、用户目录等非系统绝对路径。
 7. 验收通过后生成归档哈希、展开大小和实测安装空间预算，最后更新发布声明。
@@ -87,6 +89,8 @@ node scripts/runtime/build.mjs --kind gsv --verify-existing --gsv-config "v4.jso
 
 现有真实模型测试会生成中日文音频并检查采样率、非空内容；它使用 CPU。Windows CUDA 还需在应用中确认实际 CUDA 合成。签名、公证、干净机器首次启动和最低系统版本验收，仍是正式发布前的额外检查。
 
+慢速 CPU 可在运行构建命令前设置 `DSAKIKO_TEST_SPEECH_TIMEOUT_SECONDS`，为单次真实合成验收预留更多时间。默认 180 秒。
+
 ## 输出和上传
 
 输出统一位于 `dist/runtimes/`：
@@ -101,7 +105,7 @@ gsv-win32-x64-cuda.zip
 release.json
 ```
 
-只上传该次已验收的 ZIP 与合并后的 `release.json` 到 `Jerry4787/custom-gsv-model/runtimes/`。`.build.json` 是构建记录，建议保留，客户端不读取。Mac、Windows 的声明要按 `(kind, target)` 合并，不可用 Windows 的文件覆盖掉 Mac 的条目。先上传 ZIP，再上传合并声明，不建立 revision 目录。
+上传本次验收的 ZIP 与合并后的 `release.json` 到 `Jerry4787/custom-gsv-model/runtimes/`。显式登记的协作者测试包随同其 `.build.json` 上传，客户端只读取发布清单。Mac、Windows 的声明按 `(kind, target)` 合并，保留已有平台条目。先上传 ZIP，再上传合并声明。
 
 可以把两台机器的产物分别放到 `mac-packages/` 和 `windows-packages/`，运行：
 

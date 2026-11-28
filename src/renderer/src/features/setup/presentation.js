@@ -11,6 +11,13 @@ export function formatBytes(bytes, fractionDigits = null) {
   return `${number} ${units[index]}`
 }
 
+/** @param {'cpu'|'cuda'|undefined} accelerator 当前任务选择的推理设备。 @returns {string|null} 可展示的运行环境名称。 */
+export function acceleratorLabel(accelerator) {
+  if (accelerator === 'cuda') return 'NVIDIA GPU'
+  if (accelerator === 'cpu') return 'CPU'
+  return null
+}
+
 /** @param {number|null} seconds 后端估计，不能用动画计时伪造。 @returns {string|null} 可选的剩余时间说明。 */
 export function remainingTime(seconds) {
   if (seconds == null || !Number.isFinite(seconds)) return null
@@ -62,6 +69,8 @@ export function taskRows(job) {
       const active = components.find((item) => !['ready', 'waiting'].includes(item.status))
       if (active) status = active.status
     }
-    return { id, name: names[id] ?? '资源组件', status }
+    const accelerator = id === 'gsv' ? acceleratorLabel(job.download?.accelerator) : null
+    const name = names[id] ?? '资源组件'
+    return { id, name: accelerator ? name + ' · ' + accelerator : name, status }
   })
 }

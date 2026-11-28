@@ -35,6 +35,7 @@ import { runtimePackages } from '../../src/backend/setup/catalog.js'
  * @property {string} version 人工指定的发布版本。
  * @property {1} setupApiVersion 固定安装协议版本。
  * @property {number} installBytes 解包之外的离线安装空间预算。
+ * @property {'cu118'|'cu126'|'cu128'} [cuda] 用于客户端硬件选择的 CUDA 构建。
  * @property {RuntimeArchive[]} files 本组件的归档清单。
  */
 
@@ -45,8 +46,9 @@ const { values } = parseArgs({
     kind: { type: 'string' },
     accelerator: { type: 'string', default: 'cpu' },
     version: { type: 'string', default: '1.0.0' },
-    cuda: { type: 'string', default: 'cu126' },
+    cuda: { type: 'string', default: 'cu128' },
     'skip-gpu-test': { type: 'boolean', default: false },
+    'publish-unverified-cuda': { type: 'boolean', default: false },
     'keep-work': { type: 'boolean', default: false },
     'verify-existing': { type: 'boolean', default: false },
     'verify-candidate': { type: 'boolean', default: false },
@@ -56,6 +58,7 @@ const { values } = parseArgs({
     'gsv-config': { type: 'string', multiple: true },
     'nltk-data': { type: 'string' },
     'openjtalk-dict': { type: 'string' },
+    'windows-ffmpeg': { type: 'string' },
     help: { type: 'boolean', default: false }
   }
 })
@@ -229,6 +232,8 @@ async function prepareGsv(stage, python) {
   await run(builderPython, wheelArgs)
   const binaries = path.join(work, 'binaries-' + platform)
   await reset(binaries)
+  const binaryRequirements = ['uv==0.13.6']
+  if (!windows) binaryRequirements.push('imageio-ffmpeg==0.6.0')
   await run(builderPython, [
     '-m',
     'pip',
@@ -237,8 +242,7 @@ async function prepareGsv(stage, python) {
     '--no-deps',
     '--dest',
     binaries,
-    'uv==0.13.6',
-    'imageio-ffmpeg==0.6.0'
+    ...binaryRequirements
   ])
   // uv 的 wheel 带有完整独立可执行程序，安装到隔离工具环境后复制。
   await run(builderPython, [
@@ -256,8 +260,18 @@ async function prepareGsv(stage, python) {
     path.join(tools, windows ? 'Scripts/uv.exe' : 'bin/uv'),
     path.join(stage, 'uv', windows ? 'uv.exe' : 'uv')
   )
-  const ffmpegWheel = (await readdir(binaries)).find((name) => name.startsWith('imageio_ffmpeg-'))
-  await run(python.executable, [script, 'ffmpeg', stage, path.join(binaries, ffmpegWheel)])
+  if (windows) {
+    const ffmpeg = path.resolve(values['windows-ffmpeg'])
+    const source = 'ffmpeg-7.1.5.tar.xz'
+    const licenses = path.join(stage, 'licenses/ffmpeg')
+    await mkdir(licenses, { recursive: true })
+    for (const name of [source, source + '.asc', 'COPYING.LGPLv2.1', 'build-ffmpeg-windows.sh'])
+      await cp(path.join(ffmpeg, name), path.join(licenses, name))
+    await cp(path.join(ffmpeg, 'bin'), path.join(stage, 'bin'), { recursive: true })
+  } else {
+    const ffmpegWheel = (await readdir(binaries)).find((name) => name.startsWith('imageio_ffmpeg-'))
+    await run(python.executable, [script, 'ffmpeg', stage, path.join(binaries, ffmpegWheel)])
+  }
   await run(python.executable, [script, 'wheel-lock', stage])
   await mkdir(path.join(stage, 'licenses/uv'), { recursive: true })
   await cp(
@@ -285,8 +299,14 @@ async function verify(archive, metadata, target, python) {
   await requireSpace(metadata.expandedBytes * 2 + 512 * 2 ** 20)
   await extractArchive(archive, destination, 'zip', metadata.expandedBytes)
   const info = JSON.parse(await readFile(path.join(destination, 'build-info.json'), 'utf8'))
-  if (info.kind !== values.kind || info.target !== target || info.version !== values.version)
-    throw new Error('归档内的目标和版本与本次验收参数不一致')
+  const cuda = values.accelerator === 'cuda' ? values.cuda : null
+  if (
+    info.kind !== values.kind ||
+    info.target !== target ||
+    info.version !== values.version ||
+    (info.cuda ?? null) !== cuda
+  )
+    throw new Error('归档内的目标、版本或 CUDA 变体与本次验收参数不一致')
   const electron = createRequire(import.meta.url)('electron')
   const component = { id: values.kind + '.runtime', target }
   const runtime = await prepareRuntime(
@@ -295,18 +315,12 @@ async function verify(archive, metadata, target, python) {
     undefined,
     async (executable, args, options) => {
       if (values.kind === 'asr') executable = electron
-      if (values['skip-gpu-test'] && values.accelerator === 'cuda' && args.includes('-c'))
-        args = args.map((arg) =>
-          arg.replace(
-            'assert torch.cuda.is_available() if True else True',
-            'assert torch.version.cuda is not None'
-          )
-        )
       await run(executable, args, {
         ...options,
         env: { ...options.env, UV_NO_CACHE: '1', UV_LINK_MODE: 'copy' }
       })
-    }
+    },
+    { skipCudaDeviceCheck: values['skip-gpu-test'] }
   )
   if (values.kind === 'gsv') {
     await run(
@@ -314,12 +328,6 @@ async function verify(archive, metadata, target, python) {
       ['pip', 'check', '--python', runtime.pythonExecutable],
       { env: { UV_OFFLINE: '1' } }
     )
-    if (values.accelerator === 'cuda' && !values['skip-gpu-test'])
-      await run(runtime.pythonExecutable, [
-        '-I',
-        '-c',
-        "import torch; assert torch.ones(8,device='cuda').sum().item() == 8; torch.cuda.synchronize()"
-      ])
   }
   if (!windows) await run(python.executable, [script, 'audit-macos', destination])
   if (values.kind === 'asr' && values['asr-model']) {
@@ -381,11 +389,12 @@ async function verify(archive, metadata, target, python) {
 async function main() {
   if (values.help) {
     console.log(
-      'node scripts/runtime/build.mjs --kind asr|gsv [--accelerator cpu|cuda] [--cuda cu126|cu128|cu118] [--version 1.0.0] [--skip-gpu-test] [--keep-work]'
+      'node scripts/runtime/build.mjs --kind asr|gsv [--accelerator cpu|cuda] [--cuda cu126|cu128|cu118] [--version 1.0.0] [--skip-gpu-test] [--publish-unverified-cuda] [--keep-work]'
     )
     console.log(
       '验收：--verify-existing 或 --verify-candidate；ASR：--asr-model DIR --asr-audio WAV；GSV：--gsv-config JSON（可重复） --nltk-data DIR --openjtalk-dict DIR'
     )
+    console.log('Windows GSV 构建：--windows-ffmpeg DIR')
     return
   }
   if (!['asr', 'gsv'].includes(values.kind) || !['darwin-arm64', 'win32-x64'].includes(platform))
@@ -401,9 +410,19 @@ async function main() {
     (!windows || values.kind !== 'gsv' || values.accelerator !== 'cuda')
   )
     throw new Error('--skip-gpu-test 仅用于 Windows CUDA 候选包')
+  if (values['publish-unverified-cuda'] && !values['skip-gpu-test'])
+    throw new Error('--publish-unverified-cuda 仅用于明确登记未完成 GPU 实机验收的 CUDA 包')
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(values.version)) throw new Error('版本格式无效')
   if (values['verify-existing'] && values['verify-candidate'])
     throw new Error('不能同时验收发布归档和工作目录候选归档')
+  if (
+    windows &&
+    values.kind === 'gsv' &&
+    !values['verify-existing'] &&
+    !values['verify-candidate'] &&
+    !values['windows-ffmpeg']
+  )
+    throw new Error('Windows GSV 构建需要 --windows-ffmpeg 指定已准备的 FFmpeg 材料')
   await mkdir(work, { recursive: true })
   await mkdir(output, { recursive: true })
   const target = values.kind === 'asr' ? platform : platform + '-' + values.accelerator
@@ -471,6 +490,7 @@ async function main() {
       version: values.version,
       setupApiVersion: 1,
       installBytes: validation.installBytes,
+      ...(values.accelerator === 'cuda' && { cuda: values.cuda }),
       files: [metadata]
     }
     const manifestPath = path.join(output, 'release.json')
@@ -483,10 +503,12 @@ async function main() {
     manifest.packages = manifest.packages.filter(
       (entry) => !(entry.kind === item.kind && entry.target === target)
     )
-    // 缺 GPU 的机器只能产出候选包，不能把未验收 CUDA 包混进正式清单。
-    if (!values['skip-gpu-test']) manifest.packages.push(item)
+    // 未实机验收的 CUDA 包默认只输出候选归档。测试发布需要显式登记。
+    if (!values['skip-gpu-test'] || values['publish-unverified-cuda']) manifest.packages.push(item)
     runtimePackages(manifest)
     await cp(candidate, path.join(output, metadata.path))
+    const realInference =
+      values.kind === 'asr' ? !!values['asr-model'] : !!values['gsv-config']?.length
     await writeFile(
       path.join(output, metadata.path.replace('.zip', '.build.json')),
       JSON.stringify(
@@ -496,9 +518,8 @@ async function main() {
             archive: true,
             offlineInstall: true,
             nativeImports: true,
-            realInference:
-              values.kind === 'asr' ? !!values['asr-model'] : !!values['gsv-config']?.length,
-            inferenceDevice: 'cpu',
+            realInference,
+            inferenceDevice: realInference ? 'cpu' : null,
             gpu: values.accelerator === 'cuda' && !values['skip-gpu-test']
           },
           package: item
