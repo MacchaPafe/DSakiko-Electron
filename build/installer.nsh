@@ -13,7 +13,21 @@ Var DsakikoRegisteredApp
 !macroend
 
 !macro customHeader
-  !ifndef BUILD_UNINSTALLER
+  !ifdef BUILD_UNINSTALLER
+    ShowUninstDetails hide
+    LangString DsakikoUninstallTitle 1033 "Uninstall options"
+    LangString DsakikoUninstallTitle 2052 "卸载选项"
+    LangString DsakikoUninstallSubtitle 1033 "Choose whether to keep your data for a future installation."
+    LangString DsakikoUninstallSubtitle 2052 "选择是否保留数据，以便重新安装后继续使用。"
+    LangString DsakikoRemoveDataLabel 1033 "Also delete app data, resource library and cache"
+    LangString DsakikoRemoveDataLabel 2052 "同时删除应用数据、资源库和缓存"
+    LangString DsakikoRemoveDataDescription 1033 "This permanently deletes chat history, settings and downloaded resources from these folders:"
+    LangString DsakikoRemoveDataDescription 2052 "勾选后，以下目录中的聊天记录、设置和已下载资源将被永久删除。"
+    LangString DsakikoDataDirectoryRemaining 1033 "Could not completely remove:"
+    LangString DsakikoDataDirectoryRemaining 2052 "未能完整删除目录"
+    LangString DsakikoDataRemovalWarning 1033 "Some data could not be deleted. See the uninstall details for the folders that remain."
+    LangString DsakikoDataRemovalWarning 2052 "部分数据未能删除。请在卸载详情中查看剩余目录。"
+  !else
     LangString DsakikoInstallTitle 1033 "Installation options"
     LangString DsakikoInstallTitle 2052 "安装选项"
     LangString DsakikoInstallSubtitle 1033 "Choose a folder for the program, resource library and cache."
@@ -223,6 +237,119 @@ Var DsakikoRegisteredApp
   StrCpy $launchLink "$appExe"
 !macroend
 
+!ifdef BUILD_UNINSTALLER
+  !include LogicLib.nsh
+  !include FileFunc.nsh
+
+  Var DsakikoRemoveDataInput
+  Var DsakikoRemoveData
+  Var DsakikoDataRemovalFailed
+
+  !macro customUnWelcomePage
+    UninstPage custom un.DsakikoShowOptions un.DsakikoSaveOptions
+
+    Function un.DsakikoShowOptions
+      ${If} ${isUpdated}
+        Abort
+      ${EndIf}
+
+      !insertmacro MUI_HEADER_TEXT "$(DsakikoUninstallTitle)" "$(DsakikoUninstallSubtitle)"
+      nsDialogs::Create 1018
+      Pop $0
+      ${If} $0 == error
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+
+      ${NSD_CreateCheckbox} 0u 8u 100% 16u "$(DsakikoRemoveDataLabel)"
+      Pop $DsakikoRemoveDataInput
+      ${NSD_SetState} $DsakikoRemoveDataInput $DsakikoRemoveData
+
+      ${NSD_CreateLabel} 0u 30u 100% 24u "$(DsakikoRemoveDataDescription)"
+      Pop $0
+      ${NSD_CreateText} 0u 58u 100% 14u "$LOCALAPPDATA\D_Sakiko\core-v1"
+      Pop $0
+      SendMessage $0 ${EM_SETREADONLY} 1 0
+      ${NSD_CreateText} 0u 78u 100% 14u "$DsakikoRoot\library"
+      Pop $0
+      SendMessage $0 ${EM_SETREADONLY} 1 0
+      ${NSD_CreateText} 0u 98u 100% 14u "$DsakikoRoot\cache"
+      Pop $0
+      SendMessage $0 ${EM_SETREADONLY} 1 0
+
+      GetDlgItem $0 $HWNDPARENT 1
+      SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^UninstallBtn)"
+      nsDialogs::Show
+    FunctionEnd
+
+    Function un.DsakikoSaveOptions
+      ${NSD_GetState} $DsakikoRemoveDataInput $DsakikoRemoveData
+    FunctionEnd
+  !macroend
+
+  Function un.DsakikoRemoveDataTree
+    Exch $0
+    Push $1
+    Push $2
+
+    System::Call 'kernel32::GetFileAttributesW(w r0) i.r1'
+    ${If} $1 != -1
+      IntOp $2 $1 & 0x10
+      ${If} $2 != 0
+        # NSIS 的递归删除会进入目录联接点。只枚举普通目录，链接本身用 RemoveDirectory 移除。
+        IntOp $2 $1 & 0x400
+        ${If} $2 == 0
+          FindFirst $1 $2 "$0\*"
+          ${While} $2 != ""
+            ${If} $2 != "."
+            ${AndIf} $2 != ".."
+              Push "$0\$2"
+              Call un.DsakikoRemoveDataTree
+            ${EndIf}
+            FindNext $1 $2
+          ${EndWhile}
+          FindClose $1
+        ${EndIf}
+        System::Call 'kernel32::RemoveDirectoryW(w r0)'
+      ${Else}
+        Delete "$0"
+      ${EndIf}
+    ${EndIf}
+
+    Pop $2
+    Pop $1
+    Pop $0
+  FunctionEnd
+
+  Function un.DsakikoRemoveDataDirectory
+    Pop $0
+    ${GetParent} "$0" $1
+    # 安装总目录或 D_Sakiko 被重定向后，不在重定向目标内清理数据。
+    System::Call 'kernel32::GetFileAttributesW(w r1) i.r2'
+    IntOp $2 $2 & 0x400
+    ${If} $2 == 0
+      System::Call 'kernel32::GetFileAttributesW(w r0) i.r1'
+      IntOp $2 $1 & 0x10
+      ${If} $1 != -1
+      ${AndIf} $2 != 0
+        Push $0
+        Call un.DsakikoRemoveDataTree
+      ${EndIf}
+    ${EndIf}
+
+    System::Call 'kernel32::GetFileAttributesW(w r0) i.r1 ?e'
+    Pop $2
+    ${If} $1 == -1
+      ${If} $2 == 2
+      ${OrIf} $2 == 3
+        Return
+      ${EndIf}
+    ${EndIf}
+    DetailPrint "$(DsakikoDataDirectoryRemaining) $0"
+    StrCpy $DsakikoDataRemovalFailed "1"
+  FunctionEnd
+!endif
+
 !macro customUnInit
   SetShellVarContext current
   # 默认卸载段会递归清理 INSTDIR，先确认它就是登记的 app 子目录。
@@ -233,6 +360,7 @@ Var DsakikoRegisteredApp
     SetErrorLevel 2
     Quit
   ${EndIf}
+  StrCpy $DsakikoRemoveData "${BST_UNCHECKED}"
 !macroend
 
 !macro DsakikoRemoveLink REGISTRY_VALUE LINK
@@ -243,6 +371,21 @@ Var DsakikoRegisteredApp
 !macroend
 
 !macro customUnInstall
+  ${If} $DsakikoRemoveData == "${BST_CHECKED}"
+  ${AndIfNot} ${isUpdated}
+    Push "$LOCALAPPDATA\D_Sakiko\core-v1"
+    Call un.DsakikoRemoveDataDirectory
+    Push "$DsakikoRoot\library"
+    Call un.DsakikoRemoveDataDirectory
+    Push "$DsakikoRoot\cache"
+    Call un.DsakikoRemoveDataDirectory
+    ${If} $DsakikoDataRemovalFailed == "1"
+      SetDetailsView show
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(DsakikoDataRemovalWarning)"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+
   ${IfNot} ${isKeepShortcuts}
     !insertmacro DsakikoRemoveLink DsakikoRootLink "$DsakikoRoot\${SHORTCUT_NAME}.lnk"
     !insertmacro DsakikoRemoveLink DsakikoDesktopLink "$oldDesktopLink"
