@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ChevronRight, GitBranch, Play, Square, UserRound, Volume2 } from 'lucide-react'
+import {
+  ArrowDown,
+  Check,
+  ChevronRight,
+  GitBranch,
+  Play,
+  Sparkles,
+  Square,
+  UserRound,
+  Volume2
+} from 'lucide-react'
 import { CharacterAvatar } from './CharacterAvatar.jsx'
 import { Button } from '../../components/ui/button.jsx'
 
@@ -109,6 +119,46 @@ function ReasoningDetails({ text }) {
   )
 }
 
+/**
+ * 聊天记录中的抽签结果小卡片，展示主题、中签项及原有备选签条。
+ * @param {{lottery: import('./history.js').LotteryHistorySummary}} props 结构化抽签结果。
+ * @returns {import('react').ReactElement} 紧凑的抽签结果卡片。
+ */
+function LotteryResultCard({ lottery }) {
+  return (
+    <div className="history-lottery-card" aria-label={`抽签结果：${lottery.title}`}>
+      <div className="history-lottery-header">
+        <span className="history-lottery-badge">
+          <Sparkles size={12} aria-hidden="true" />
+          <span>抽签结果</span>
+        </span>
+      </div>
+      <div className="history-lottery-title">{lottery.title}</div>
+      <div className="history-lottery-winner">
+        <Check size={13} aria-hidden="true" />
+        <span>抽中：{lottery.winner}</span>
+      </div>
+      {lottery.options.length > 0 && (
+        <div className="history-lottery-options">
+          {lottery.options.map((option, index) => {
+            const isWinner =
+              lottery.winnerIndex !== null ? index === lottery.winnerIndex : option === lottery.winner
+            return (
+              <span
+                key={index}
+                className="history-lottery-chip"
+                data-winner={isWinner || undefined}
+              >
+                {option}
+              </span>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function HistoryMessage({
   client,
   theatre,
@@ -198,17 +248,20 @@ function HistoryMessage({
             {replaying ? <Square /> : <Play />}
           </Button>
         )}
-        {editor ?? (
-          <div className="history-bubble">
-            <MessageText text={row.text} />
-            {row.attachments && <FileDownloads client={client} files={row.attachments} />}
-            {row.kind === 'assistant' && row.translation && (
-              <div className="history-translation">
-                <MessageText text={row.translation} />
-              </div>
-            )}
-          </div>
-        )}
+        {editor ??
+          (row.kind === 'system' && row.lottery ? (
+            <LotteryResultCard lottery={row.lottery} />
+          ) : (
+            <div className="history-bubble">
+              <MessageText text={row.text} />
+              {row.attachments && <FileDownloads client={client} files={row.attachments} />}
+              {row.kind === 'assistant' && row.translation && (
+                <div className="history-translation">
+                  <MessageText text={row.translation} />
+                </div>
+              )}
+            </div>
+          ))}
       </div>
       {(linePlayback?.error || turnPlayback?.error) && (
         <p className="home-inline-problem" role="status">

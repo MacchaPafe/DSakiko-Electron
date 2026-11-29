@@ -3,14 +3,57 @@ import { deepSeekWebActivity, webCallPositions } from '../../../../shared/server
 
 /** @typedef {{id: string, toolName: string, arguments: object, outcome: object|null, display: string|null}} ToolHistoryItem 调用与结果配对后的展示材料，不执行工具。 */
 /** @typedef {import('../../../../shared/contracts/presentation.js').AudioMaterial} AudioMaterial */
+/** @typedef {{title: string, winner: string, options: string[], winnerIndex: number|null}} LotteryHistorySummary 聊天记录中用于卡片展示的抽签结果摘要。 */
 /**
  * @typedef {{id: string, name: string, text: string, replayTurnId?: string} & (
  *   {kind: 'user', persona?: import('../../../../shared/contracts/persona.js').UserPersonaSnapshot} |
- *   {kind: 'system'|'reasoning'} |
+ *   {kind: 'system', lottery?: LotteryHistorySummary} |
+ *   {kind: 'reasoning'} |
  *   {kind: 'assistant', translation: string|null, audio: AudioMaterial|null} |
  *   {kind: 'tools', tools: ToolHistoryItem[]}
  * )} HistoryRow 有序历史投影；相邻工具合并折叠，原始记录不变。
  */
+
+/**
+ * 从异步工具结果或旧版系统事件文本中提取结构化抽签结果，供聊天记录渲染独立结果卡片。
+ * @param {object} message 原始消息记录。
+ * @param {object[]} lotteries 当前对话持久化保存的抽签元数据列表。
+ * @returns {LotteryHistorySummary|null} 可展示的抽签结果摘要。
+ */
+function extractLotterySummary(message, lotteries) {
+  const text = message.content?.text ?? message.text ?? ''
+  if (text.startsWith('【系统内部事件触发')) {
+    const theme = text.match(/抽签主题：([\s\S]+?)。用户已点击抽签/)
+    const winner = text.match(/结果是：([\s\S]+?)。请你/)
+    if (theme && winner) {
+      return { title: theme[1], winner: winner[1], options: [], winnerIndex: null }
+    }
+    return null
+  }
+  if (message.source?.kind !== 'async') return null
+  const results = message.results ?? message.content?.results ?? []
+  const lotteryResult = results.find((item) => item.toolName === 'start_lottery')
+  if (!lotteryResult) return null
+  const winner =
+    lotteryResult.result?.label ?? lotteryResult.result?.option ?? lotteryResult.result?.text
+  if (!winner) return null
+  const persisted = (lotteries ?? []).find((entry) => entry.id === lotteryResult.requestId)
+  const options = Array.isArray(lotteryResult.request?.options)
+    ? lotteryResult.request.options
+    : Array.isArray(persisted?.options)
+      ? persisted.options
+      : []
+  const winnerIndex =
+    typeof lotteryResult.result?.index === 'number'
+      ? lotteryResult.result.index
+      : options.indexOf(winner)
+  return {
+    title: lotteryResult.request?.title ?? persisted?.title ?? '抽签',
+    winner,
+    options,
+    winnerIndex: winnerIndex >= 0 ? winnerIndex : null
+  }
+}
 
 function eventText(message) {
   const text = message.content?.text ?? message.text ?? ''
@@ -108,12 +151,16 @@ export function historyGroups(
       if (message.kind === 'user') {
         const event = eventText(message)
         const manual = message.source?.kind === 'manual' && !event
+        const lotterySummary = manual
+          ? null
+          : extractLotterySummary(message, snapshot.chat.meta?.lotteries)
         const row = {
           id,
           name: manual ? userLabel : '系统',
           ...(manual && personaName ? { persona: snapshot.chat.userPersona } : {}),
           text: event ?? message.content?.text ?? message.text ?? '',
           kind: manual ? 'user' : 'system',
+          ...(lotterySummary ? { lottery: lotterySummary } : {}),
           ...(message.content?.attachments?.length
             ? { attachments: message.content.attachments }
             : {})

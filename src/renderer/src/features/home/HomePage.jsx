@@ -45,6 +45,7 @@ import { StoryCaption, StoryRail, StoryLog } from './StoryStage.jsx'
 import { StageToolbar } from './StageToolbar.jsx'
 import { ToolMenu, ThinkingPicker, ThinkingConflict } from './ToolControls.jsx'
 import { InteractionCards } from './InteractionCards.jsx'
+import { useActiveInteraction } from './use-active-interaction.js'
 import { useRevealClock } from './use-reveal-clock.js'
 import { AttachmentList, AddAttachments } from './AttachmentList.jsx'
 import { PlayingSubtitle, SubtitleText } from './DialogueMarkdown.jsx'
@@ -73,7 +74,7 @@ import './home.css'
 /* global __ENABLE_FAKE_DIAGNOSTICS__ */
 
 const storyControls =
-  'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="menu"], [role="dialog"], [popover], .home-composer, .story-rail'
+  'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="menu"], [role="dialog"], [popover], .home-composer, .interaction-card, .story-rail'
 
 /** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
 /** @typedef {HomeDialogContent & import('../../components/ui/use-dialog-navigation.js').DialogPage} HomeDialogPage */
@@ -1000,6 +1001,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     )
   }, [stageTarget, flow, sequenceId, draftPresentation, isTheatre, state.draftOutfit?.formId])
   const now = useRevealClock(state.snapshot?.chat.meta.lotteries)
+  const activeInteraction = useActiveInteraction(state, now)
   const revealPending =
     state.snapshot?.chat.meta.lotteries?.some((item) => item.revealAt > now) ?? false
   const restoredSubtitle = state.restoredStage?.subtitle ?? null
@@ -2145,7 +2147,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 {currentReplay.error}
               </p>
             )}
-            <InteractionCards state={state} client={client} now={now} />
+            {isTheatre && <InteractionCards active={activeInteraction} client={client} now={now} />}
             {theatreChat && <ThinkingConflict flow={flow} />}
             {theatreChat && (
               <TheatreActions
@@ -2174,8 +2176,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 generate={generateTheatre}
               />
             )}
-            {!isTheatre && (
-              <Composer
+            {!isTheatre &&
+              (activeInteraction.item ? (
+                <InteractionCards active={activeInteraction} client={client} now={now} />
+              ) : (
+                <Composer
                 compact={story && !editorVisible}
                 onFocus={story ? () => setWriting(true) : undefined}
                 identityControl={<IdentityButton state={state} flow={flow} onOpen={openIdentity} />}
@@ -2257,7 +2262,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   ) : null
                 }
               />
-            )}
+              ))}
           </div>
           {story && historyOpen && (
             <StoryLog

@@ -24,10 +24,48 @@ test('旧版内部抽签仅转换展示，结构化事件同样显示主题和�
     { id: 'user', kind: 'user', source: { kind: 'manual' }, content: { text: '我们来抽签吧' } }
   ]
   const rows = historyRows(snapshot(messages))
-  expect(rows[0]).toMatchObject({ kind: 'system', text: '抽签结果 · 去哪？：公园' })
+  expect(rows[0]).toMatchObject({
+    kind: 'system',
+    text: '抽签结果 · 去哪？：公园',
+    lottery: { title: '去哪？', winner: '公园', options: [], winnerIndex: null }
+  })
   expect(rows[1].text).toBe(rows[0].text)
+  expect(rows[1].lottery).toEqual({
+    title: '去哪？',
+    winner: '公园',
+    options: [],
+    winnerIndex: null
+  })
   expect(rows[2]).toMatchObject({ kind: 'user', text: '我们来抽签吧' })
   expect(messages[0].content.text).toBe(internal)
+})
+test('结构化抽签结果在历史记录中保留完整选项与中签索引，供结果卡片渲染', () => {
+  const s = snapshot([
+    {
+      id: 'lottery-msg',
+      kind: 'user',
+      source: { kind: 'async' },
+      results: [
+        {
+          requestId: 'lot-1',
+          toolName: 'start_lottery',
+          request: { title: '今晚先练哪个?', options: ['新曲', '旧曲', '基础练习'] },
+          result: { index: 1, option: '旧曲' }
+        }
+      ]
+    }
+  ])
+  const rows = historyRows(s)
+  expect(rows[0]).toMatchObject({
+    kind: 'system',
+    text: '抽签结果 · 今晚先练哪个?：旧曲',
+    lottery: {
+      title: '今晚先练哪个?',
+      winner: '旧曲',
+      options: ['新曲', '旧曲', '基础练习'],
+      winnerIndex: 1
+    }
+  })
 })
 test('揭晓前隐藏整轮结果、角色台词和摘要，揭晓后立即可见', () => {
   const turn = snapshot([

@@ -25,8 +25,7 @@ function formatUpdateStatus(update, busy) {
   if (update.version) parts.push(update.version)
   if (busy && update.percent !== null) parts.push(`${Math.floor(update.percent)}%`)
   const summary = parts.join(' ')
-  if (!update.source) return summary
-  return `${summary}${update.source === 'cdn' ? ' · CDN' : ' · GitHub'}`
+  return summary
 }
 
 /**

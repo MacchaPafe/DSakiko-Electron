@@ -62,13 +62,6 @@
   outline: 2px solid var(--ring);
   outline-offset: -1px;
 }
-.interaction-card input {
-  width: 100%;
-  padding: 5px 8px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--background);
-}
 .tools-list {
   display: flex;
   flex-direction: column;
@@ -158,8 +151,7 @@
   font-size: 12.5px;
 }
 .tool-row:hover,
-.tool-row:focus-visible,
-.interaction-card button:hover {
+.tool-row:focus-visible {
   background: var(--accent);
 }
 .tool-switch {
@@ -189,44 +181,403 @@
     var(--tool-switch-track, var(--muted-foreground)) 50%
   );
 }
+@keyframes interaction-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes lottery-winner-pop {
+  0% {
+    transform: scale(0.98);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 42%, transparent);
+  }
+  45% {
+    transform: scale(1.02);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--primary) 14%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--primary) 24%, transparent);
+  }
+}
+@keyframes lottery-hold-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
 .interaction-card {
-  display: grid;
-  gap: 6px;
-  width: min(100%, 480px);
-  margin-inline: auto;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 14px 11px;
+  border: 1px solid var(--glass-highlight);
+  border-radius: 16px;
+  background: var(--glass-composer);
+  color: var(--foreground);
+  backdrop-filter: blur(13.76px);
+  box-shadow:
+    0 2px 3.4px var(--shadow-card),
+    0 12px 27.2px var(--shadow-ink),
+    inset 0 1px 0.85px var(--glass-highlight);
+  font-size: 13px;
+  animation: interaction-card-enter 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.interaction-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+.interaction-header-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.interaction-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  letter-spacing: 0.02em;
+}
+.interaction-counter {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted) 85%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.interaction-close-btn {
+  color: var(--muted-foreground);
+}
+.interaction-title {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
 }
 .interaction-options {
   position: relative;
   display: grid;
-  max-height: min(20vh, 160px);
-  overflow: auto;
+  gap: 4px;
+  max-height: min(24vh, 196px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
-.interaction-options > * {
-  text-align: left;
-  padding: 5px 8px;
-  border-radius: 6px;
-}
-.interaction-options kbd {
-  display: inline-grid;
-  place-items: center;
-  min-width: 20px;
-  height: 20px;
-  margin-right: 8px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-.interaction-card form,
-.interaction-card footer {
+.interaction-option-btn {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--resource-inset) 70%, transparent);
+  color: var(--foreground);
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: left;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out,
+    transform 120ms ease-out;
 }
-.interaction-card footer {
+.interaction-option-btn:hover:not(:disabled),
+.interaction-option-btn:focus-visible {
+  background: var(--accent);
+  border-color: var(--selected-border);
+  outline: none;
+}
+.interaction-option-btn:active:not(:disabled) {
+  transform: scale(0.995);
+}
+.interaction-option-btn kbd {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.interaction-option-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.interaction-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--resource-inset) 88%, transparent);
+  transition:
+    border-color 140ms ease-out,
+    background-color 140ms ease-out,
+    box-shadow 140ms ease-out;
+}
+.interaction-custom-row:focus-within {
+  border-color: var(--primary);
+  background: var(--background);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 18%, transparent);
+}
+.interaction-custom-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+}
+.interaction-custom-row:focus-within .interaction-custom-badge {
+  color: var(--primary);
+}
+.interaction-custom-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 4px 2px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13.5px;
+  line-height: 1.4;
+  outline: none;
+}
+.interaction-custom-input::placeholder {
+  color: var(--muted-foreground);
+}
+.interaction-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.interaction-skip-btn {
+  color: var(--muted-foreground);
+}
+.interaction-skip-btn:hover:not(:disabled) {
+  color: var(--foreground);
+}
+.interaction-footer {
+  display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
 }
-.lottery-options > [data-current='true'] {
+.interaction-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--destructive);
+}
+.lottery-options {
+  gap: 6px;
+  /* 预留内边距以容纳高亮缩放与阴影，避免抽签跳动时撑出滚动条。 */
+  padding: 6px;
+  margin: -4px;
+  max-height: min(32vh, 256px);
+}
+.lottery-options[data-columns='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.lottery-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--resource-inset) 90%, transparent);
+  color: var(--foreground);
+  font-size: 13.5px;
+  line-height: 1.35;
+  transition:
+    background-color 90ms ease-out,
+    border-color 90ms ease-out,
+    color 90ms ease-out,
+    opacity 220ms ease-out,
+    transform 120ms ease-out,
+    box-shadow 140ms ease-out;
+}
+.lottery-index {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--secondary) 75%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color 90ms ease-out,
+    color 90ms ease-out;
+}
+.lottery-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lottery-option[data-current='true'] {
+  border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-foreground);
+  transform: scale(1.01);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--primary) 24%, transparent);
+}
+.lottery-option[data-current='true'] .lottery-index {
+  background: color-mix(in srgb, var(--primary-foreground) 22%, transparent);
+  color: var(--primary-foreground);
+}
+.lottery-option[data-winner='true'] {
+  border-color: var(--primary);
+  background: linear-gradient(
+    135deg,
+    var(--primary),
+    color-mix(in srgb, var(--primary) 82%, #ffffff)
+  );
+  color: var(--primary-foreground);
+  font-weight: 600;
+  animation: lottery-winner-pop 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.lottery-option[data-winner='true'] .lottery-index {
+  background: color-mix(in srgb, var(--primary-foreground) 24%, transparent);
+  color: var(--primary-foreground);
+}
+.lottery-option[data-dimmed='true'] {
+  opacity: 0.45;
+  transform: scale(0.985);
+}
+.lottery-winner-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--primary-foreground) 22%, transparent);
+  color: var(--primary-foreground);
+  font-size: 11px;
+  font-weight: 600;
+}
+.lottery-result-text {
+  margin-right: auto;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--primary);
+  overflow-wrap: anywhere;
+}
+.lottery-draw-btn {
+  min-width: 92px;
+}
+.lottery-hold-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: color-mix(in srgb, var(--primary) 65%, transparent);
+  transform-origin: left center;
+  animation: lottery-hold-countdown 3250ms linear forwards;
+}
+.history-lottery-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 360px);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 3px var(--shadow-card);
+}
+.history-lottery-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.history-lottery-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+}
+.history-lottery-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.history-lottery-winner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--selected-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--secondary) 68%, var(--background));
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.history-lottery-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.history-lottery-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--resource-inset);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.history-lottery-chip[data-winner='true'] {
+  border-color: var(--selected-border);
+  background: var(--secondary);
+  color: var(--primary);
+  font-weight: 600;
 }
 .thinking-picker,
 .thinking-conflict,
@@ -260,7 +611,6 @@
   border-color: var(--selected-border);
 }
 .thinking-conflict,
-.interaction-card,
 .draft-attachments {
   background: var(--background);
   color: var(--foreground);
@@ -272,8 +622,7 @@
 .thinking-conflict {
   justify-content: space-between;
 }
-.thinking-conflict button,
-.interaction-card footer button {
+.thinking-conflict button {
   color: var(--primary);
   font-weight: 600;
 }
@@ -301,9 +650,17 @@
   .thinking-picker .search-select > input {
     max-width: min(124px, 28vw);
   }
+  .lottery-options[data-columns='2'] {
+    grid-template-columns: 1fr;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tool-expand-chevron {
+  .tool-expand-chevron,
+  .interaction-card,
+  .interaction-option-btn,
+  .lottery-option,
+  .lottery-hold-bar {
     transition: none;
+    animation: none;
   }
 }
