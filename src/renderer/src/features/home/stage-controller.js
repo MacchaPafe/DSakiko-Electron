@@ -187,7 +187,14 @@ export class StageController {
     this.stopReplay()
     this.guideId = null
     this.subtitles.set(0)
-    this.update({ text: '', name: '', guideId: null, canReplayLine: false, lineReplayError: null })
+    this.update({
+      chatId,
+      text: '',
+      name: '',
+      guideId: null,
+      canReplayLine: false,
+      lineReplayError: null
+    })
     if (sequenceId) {
       this.player.follow(sequenceId)
       return

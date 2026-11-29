@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
-import { SelectField } from '../../components/ui/SelectField.jsx'
 import { ScenarioCatalog } from './ScenarioCatalog.jsx'
-import { FAKE_DIAGNOSTIC_SCENARIOS } from '../../../../shared/contracts/diagnostics.js'
+import { FakeScenarioSelect } from './FakeScenarioSelect.jsx'
 import './diagnostics.css'
 
 /* global __ENABLE_FAKE_DIAGNOSTICS__ */
@@ -37,12 +36,7 @@ export function DiagnosticsSettings({
   const [notice, setNotice] = useState('')
 
   const [requestedChatId, setRequestedChatId] = useState(null)
-  const [scenarioId, setScenarioId] = useState('format_repair')
-  const [delayMs, setDelayMs] = useState('0')
-  const [httpStatus, setHttpStatus] = useState('')
-  const [httpErrorCount, setHttpErrorCount] = useState('0')
-  const [interruptStream, setInterruptStream] = useState(false)
-  const [compressionThreshold, setCompressionThreshold] = useState('')
+  const [scenarioDraft, setScenarioDraft] = useState(null)
 
   const refreshState = useCallback(
     () => client.diagnostics.getState().then(setDiagState, (failure) => setError(failure.message)),
@@ -59,6 +53,29 @@ export function DiagnosticsSettings({
     diagnosticChats.find((chat) => chat.id === currentChatId)?.id ??
     diagnosticChats[0]?.id ??
     ''
+  const fake = diagState?.fakeServer
+  const selectedScenario =
+    scenarioDraft?.chatId === selectedChatId ? scenarioDraft : fake?.chatScenarios[selectedChatId]
+  const scenarioId = selectedScenario?.scenarioId ?? 'format_repair'
+  const fault = selectedScenario?.fault ?? {}
+
+  function editScenario(nextId) {
+    setScenarioDraft({ chatId: selectedChatId, scenarioId: nextId, fault })
+  }
+
+  function editFault(key, value) {
+    setScenarioDraft({ chatId: selectedChatId, scenarioId, fault: { ...fault, [key]: value } })
+  }
+
+  function scenarioFault() {
+    return {
+      delayMs: Number(fault.delayMs) || 0,
+      httpStatus: Number(fault.httpStatus) || null,
+      httpErrorCount: Number(fault.httpErrorCount) || 0,
+      interruptStream: scenarioId === 'slow_stream' && fault.interruptStream === true,
+      compressionThresholdTokens: Number(fault.compressionThresholdTokens) || null
+    }
+  }
 
   async function handleToggleEnabled(nextChecked) {
     setError('')
@@ -104,7 +121,7 @@ export function DiagnosticsSettings({
     try {
       const next = await client.diagnostics.startFakeServer()
       setDiagState((prev) => (prev ? { ...prev, fakeServer: next } : prev))
-      setNotice('Fake 诊断服务已启动，可在诊断会话的模型选择器中选用临时连接。')
+      setNotice('Fake 诊断服务已启动。')
     } catch (failure) {
       setError(failure.message)
     } finally {
@@ -120,7 +137,7 @@ export function DiagnosticsSettings({
     try {
       const next = await client.diagnostics.stopFakeServer()
       setDiagState((prev) => (prev ? { ...prev, fakeServer: next } : prev))
-      setNotice('Fake 诊断服务已停止，临时连接和待执行剧本已撤销。')
+      setNotice('Fake 诊断服务已停止，临时连接和剧本已清除。')
     } catch (failure) {
       setError(failure.message)
     } finally {
@@ -134,9 +151,11 @@ export function DiagnosticsSettings({
     setNotice('')
     setBusy(true)
     try {
-      const created = await client.diagnostics.createDiagnosticChat()
-      setRequestedChatId(created.chatId)
-      setNotice('已新建诊断会话。')
+      // HTTP 调用以 JSON 传输位置参数，显式传入 null 表示使用默认角色。
+      const created = await client.diagnostics.createDiagnosticChat(null, {
+        scenarioId,
+        fault: scenarioFault()
+      })
       await onOpenChat?.(created.chatId, created.characterId)
     } catch (failure) {
       setError(failure.message)
@@ -155,20 +174,14 @@ export function DiagnosticsSettings({
     setNotice('')
     setBusy(true)
     try {
-      const fault = {
-        delayMs: Number(delayMs) || 0,
-        httpStatus: httpStatus ? Number(httpStatus) : null,
-        httpErrorCount: Number(httpErrorCount) || 0,
-        interruptStream: scenarioId === 'slow_stream' && interruptStream,
-        compressionThresholdTokens: compressionThreshold ? Number(compressionThreshold) : null
-      }
-      const next = await client.diagnostics.setPendingFakeScenario(
+      const next = await client.diagnostics.setFakeScenario(
         selectedChatId,
         scenarioId,
-        fault
+        scenarioFault()
       )
       setDiagState((prev) => (prev ? { ...prev, fakeServer: next } : prev))
-      setNotice('已为所选诊断会话的下一次发送配置一次性剧本。')
+      setScenarioDraft(null)
+      setNotice('已为所选会话设置后续发送使用的剧本。')
     } catch (failure) {
       setError(failure.message)
     } finally {
@@ -178,7 +191,6 @@ export function DiagnosticsSettings({
 
   const persistedEnabled = Boolean(settings?.diagnostics?.enabled)
   const showUsageSummary = settings?.diagnostics?.showUsageSummary !== false
-  const fake = diagState?.fakeServer
 
   return (
     <div className="settings-stack diagnostics-settings">
@@ -246,7 +258,7 @@ export function DiagnosticsSettings({
             <article className="settings-card">
               <div className="settings-update-row">
                 <div className="settings-update-meta">
-                  <h4>本地模拟 Chat Completions 服务</h4>
+                  <h4>本地 Fake Server</h4>
                   <p>{fake.running ? `运行中：${fake.baseUrl}` : '已停止。'}</p>
                 </div>
                 <div className="settings-update-actions">
@@ -264,14 +276,6 @@ export function DiagnosticsSettings({
                       启动服务
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={handleCreateDiagnosticChat}
-                  >
-                    新建诊断会话
-                  </Button>
                 </div>
               </div>
 
@@ -281,7 +285,10 @@ export function DiagnosticsSettings({
                   <select
                     value={selectedChatId}
                     disabled={busy || !diagnosticChats.length}
-                    onChange={(event) => setRequestedChatId(event.target.value)}
+                    onChange={(event) => {
+                      setScenarioDraft(null)
+                      setRequestedChatId(event.target.value)
+                    }}
                   >
                     <option value="" disabled>
                       暂无诊断会话
@@ -294,84 +301,91 @@ export function DiagnosticsSettings({
                   </select>
                 </label>
 
-                {fake.running && (
-                  <>
-                    <SelectField
-                      label="下一轮剧本"
-                      value={scenarioId}
-                      options={FAKE_DIAGNOSTIC_SCENARIOS.map(({ id, title, description }) => ({
-                        value: id,
-                        label: title,
-                        keywords: [id, description]
-                      }))}
-                      onChange={setScenarioId}
+                <label className="diag-fake-field">
+                  <span>剧本</span>
+                  <FakeScenarioSelect value={scenarioId} disabled={busy} onChange={editScenario} />
+                </label>
+              </div>
+              <details className="diag-fake-advanced">
+                <summary>高级选项</summary>
+                <div className="diag-fake-grid">
+                  <label className="diag-fake-field">
+                    <span>模拟延迟（ms）</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="30000"
+                      disabled={busy}
+                      value={fault.delayMs ?? 0}
+                      onChange={(event) => editFault('delayMs', event.target.value)}
                     />
+                  </label>
 
-                    <label className="diag-fake-field">
-                      <span>模拟延迟（ms）</span>
-                      <input
-                        type="number"
-                        min="0"
-                        max="30000"
-                        value={delayMs}
-                        onChange={(event) => setDelayMs(event.target.value)}
+                  <label className="diag-fake-field">
+                    <span>模拟 HTTP 错误</span>
+                    <select
+                      disabled={busy}
+                      value={fault.httpStatus ?? ''}
+                      onChange={(event) => editFault('httpStatus', event.target.value)}
+                    >
+                      <option value="">无错误</option>
+                      <option value="429">429 限流</option>
+                      <option value="500">500 服务错误</option>
+                    </select>
+                  </label>
+
+                  <label className="diag-fake-field">
+                    <span>连续错误次数</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="5"
+                      disabled={busy}
+                      value={fault.httpErrorCount ?? 0}
+                      onChange={(event) => editFault('httpErrorCount', event.target.value)}
+                    />
+                  </label>
+
+                  <label className="diag-fake-field">
+                    <span>每轮摘要阈值（Token）</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="32000"
+                      placeholder="沿用会话设置"
+                      disabled={busy}
+                      value={fault.compressionThresholdTokens ?? ''}
+                      onChange={(event) =>
+                        editFault('compressionThresholdTokens', event.target.value)
+                      }
+                    />
+                  </label>
+
+                  {scenarioId === 'slow_stream' && (
+                    <label className="diag-popover-row">
+                      首块后断开连接
+                      <Switch
+                        aria-label="首块后断开连接"
+                        checked={fault.interruptStream === true}
+                        disabled={busy}
+                        onCheckedChange={(value) => editFault('interruptStream', value)}
                       />
                     </label>
-
-                    <label className="diag-fake-field">
-                      <span>模拟 HTTP 错误</span>
-                      <select
-                        value={httpStatus}
-                        onChange={(event) => setHttpStatus(event.target.value)}
-                      >
-                        <option value="">无错误</option>
-                        <option value="429">429 限流</option>
-                        <option value="500">500 服务错误</option>
-                      </select>
-                    </label>
-
-                    <label className="diag-fake-field">
-                      <span>连续错误次数</span>
-                      <input
-                        type="number"
-                        min="0"
-                        max="5"
-                        value={httpErrorCount}
-                        onChange={(event) => setHttpErrorCount(event.target.value)}
-                      />
-                    </label>
-
-                    <label className="diag-fake-field">
-                      <span>本轮摘要阈值（Token）</span>
-                      <input
-                        type="number"
-                        min="1"
-                        max="32000"
-                        placeholder="沿用会话设置"
-                        value={compressionThreshold}
-                        onChange={(event) => setCompressionThreshold(event.target.value)}
-                      />
-                    </label>
-
-                    {scenarioId === 'slow_stream' && (
-                      <label className="diag-popover-row">
-                        首块后断开连接
-                        <Switch checked={interruptStream} onCheckedChange={setInterruptStream} />
-                      </label>
-                    )}
-
-                    <div className="diag-fake-field" style={{ justifyContent: 'flex-end' }}>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy || !selectedChatId}
-                        onClick={handleApplyScenario}
-                      >
-                        应用到下一轮发送
-                      </Button>
-                    </div>
-                  </>
-                )}
+                  )}
+                </div>
+              </details>
+              <div className="diag-fake-actions">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || !selectedChatId || !fake.running}
+                  onClick={handleApplyScenario}
+                >
+                  应用到所选会话
+                </Button>
+                <Button size="sm" disabled={busy} onClick={handleCreateDiagnosticChat}>
+                  新建并打开诊断会话
+                </Button>
               </div>
             </article>
           </div>

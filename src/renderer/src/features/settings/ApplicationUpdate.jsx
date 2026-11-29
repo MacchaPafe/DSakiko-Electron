@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
 import { desktopHost } from '../../host/desktop.js'
@@ -33,47 +33,37 @@ function formatUpdateStatus(update, busy) {
  * @param {object} props 下载偏好、业务客户端及跳转到下载镜像的回调。
  * @returns {import('react').ReactElement} 程序更新设置分组。
  */
-export function ApplicationUpdate({ preferences, client, onMirrors, diagnosticsEnabled = false }) {
-  const [update, setUpdate] = useState(null)
+export function ApplicationUpdate({
+  preferences,
+  client,
+  onMirrors,
+  diagnosticsEnabled = false,
+  updateState,
+  focus = false
+}) {
+  const { update, readError } = updateState
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [versionClicks, setVersionClicks] = useState(0)
   const [unlockHint, setUnlockHint] = useState('')
   const prereleaseSwitchId = useId()
   const prereleaseHintId = `${prereleaseSwitchId}-hint`
+  const section = useRef(null)
 
   useEffect(() => {
-    const host = desktopHost()
-    if (!host.appUpdate) return
-    let mounted = true
-    const unsubscribe = host.onAppUpdate(setUpdate)
-    void host
-      .appUpdate('state')
-      .then(({ result, problem }) => {
-        if (!mounted) return
-        if (problem) setError(problem.message)
-        else setUpdate(result)
-      })
-      .catch((failure) => {
-        if (mounted) setError(failure.message)
-      })
-    return () => {
-      mounted = false
-      unsubscribe()
-    }
-  }, [])
+    if (focus) section.current?.scrollIntoView({ block: 'start' })
+  }, [focus])
 
   const prerelease = acceptsPrereleases(preferences?.prerelease, update?.installedVersion ?? '')
   const busy = ['checking', 'downloading', 'preparing'].includes(update?.phase)
   const statusText = formatUpdateStatus(update, busy)
-  const displayError = error || update?.error
+  const displayError = error || update?.error || readError
 
   async function act(action) {
     setError('')
     try {
       const result = await desktopHost().appUpdate(action)
       if (result.problem) setError(result.problem.message)
-      else setUpdate(result.result)
     } catch (failure) {
       setError(failure.message)
     }
@@ -120,7 +110,7 @@ export function ApplicationUpdate({ preferences, client, onMirrors, diagnosticsE
   }
 
   return (
-    <section aria-label="程序更新">
+    <section aria-label="程序更新" ref={section}>
       <h3>程序更新</h3>
       <div className="settings-stack">
         <article className="settings-card settings-update-card">

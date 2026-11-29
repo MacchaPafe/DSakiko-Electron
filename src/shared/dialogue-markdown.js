@@ -15,8 +15,10 @@ const closing = new Set(brackets.values())
 const command = /^(?:git|npm|pnpm|yarn|pip|uv|python[\d.]*|node|curl|docker|cd|ls|sudo)\s+\S/i
 const processor = unified().use(remarkParse).use(remarkGfm).use(remarkDialogueLinks)
 const recent = new Map()
+const pathTokens = /[^\s<>"'`()[\]{}，。；！？、：「」『』【】（）]+/gu
+const filenameBoundary = /[\s<>"'`()[\]{}，。；！？、：「」『』【】（）,;!?]/u
 
-/** @typedef {{text: string, audible: boolean, href?: string}} SubtitleRun 同一朗读状态和链接目标的一段可见字幕。 */
+/** @typedef {{text: string, audible: boolean, href?: string, filePath?: string}} SubtitleRun 同一朗读状态和链接目标的一段可见字幕。 */
 
 function textNode(value) {
   return { type: 'text', value }
@@ -44,13 +46,81 @@ function address(value) {
   return null
 }
 
-function textLinks(value) {
+function filePath(value, explicit = false) {
+  if (value.includes('\0') || /[\r\n\t]/.test(value) || value.length > 4096) return null
+  if (/^file:\/\/\//i.test(value) || /^[a-z]:[/\\]/i.test(value)) return value
+  if (/^[a-z][\w+.-]*:|^[/\\]{2}|^[#?]/i.test(value)) return null
+  if (/^(?:\/|\.\.?[/\\])/.test(value)) return value
+  if (explicit) return value || null
+  if (!/[/\\].+\.[\p{L}\p{N}]+$/u.test(value) || address(value)) return null
+  return value
+}
+
+function markdownFilePath(value) {
+  if (!filePath(value, true)) return null
+  if (/^file:\/\//i.test(value)) return value
+  try {
+    return filePath(decodeURIComponent(value), true)
+  } catch {
+    return value
+  }
+}
+
+function localLink(node, target, audible) {
+  return {
+    ...node,
+    filePath: target,
+    fileAudible: audible,
+    data: { hProperties: { 'data-dialogue-file': target } }
+  }
+}
+
+function textLinks(value, workspaceNames) {
   const nodes = []
+  const matches = (linkifier.match(value) ?? []).map((match) => ({
+    index: match.index,
+    end: match.lastIndex,
+    node: linkNode(match.raw, match.url)
+  }))
+  for (const match of value.matchAll(pathTokens)) {
+    const raw = match[0].replace(/[.,;!?]+$/, '')
+    const target = filePath(raw)
+    if (!target) continue
+    matches.push({
+      index: match.index,
+      end: match.index + raw.length,
+      node: localLink(linkNode(raw, target), target, false)
+    })
+  }
+  for (const name of workspaceNames ?? []) {
+    if (!name || !value.includes(name)) continue
+    let index = value.indexOf(name)
+    while (index !== -1) {
+      const end = index + name.length
+      const after = value[end] === '.' ? value[end + 1] : value[end]
+      if (
+        (!index || filenameBoundary.test(value[index - 1])) &&
+        (after === undefined || filenameBoundary.test(after))
+      ) {
+        matches.push({
+          index,
+          end,
+          node: localLink(linkNode(name, name), name, 'plain-text')
+        })
+      }
+      index = value.indexOf(name, end)
+    }
+  }
+  // 同一位置的已登记文件优先于模糊域名。显式网址从协议开始匹配，始终覆盖网址里的文件名。
+  matches.sort(
+    (a, b) => a.index - b.index || b.end - a.end || !!b.node.filePath - !!a.node.filePath
+  )
   let start = 0
-  for (const match of linkifier.match(value) ?? []) {
+  for (const match of matches) {
+    if (match.index < start) continue
     if (match.index > start) nodes.push(textNode(value.slice(start, match.index)))
-    nodes.push(linkNode(match.raw, match.url))
-    start = match.lastIndex
+    nodes.push(match.node)
+    start = match.end
   }
   if (start < value.length) nodes.push(textNode(value.slice(start)))
   return nodes
@@ -72,10 +142,12 @@ function linkLabel(node) {
   return node
 }
 
-/** 历史和舞台共用链接识别，避免行内代码网址在两处有不同的点击行为。
+/** 历史和舞台共用链接识别，工作区中已登记的文件名可覆盖模糊域名。
+ * @param {{workspaceNames?: string[]}} [options] 当前对话登记的文件名。
  * @returns {Function} 处理 Markdown 语法树的 remark 插件转换函数。
  */
-export function remarkDialogueLinks() {
+export function remarkDialogueLinks({ workspaceNames } = {}) {
+  const names = new Set(workspaceNames)
   return (tree, file) => {
     const definitions = new Map()
     function collect(node) {
@@ -90,7 +162,9 @@ export function remarkDialogueLinks() {
         if (target) node = { ...node, type: node.type.replace('Reference', ''), url: target.url }
       }
       if (node.type === 'image') {
-        return { ...linkNode(imageLabel(node), node.url), imageDescription: true }
+        const link = { ...linkNode(imageLabel(node), node.url), imageDescription: true }
+        const target = markdownFilePath(node.url)
+        return target ? localLink(link, target, false) : link
       }
       if (node.type === 'link') {
         // GFM 的裸链接会吞掉紧邻的中日文句号和后续台词；显式链接中的标点则属于作者指定的目标。
@@ -102,16 +176,34 @@ export function remarkDialogueLinks() {
         if (source === label && boundary > 0) {
           const prefix = label.slice(0, boundary)
           const url = address(prefix)
-          if (url) return [linkNode(prefix, url), ...textLinks(label.slice(boundary))]
+          if (url) return [...textLinks(prefix, names), ...textLinks(label.slice(boundary), names)]
         }
         node.namedLink = source.startsWith('[')
+        if (node.namedLink) {
+          const target = markdownFilePath(node.url)
+          if (target) {
+            return localLink(
+              linkLabel(node),
+              target,
+              label !== node.url && label !== target && !address(label)
+            )
+          }
+        } else if (source === label) {
+          const target = names.has(label) ? label : filePath(label)
+          if (target) return localLink(linkLabel(node), target, false)
+        }
         return linkLabel(node)
       }
       if (node.type === 'inlineCode') {
+        const target = names.has(node.value) ? node.value : filePath(node.value)
         const url = address(node.value)
+        if (target && !command.test(node.value)) {
+          const audible = !filePath(node.value) && !url
+          return localLink(linkNode(node.value, target), target, audible)
+        }
         if (url) return linkNode(node.value, url)
       }
-      if (node.type === 'text') return textLinks(node.value)
+      if (node.type === 'text') return textLinks(node.value, names)
       if (node.children) node.children = node.children.flatMap(transform)
       return node
     }
@@ -141,8 +233,8 @@ function sourceSuffix(children) {
 
 function subtitleRuns(tree) {
   const runs = []
-  function append(text, audible, href) {
-    if (text) runs.push({ text, audible, href })
+  function append(text, audible, href, filePath) {
+    if (text) runs.push(filePath ? { text, audible, filePath } : { text, audible, href })
   }
   function visit(node, audible = true, href) {
     switch (node.type) {
@@ -173,6 +265,21 @@ function subtitleRuns(tree) {
         return append(node.value, false)
       case 'link': {
         const label = visibleText(node)
+        if (node.filePath) {
+          if (node.fileAudible === 'plain-text' && audible) {
+            // 工作区文件名可能跨过模糊网址的边界，保留原来的朗读位置以匹配播放进度。
+            for (const part of textLinks(label)) {
+              append(visibleText(part), part.type !== 'link', undefined, node.filePath)
+            }
+            return
+          }
+          return append(
+            label,
+            audible && node.fileAudible && !node.imageDescription,
+            undefined,
+            node.filePath
+          )
+        }
         const target = webHref(node.url)
         if (node.imageDescription) return append(label, false, target)
         if (address(label) || label === node.url) return append('链接', false, target)
@@ -221,7 +328,14 @@ function markActions(runs) {
       actionEnd = Math.max(actionEnd, ends.get(offset) ?? -1)
       const audible = run.audible && offset > actionEnd && !'「」『』'.includes(char)
       const last = segments.at(-1)
-      if (last && last.audible === audible && last.href === run.href) last.text += char
+      if (
+        last &&
+        last.audible === audible &&
+        last.href === run.href &&
+        last.filePath === run.filePath
+      )
+        last.text += char
+      else if (run.filePath) segments.push({ text: char, audible, filePath: run.filePath })
       else segments.push({ text: char, audible, href: run.href })
       offset += char.length
     }
@@ -230,14 +344,17 @@ function markActions(runs) {
 }
 
 /** @param {string} source 存档中的 Markdown 台词。
+ * @param {string[]} [workspaceNames] 渲染时可匹配当前对话已登记的文件名。
  * @returns {{segments: SubtitleRun[], speech: string, count: number, visibleCount: number}} 舞台片段、朗读原稿、可高亮字数与无音频时用于估算阅读时长的可见字数。
  */
-export function dialogueMarkdown(source = '') {
-  if (recent.has(source)) return recent.get(source)
-  const tree = processor.runSync(processor.parse(source), source)
+export function dialogueMarkdown(source = '', workspaceNames) {
+  if (!workspaceNames?.length && recent.has(source)) return recent.get(source)
+  const tree = processor.parse(source)
+  if (workspaceNames?.length) remarkDialogueLinks({ workspaceNames })(tree, source)
+  else processor.runSync(tree, source)
   const segments = markActions(subtitleRuns(tree))
   // 网址前用于引出地址的冒号和空格仍显示，但不占用末尾的朗读时间。
-  if (segments.at(-1)?.audible === false && segments.at(-1)?.href) {
+  if (segments.at(-1)?.audible === false && (segments.at(-1)?.href || segments.at(-1)?.filePath)) {
     const index = segments.findLastIndex((run) => run.audible)
     const run = segments[index]
     const suffix = run?.text.match(/(?:[:：]\s*|\s+)$/u)?.[0]
@@ -259,7 +376,9 @@ export function dialogueMarkdown(source = '') {
   const visibleCount = segments.reduce((total, run) => total + [...run.text].length, 0)
   const result = { segments, speech, count, visibleCount }
   // 播放器每帧读取字数，只缓存少量近期台词。
-  if (recent.size >= 32) recent.delete(recent.keys().next().value)
-  recent.set(source, result)
+  if (!workspaceNames?.length) {
+    if (recent.size >= 32) recent.delete(recent.keys().next().value)
+    recent.set(source, result)
+  }
   return result
 }

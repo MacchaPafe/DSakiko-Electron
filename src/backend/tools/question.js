@@ -37,7 +37,7 @@ export function questionTool() {
     definition: {
       name: 'ask_user',
       description:
-        '在界面上向对方发起提问卡片（适用于需要明确抉择、问卷选项或正式确认的场景；日常闲聊请直接在台词中提问）。调用后立即返回 accepted，请在本轮最后正常输出台词引导对方作答；对方始终可以选择候选项、自由输入或跳过；后续轮次通过 async_tool_results 返回 { kind: "answered", answer: "回答" } 或 { kind: "skipped" }。跳过表示未提供答案，不代表同意、否定或默认选择，请自然继续而非反复追问。',
+        '通过选项卡界面，向对方提问。适用于需要明确抉择的场景；日常闲聊请直接在台词中提问。\n无论回复的语言要求如何，请始终使用中文编写问题和选项。\n调用后不会立刻得到结果，请在本轮最后正常输出台词引导对方作答。对方的回答会作为后续的消息返回。\n跳过表示未回答该问题，不代表同意、否定或默认选择，请自然继续而非反复追问。',
       dependencies: [],
       mode: 'async',
       parametersSchema: questionKind.requestSchema,

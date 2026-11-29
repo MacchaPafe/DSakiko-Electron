@@ -8,16 +8,18 @@ import { usePopoverAbove } from '../../components/ui/use-command-palette.js'
  */
 export function ClearChatConfirmation({ anchor, intent, pending, onConfirm, onCancel, onDismiss }) {
   const popover = useRef(null)
-  const cancel = useRef(null)
+  const confirm = useRef(null)
   const title = useId()
   const details = useId()
   const open = Boolean(intent)
   usePopoverAbove(popover, anchor, open)
   useLayoutEffect(() => {
-    if (open) cancel.current?.focus()
+    if (open) confirm.current?.focus()
   }, [open])
 
   function handleKeyDown(event) {
+    // 从命令栏转移焦点后，长按打开确认框的回车不会继续触发清空。
+    if (event.key === 'Enter' && event.repeat) event.preventDefault()
     if (event.key !== 'Escape') return
     event.preventDefault()
     event.stopPropagation()
@@ -48,10 +50,16 @@ export function ClearChatConfirmation({ anchor, intent, pending, onConfirm, onCa
           </p>
           {intent.error && <p role="alert">{intent.error}</p>}
           <div className="command-confirmation-actions">
-            <Button ref={cancel} size="sm" variant="outline" disabled={pending} onClick={onCancel}>
+            <Button size="sm" variant="outline" disabled={pending} onClick={onCancel}>
               取消
             </Button>
-            <Button size="sm" variant="destructive" disabled={pending} onClick={onConfirm}>
+            <Button
+              ref={confirm}
+              size="sm"
+              variant="destructive"
+              disabled={pending}
+              onClick={onConfirm}
+            >
               {pending ? '正在清空…' : '清空对话'}
             </Button>
           </div>

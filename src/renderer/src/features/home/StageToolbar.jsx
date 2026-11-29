@@ -43,6 +43,7 @@ function measureToolbar(bar, grip) {
  * @param {boolean} [props.story] 是否使用剧情舞台的固定工具位置。
  * @param {boolean} [props.locked] 回放期间锁定换装和背景。
  * @param {() => void} [props.onExpand] 打开全窗口舞台。
+ * @param {(keyboardApply?: boolean) => boolean} [props.onRestorePickerFocus] 尝试恢复输入框焦点，键盘应用背景时可直接恢复。
  * @param {object} [props.initialAnchor] 普通舞台记住的拖动手柄位置。
  * @param {object|null} props.wardrobe 换装浮窗配置，不可用时为 null。
  * @param {(factor: number) => void} props.onZoom 舞台角色缩放回调。
@@ -60,6 +61,7 @@ export function StageToolbar({
   story = false,
   locked = false,
   onExpand,
+  onRestorePickerFocus,
   initialAnchor,
   onPlace
 }) {
@@ -186,10 +188,11 @@ export function StageToolbar({
       }
     }
     function dismissOnEscape(event) {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       event.preventDefault()
       closeWardrobe?.()
       closeBackground()
+      if (onRestorePickerFocus?.()) return
       const button = backgroundOpen ? backgroundTrigger : trigger
       button.current?.focus()
     }
@@ -199,7 +202,7 @@ export function StageToolbar({
       document.removeEventListener('pointerdown', dismissOutside)
       document.removeEventListener('keydown', dismissOnEscape)
     }
-  }, [open, backgroundOpen, suspended, closeBackground, closeWardrobe])
+  }, [open, backgroundOpen, suspended, closeBackground, closeWardrobe, onRestorePickerFocus])
 
   const activeTheatrePanel = Boolean(theatre?.panel)
   const closeTheatrePanel = theatre?.setPanel
@@ -257,8 +260,9 @@ export function StageToolbar({
     theatre?.setPanel(null)
     background.toggle()
   }
-  function finishBackground() {
+  function finishBackground(keyboardApply = false) {
     closeBackground()
+    if (keyboardApply && onRestorePickerFocus?.(true)) return
     backgroundTrigger.current?.focus()
   }
   function toggle() {

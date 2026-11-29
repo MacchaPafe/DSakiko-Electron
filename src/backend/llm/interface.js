@@ -20,7 +20,7 @@ import {
   semanticHistory,
   turnFingerprint
 } from './replay.js'
-import { uuid, copy, requireValue, failure, problem } from '../core/support.js'
+import { uuid, copy, requireValue, failure, problem, fingerprint } from '../core/support.js'
 import { extractDiagnosticUsage } from '../diagnostics/usage.js'
 import { sanitizeHeaders, sanitizeUrl } from '../diagnostics/sanitize.js'
 
@@ -95,6 +95,8 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
  * @property {Pick<import('../../shared/contracts/presentation.js').PerformanceCatalog, 'motions' | 'expressions' | 'presets'>} performances 可供模型选择的普通动作、表情与组合参考。
  */
 
+/** @typedef {Pick<AgentCharacter, 'id' | 'modelVersion' | 'performances'>} AgentPerformance */
+
 /** @typedef {Pick<import('../../shared/contracts/conversation.js').CharacterLine, 'id' | 'speakerId' | 'speakerLabel' | 'formId' | 'text' | 'translation' | 'emotion' | 'performance'>} ContextLine 用于构建历史上下文的角色台词摘要。 */
 
 /**
@@ -161,6 +163,7 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
  * @typedef {object} GenerationObserver
  * @property {(update: ResponseUpdate) => Promise<void>} onResponse 接收模型输出的思考过程、工具调用或台词。
  * @property {(result: import('../../shared/contracts/conversation.js').ToolResultMessage) => Promise<void>} onToolResult 接收单次工具调用的执行结果。
+ * @property {() => Promise<AgentPerformance[]>} [readPerformanceCapabilities] 在下一次请求前读取变更后的服装能力。
  */
 
 /**
@@ -284,7 +287,8 @@ export class Agent {
       'scenario.njk',
       'summary.njk',
       'character-context.njk',
-      'runtime-controls.njk'
+      'runtime-controls.njk',
+      'performance-update.njk'
     ])
       this.templates.getTemplate(name, true)
   }
@@ -304,24 +308,30 @@ export class Agent {
   }
 
   /**
-   * 渲染固定系统提示词，与人物、形态、语言和模型能力无关。
+   * 按对话模式渲染系统提示词。
+   * @param {Pick<GenerationRequest, 'mode'>} request 对话编排模式。
+   * @returns {string} 对应模式的系统提示词。
    */
-  system() {
-    return this.templates.render('system.njk', {})
+  system({ mode }) {
+    return this.templates.render('system.njk', { mode })
   }
 
   /** 生成控制消息，即向模型说明本轮该如何回复的消息。
    * 控制消息只存在于请求尾部，只会在当前轮次中存在，不会写入历史中。 */
   controls(request) {
     const characters = speakerNames(request.characters)
+    const performanceSpeakers = characters
+      .filter(({ modelVersion }) => modelVersion === 'v3')
+      .map(({ speaker }) => speaker)
+    const { language, translationLanguage } = request.options
     const examples = characters.map((character) => {
       const greeting = { Japanese: 'また会えて嬉しい。', Chinese: '很高兴又见到你。' }
       const line = {
         speaker: character.speaker,
-        text: greeting[request.options.language] ?? greeting.Chinese,
-        translation: request.options.translationLanguage
-          ? (greeting[request.options.translationLanguage] ?? greeting.Chinese)
-          : null,
+        text: greeting[language] ?? greeting.Chinese,
+        ...(translationLanguage
+          ? { translation: greeting[translationLanguage] ?? greeting.Chinese }
+          : {}),
         emotion: 'happiness'
       }
       if (character.modelVersion === 'v3') line.performance = { motion: 'auto', expression: 'auto' }
@@ -330,8 +340,9 @@ export class Agent {
     return this.templates.render('runtime-controls.njk', {
       mode: request.mode,
       characters,
-      language: request.options.language,
-      translationLanguage: request.options.translationLanguage,
+      performanceSpeakers,
+      language,
+      translationLanguage,
       scenario: request.scenario,
       knowledge: request.supplementalContext,
       hasTools: Boolean(
@@ -343,6 +354,38 @@ export class Agent {
         ...(request.chatgptWebSearch ? ['web_search'] : [])
       ].sort(),
       example: JSON.stringify({ lines: examples })
+    })
+  }
+
+  /**
+   * 对已发送的请求只追加变更说明，并用该步骤发出的目录校验其最终台词。
+   * @param {GenerationRequest} request 当前轮次的内部请求副本。
+   * @param {import('ai').ModelMessage[]} messages 当前的消息序列。
+   * @param {AgentPerformance[]} latest 对话发布的最新服装能力。
+   * @returns {void}
+   */
+  refreshPerformance(request, messages, latest) {
+    if (!latest.length) return
+    const changedIds = new Set()
+    request.characters = request.characters.map((character) => {
+      const update = latest.find(({ id }) => id === character.id)
+      if (
+        !update ||
+        (character.modelVersion === update.modelVersion &&
+          fingerprint(character.performances) === fingerprint(update.performances))
+      )
+        return character
+      changedIds.add(character.id)
+      return { ...character, ...update }
+    })
+    if (!changedIds.size) return
+    const characters = speakerNames(request.characters).filter(({ id }) => changedIds.has(id))
+    const performanceSpeakers = characters
+      .filter(({ modelVersion }) => modelVersion === 'v3')
+      .map(({ speaker }) => speaker)
+    messages.push({
+      role: 'user',
+      content: this.templates.render('performance-update.njk', { characters, performanceSpeakers })
     })
   }
 
@@ -371,7 +414,11 @@ export class Agent {
       }
       messages.push({
         role: 'user',
-        content: this.templates.render('character-context.njk', { ...context, switchedIds })
+        content: this.templates.render('character-context.njk', {
+          ...context,
+          switchedIds,
+          replacesPrevious: previousContext !== null
+        })
       })
       previousContext = context
     }
@@ -558,10 +605,11 @@ export class Agent {
         character && typeof line.text === 'string' && line.text.trim().length > 0,
         'invalid_output'
       )
+      const translation = line.translation ?? null
       requireValue(
         request.options.translationLanguage
-          ? typeof line.translation === 'string' && line.translation.trim().length > 0
-          : line.translation === null,
+          ? typeof translation === 'string' && translation.trim().length > 0
+          : translation === null,
         'invalid_output'
       )
       requireValue(
@@ -570,18 +618,20 @@ export class Agent {
         ),
         'invalid_output'
       )
-      const performance =
-        character.modelVersion === 'v3'
-          ? (line.performance ?? { motion: 'auto', expression: 'auto' })
-          : { motion: 'auto', expression: 'auto' }
+      const selection = character.modelVersion === 'v3' ? (line.performance ?? {}) : {}
+      requireValue(typeof selection === 'object' && !Array.isArray(selection), 'invalid_output')
+      const performance = { motion: 'auto', expression: 'auto' }
       for (const [key, catalog] of [
         ['motion', character.performances.motions],
         ['expression', character.performances.expressions]
       ]) {
+        const choice = selection[key]
+        if (choice == null || (typeof choice === 'string' && choice.trim() === '')) continue
         requireValue(
-          performance[key] === 'auto' || catalog.some((option) => option.id === performance[key]),
+          choice === 'auto' || catalog.some((option) => option.id === choice),
           'invalid_output'
         )
+        performance[key] = choice
       }
       return {
         id: uuid(),
@@ -589,9 +639,9 @@ export class Agent {
         speakerLabel: character.speaker,
         formId: character.formId,
         text: line.text,
-        translation: line.translation,
+        translation,
         emotion: line.emotion,
-        performance: copy(performance)
+        performance
       }
     })
   }
@@ -604,7 +654,7 @@ export class Agent {
    * @returns {Promise<{ status: 'completed' | 'cancelled', usage: TokenUsage | null }>} 生成循环的完成状态与最近一次模型请求的 Token 消耗。
    */
   async run(request, observer, signal) {
-    // 调用方更新设置不能改变正在进行中的工具循环；工具执行函数与诊断回调单独保留。
+    // 冻结轮次配置，演出能力仅在请求之间通过观察器显式刷新。
     const fixed = {
       ...copy({
         ...request,
@@ -683,7 +733,12 @@ export class Agent {
     for (let step = 0; step < request.options.limits.maxSteps; step += 1) {
       signal?.throwIfAborted()
       const stepPhase = nextPhase
-      // 工具执行后只检查，不再更换历史前缀或重跑已完成的副作用。
+      if (observer.readPerformanceCapabilities) {
+        const latest = await observer.readPerformanceCapabilities()
+        signal?.throwIfAborted()
+        this.refreshPerformance(request, messages, latest)
+      }
+      // 将新增工具结果及规则计入本次预算，保留已发送的历史前缀。
       const current = await this.inspectContext(request, messages)
       requireValue(
         current.fit !== 'over-budget',
@@ -987,7 +1042,7 @@ export class Agent {
         messages.push({
           role: 'user',
           content:
-            '上一响应的台词格式不合法。请按本轮 runtime_controls 规定的 JSON 格式重新输出台词，不要重复执行工具。'
+            '上一响应的台词格式有误。请按本轮 runtime_controls 和最新演出要求重新输出台词 JSON，不要重复执行工具。'
         })
         continue
       }
@@ -1088,8 +1143,20 @@ export class Agent {
       context = turn.characterContext ?? context
       if (turn.characterContext) {
         // 摘要模型看到的介绍和台词署名应与当时的普通对话一致。
-        const profile = this.templates.render('character-context.njk', context)
-        turn.characterContext = profile === previousProfile ? null : profile
+        const profile = this.templates.render('character-context.njk', {
+          ...context,
+          replacesPrevious: false
+        })
+        turn.characterContext = null
+        if (profile !== previousProfile) {
+          turn.characterContext =
+            previousProfile === null
+              ? profile
+              : this.templates.render('character-context.njk', {
+                  ...context,
+                  replacesPrevious: true
+                })
+        }
         previousProfile = profile
       }
       for (const message of turn.messages) {

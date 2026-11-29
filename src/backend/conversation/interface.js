@@ -54,6 +54,35 @@ function generationForChat(global, chat, overrides) {
   )
 }
 
+function performanceSettingsKey(chat) {
+  const { characters, presentation } = chat.meta.settings
+  return fingerprint([
+    characters,
+    chat.mode === 'scripted-dialogue' ? presentation.orientation : null
+  ])
+}
+
+/**
+ * 提取发给模型的演出能力，小剧场只提供当前朝向可播放的动作。
+ * @param {import('../../shared/contracts/characters.js').CharacterCapabilities} character 当前服装能力。
+ * @param {string | null} direction 小剧场朝向。单人对话为 null。
+ * @returns {import('../llm/interface.js').AgentPerformance} 候选动作、表情和预设。
+ */
+function generationPerformance(character, direction) {
+  const { id, modelVersion, motionDirections } = character
+  const { expressions } = character.performances
+  let { motions, presets } = character.performances
+  if (modelVersion === 'v3' && direction) {
+    motions = motions.filter(({ id }) => {
+      const variants = motionDirections?.[id] ?? []
+      return variants.includes(direction) || (direction === 'C' && variants.includes(''))
+    })
+    const ids = new Set(motions.map(({ id }) => id))
+    presets = presets.filter(({ motion }) => ids.has(motion))
+  }
+  return { id, modelVersion, performances: { motions, expressions, presets } }
+}
+
 /** @typedef {import('../../shared/contracts/conversation.js').UserSubmission} UserSubmission */
 /** @typedef {import('../../shared/contracts/conversation.js').LineRef} LineRef */
 /** @typedef {import('../../shared/contracts/settings.js').TurnOptions} TurnOptions */
@@ -77,6 +106,7 @@ function generationForChat(global, chat, overrides) {
  * @property {import('../../shared/contracts/settings.js').GenerationOptions} generation 本轮生效的生成参数。
  * @property {import('../../shared/contracts/settings.js').SpeechOptions} speech 本轮生效的语音合成参数。
  * @property {import('../../shared/contracts/characters.js').CharacterCapabilities[]} capabilities 本轮参与角色的能力快照（包含声音与形态信息），不随角色目录后续修改而改变。
+ * @property {string} performanceSettings 确定初始演出能力的服装和舞台朝向配置摘要。
  * @property {Set<string>} voicedCharacters 本轮可合成语音的角色。
  * @property {import('../llm/interface.js').ContextInspection} inspection 受理前的上下文预算与模型能力检查结果。
  */
@@ -341,6 +371,22 @@ export class Conversations {
       : this.characters.resolveCapabilities(id, options)
   }
 
+  /**
+   * 读取当前服装的提示词和校验所需数据，资源由读取操作临时持有。
+   * @param {import('../../shared/contracts/conversation.js').Chat} chat 当前对话。
+   * @returns {Promise<import('../llm/interface.js').AgentPerformance[]>} 本轮角色最新演出能力。
+   */
+  async readPerformanceCapabilities(chat) {
+    return this.assets.using({}, async (owner) => {
+      const capabilities = await this.capabilities(chat, owner)
+      const scene =
+        chat.mode === 'scripted-dialogue' ? await this.scene(chat, true, owner, capabilities) : null
+      return capabilities.map((character, index) =>
+        generationPerformance(character, scene?.slots[index].layout.direction ?? null)
+      )
+    })
+  }
+
   characterPresentation(owner, id, selection) {
     const options = {
       formId: selection.formId,
@@ -395,6 +441,16 @@ export class Conversations {
   async withScene(chat, operation) {
     // 待 operation（如 createSequence 或 setScene）建立好自身的资源保护后，才释放解析阶段创建的临时持有者。
     return this.assets.using(chat, async (owner) => operation(await this.scene(chat, false, owner)))
+  }
+
+  /** @param {string} chatId 目标对话。 @returns {Promise<void>} 按最后保存的服装更新舞台。 */
+  async refreshScene(chatId) {
+    await this.queue.run(chatId, async () => {
+      const state = await this.state(chatId)
+      await this.withScene(state.chat, (scene) =>
+        this.performance.setScene(state.sequenceId, scene)
+      )
+    })
   }
 
   /**
@@ -489,6 +545,7 @@ export class Conversations {
       audioProblems: copy(state.audioProblems),
       synthesizingLines: [...state.audioTokens.keys()],
       diagnosticConnection: this.diagnosticBindings.get(state.chat.id) ?? null,
+      diagnosticScenarioId: this.diagnostics?.fakeServer?.chatScenarioId(state.chat.id) ?? null,
       problem: copy(state.problem)
     }
   }
@@ -821,22 +878,6 @@ export class Conversations {
       }
       const capabilities = await this.capabilities(chat, resourceOwner)
       const scene = await this.scene(chat, true, resourceOwner, capabilities)
-      if (chat.mode === 'scripted-dialogue') {
-        for (const [index, role] of capabilities.entries()) {
-          if (role.modelVersion !== 'v3') continue
-          const direction = scene.slots[index].layout.direction
-          const motions = role.performances.motions.filter(({ id }) => {
-            const variants = role.motionDirections?.[id] ?? []
-            return variants.includes(direction) || (direction === 'C' && variants.includes(''))
-          })
-          const ids = new Set(motions.map(({ id }) => id))
-          role.performances = {
-            ...role.performances,
-            motions,
-            presets: role.performances.presets.filter((item) => ids.has(item.motion))
-          }
-        }
-      }
       const override = options.speech?.enabled ?? chat.meta.settings.speech.enabled
       const voicePreference =
         override === undefined && !speech.enabled ? await this.settings.voicePreference() : null
@@ -891,20 +932,17 @@ export class Conversations {
       const request = {
         turnId: '',
         mode: chat.mode,
-        characters: capabilities.map((character) => ({
-          id: character.id,
+        characters: capabilities.map((character, index) => ({
+          ...generationPerformance(
+            character,
+            chat.mode === 'scripted-dialogue' ? scene.slots[index].layout.direction : null
+          ),
           name: character.name,
           selfNameMode: character.selfNameMode,
           forms: copy(character.forms),
-          modelVersion: character.modelVersion,
           formId: character.formId,
           displayName: character.displayName,
-          description: character.description,
-          performances: {
-            motions: character.performances.motions,
-            expressions: character.performances.expressions,
-            presets: character.performances.presets
-          }
+          description: character.description
         })),
         userPersona: chat.userPersona
           ? { displayName: chat.userPersona.displayName, description: chat.userPersona.description }
@@ -935,6 +973,7 @@ export class Conversations {
         speech,
         generation,
         capabilities,
+        performanceSettings: performanceSettingsKey(chat),
         voicedCharacters,
         scene,
         inspection,
@@ -1188,7 +1227,11 @@ export class Conversations {
           this.diagnosticOrigins.set(candidate.id, new Map())
         const origins = this.diagnosticOrigins.get(candidate.id)
         if (replaceId) origins.delete(replaceId)
-        origins.set(turnId, { ...prepared.fakeBinding, scenarioId: fakeSession.scenarioId })
+        origins.set(turnId, {
+          ...prepared.fakeBinding,
+          runModelId: fakeSession.connection.modelId,
+          scenarioId: fakeSession.scenarioId
+        })
       }
       await this.assets
         .replaceReferences(state.resourceOwner, extractAssetReferences(saved))
@@ -1250,6 +1293,7 @@ export class Conversations {
    */
   async execute(state, run) {
     const signal = run.controller.signal
+    let performanceSettings = run.prepared.performanceSettings
     try {
       await this.performance.setActivity(state.sequenceId, 'thinking')
       // 在对话串行队列之外等待耗时的模型生成，仅在收到增量响应或工具结果回调时进入队列更新状态，防止长任务占住队列导致 stopTurn 无法执行。
@@ -1260,6 +1304,15 @@ export class Conversations {
             diagnostics: run.diagCallback ?? null
           },
           {
+            readPerformanceCapabilities: () =>
+              this.queue.run(state.chat.id, async () => {
+                signal.throwIfAborted()
+                const currentSettings = performanceSettingsKey(state.chat)
+                if (currentSettings === performanceSettings) return []
+                const capabilities = await this.readPerformanceCapabilities(state.chat)
+                performanceSettings = currentSettings
+                return capabilities
+              }),
             onResponse: (update) =>
               this.queue.run(state.chat.id, () => this.acceptResponse(state, run, update)),
             onToolResult: (result) =>
@@ -1932,8 +1985,7 @@ export class Conversations {
       selection.modelOverrides[selection.formId] = input.modelId
       chat.meta.settings.characters[definition.id] = selection
     })
-    const state = await this.state(chatId)
-    await this.withScene(state.chat, (scene) => this.performance.setScene(state.sequenceId, scene))
+    await this.refreshScene(chatId)
     return { character: resolvedName, modelId: input.modelId, state: 'saved' }
   }
 
@@ -2911,6 +2963,33 @@ export class Conversations {
   }
 
   /**
+   * 在同一把会话锁内应用持续剧本和对应的临时 Fake 模型。
+   * @param {string} chatId 诊断会话。
+   * @param {string} scenarioId 剧本 ID。
+   * @param {import('../../shared/contracts/diagnostics.js').FakeFaultConfig | null} fault 模拟故障。
+   * @param {string} connectionId 开始配置时的服务实例。
+   * @returns {Promise<import('../../shared/contracts/diagnostics.js').FakeServerStatus>} 当前服务状态。
+   */
+  async configureFakeScenario(chatId, scenarioId, fault, connectionId) {
+    return this.queue.run(chatId, async () => {
+      const state = await this.state(chatId)
+      this.assertIdle(state)
+      requireValue(
+        state.chat.meta.extensions?.diagnostic === true,
+        'invalid_diagnostic_chat',
+        '仅允许在诊断会话中配置 Fake 剧本。'
+      )
+      await this.diagnostics.requireEnabled()
+      const server = this.diagnostics.fakeServer
+      const selection = server.setChatScenario(chatId, scenarioId, fault, connectionId)
+      // 临时连接和持续剧本只属于当前服务实例。
+      this.diagnosticBindings.set(chatId, selection)
+      this.publish(state)
+      return server.getStatus()
+    })
+  }
+
+  /**
    * 部分更新对话配置，数组整体替换，连接和模型以一组校验并写入。
    * @param {string} chatId 对话 ID。
    * @param {import('../../shared/contracts/settings.js').ChatSettingsPatch} patch 要修改的已知配置组。
@@ -2961,7 +3040,7 @@ export class Conversations {
           previous &&
           (previous.connectionId !== selected.connectionId || previous.modelId !== selected.modelId)
         )
-          this.diagnostics.fakeServer.clearPendingForChat(chatId)
+          this.diagnostics.fakeServer.clearScenariosForChat(chatId)
         this.diagnosticBindings.set(chatId, {
           connectionId: selected.connectionId,
           modelId: selected.modelId
@@ -2981,7 +3060,7 @@ export class Conversations {
       if (selectsModel && !resetsModel) await this.settings.assertUserSelection(next.generation)
       if (selectsModel) {
         this.diagnosticBindings.delete(chatId)
-        this.diagnostics?.fakeServer?.clearPendingForChat?.(chatId)
+        this.diagnostics?.fakeServer?.clearScenariosForChat(chatId)
         chat.meta.extensions.modelSelectionVersion = 1
       }
       if (changes.tools) {
@@ -3031,12 +3110,7 @@ export class Conversations {
     })
     // 服装构图只影响客户端画布；保存一次拖动不需要重新解析两套动作目录。
     const sceneChanged = Object.keys(changes.presentation ?? {}).some((key) => key !== 'frames')
-    if (sceneChanged || changes.characters) {
-      const state = await this.state(chatId)
-      await this.withScene(state.chat, (scene) =>
-        this.performance.setScene(state.sequenceId, scene)
-      )
-    }
+    if (sceneChanged || changes.characters) await this.refreshScene(chatId)
   }
 
   /**
@@ -3272,6 +3346,7 @@ export class Conversations {
       state.pending = []
       this.diagnosticBindings.delete(chatId)
       this.diagnosticOrigins.delete(chatId)
+      this.diagnostics?.fakeServer?.clearScenariosForChat(chatId)
       this.diagnostics?.clearChat(chatId)
       this.states.delete(chatId)
       await this.performance

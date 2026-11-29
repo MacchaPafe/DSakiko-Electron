@@ -1,0 +1,8 @@
+{% if character.modelVersion == 'v3' %}
+该角色本轮可选的动作和表情如下：
+motions：{{ character.performances.motions | dump }}
+expressions：{{ character.performances.expressions | dump }}
+常用动作与表情搭配参考（选用时请将其中的 motion 与 expression ID 分别填入 performance）：{{ character.performances.presets | default([]) | dump }}
+{% else %}
+请省略 performance 字段。
+{% endif %}

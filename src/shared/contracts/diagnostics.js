@@ -3,6 +3,20 @@
  * 本文件仅包含类型定义与纯常量，不导入 Electron、Node 或 React 运行时。
  */
 
+export const MAX_DIAGNOSTIC_EXPORT_BYTES = 16 * 1024 * 1024
+
+/** @typedef {'run' | 'chat'} DiagnosticExportScope */
+
+/**
+ * @typedef {object} DiagnosticExportPreview
+ * @property {string} filename 建议的保存文件名。
+ * @property {boolean} includeContent 是否请求包含仍可用的快照正文。
+ * @property {number} runCount 导出的诊断运行数。
+ * @property {string} warning 正文和脱敏范围说明。
+ * @property {string} content 用于预览、复制和保存的 JSON。
+ * @property {number} byteSize JSON 的 UTF-8 字节数。
+ */
+
 /** @typedef {'generation' | 'tool-followup' | 'format-repair' | 'summary'} DiagnosticStepPhase */
 /** @typedef {'completed' | 'failed' | 'cancelled'} DiagnosticStepStatus */
 
@@ -54,7 +68,7 @@
  * @property {number | null} [httpStatus] 模拟返回的 HTTP 错误状态码（如 429 或 500）。
  * @property {number} [httpErrorCount] 连续返回错误响应的次数。
  * @property {boolean} [interruptStream] 在慢速 SSE 发送第一个片段后断开连接。
- * @property {number | null} [compressionThresholdTokens] 仅本次 Fake 运行的摘要触发阈值。
+ * @property {number | null} [compressionThresholdTokens] Fake 运行的摘要触发阈值。
  */
 
 /**
@@ -67,6 +81,7 @@
  * @property {string | null} modelId 当前临时模型 ID。
  * @property {string | null} responsesModelId Responses 协议的临时模型 ID。
  * @property {Record<string, { scenarioId: string, fault: FakeFaultConfig | null }>} pendingScenarios 按会话记录的待执行一次性剧本。
+ * @property {Record<string, { scenarioId: string, fault: FakeFaultConfig | null }>} chatScenarios 当前服务实例中持续生效的会话剧本。
  */
 
 /**

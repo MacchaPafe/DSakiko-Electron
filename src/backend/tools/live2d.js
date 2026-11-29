@@ -10,13 +10,13 @@ export function live2dTools(live2d) {
     syncTool(
       {
         name: 'fetch_all_live2d_models',
-        description: '列出当前对话角色在当前人格下的可用服装（modelId 与名称）及当前选中项。',
+        description: '列出当前对话角色的可用服装（modelId 与名称），及当前使用的服装。',
         requiredCapabilities: ['live2d'],
         parametersSchema: parameters({
           character: {
             ...textParameter,
             description:
-              '要查询的角色名（使用本轮参与角色的角色名）；省略时列出本对话全部参与角色的可用服装。'
+              '要查询的角色名（使用本轮参与角色的角色名）；省略时，将列出本对话全部参与角色的可用服装。'
           }
         })
       },
@@ -26,14 +26,14 @@ export function live2dTools(live2d) {
       {
         name: 'change_character_live2d',
         description:
-          '为指定角色切换当前人格下的服装（需先调用 fetch_all_live2d_models 获取可用 modelId）。调用成功后即可在台词中按已换装的状态自然表现。切勿提及后端保存或前端加载等技术细节。',
+          '为指定角色切换 live2d 服装（需先调用 fetch_all_live2d_models 获取可用 modelId）。调用成功后即可在台词中按已换装的状态自然表现。切勿提及后端保存或前端加载等技术细节。',
         dependencies: ['fetch_all_live2d_models'],
         requiredCapabilities: ['live2d'],
         parametersSchema: parameters(
           {
             character: {
               ...textParameter,
-              description: '目标角色的角色名（必须使用本轮参与角色的角色名）。'
+              description: '目标角色的角色名称'
             },
             modelId: {
               ...textParameter,

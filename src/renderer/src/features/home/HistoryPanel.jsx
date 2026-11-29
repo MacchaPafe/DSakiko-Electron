@@ -102,7 +102,7 @@ function ToolDetails({ tool }) {
     </section>
   )
 }
-function ReasoningDetails({ text }) {
+function ReasoningDetails({ text, chat }) {
   const [expanded, setExpanded] = useState(false)
   function toggle(event) {
     setExpanded(event.currentTarget.open)
@@ -112,7 +112,7 @@ function ReasoningDetails({ text }) {
       <summary>模型思考了</summary>
       {expanded && (
         <div className="history-reasoning">
-          <MessageText text={text} />
+          <MessageText text={text} chat={chat} />
         </div>
       )}
     </details>
@@ -161,6 +161,7 @@ function LotteryResultCard({ lottery }) {
 
 function HistoryMessage({
   client,
+  chat,
   theatre,
   row,
   actions,
@@ -170,7 +171,7 @@ function HistoryMessage({
   onPlay,
   onReplayTurn
 }) {
-  if (row.kind === 'reasoning') return <ReasoningDetails text={row.text} />
+  if (row.kind === 'reasoning') return <ReasoningDetails text={row.text} chat={chat} />
   if (row.kind === 'sources')
     return (
       <details className="history-tools">
@@ -253,11 +254,11 @@ function HistoryMessage({
             <LotteryResultCard lottery={row.lottery} />
           ) : (
             <div className="history-bubble">
-              <MessageText text={row.text} />
+              <MessageText text={row.text} chat={chat} />
               {row.attachments && <FileDownloads client={client} files={row.attachments} />}
               {row.kind === 'assistant' && row.translation && (
                 <div className="history-translation">
-                  <MessageText text={row.translation} />
+                  <MessageText text={row.translation} chat={chat} />
                 </div>
               )}
             </div>
@@ -491,6 +492,7 @@ export function HistoryPanel({
               renderRow={(row, actions, editor) => (
                 <HistoryMessage
                   client={client}
+                  chat={snapshot?.chat}
                   theatre={theatre}
                   row={row}
                   actions={actions}

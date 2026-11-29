@@ -8,7 +8,9 @@ export async function verifySlashCommands(page, backend, chatId) {
   const execute = page.getByRole('button', { name: '执行命令', exact: true })
   const expand = page.getByRole('button', { name: '全窗口舞台', exact: true })
   const clear = page.getByRole('alertdialog', { name: '清空当前对话？' })
+  const confirmClear = clear.getByRole('button', { name: '清空对话', exact: true })
   const snapshot = () => backend.conversations.getSnapshot(chatId)
+  const focused = (locator) => locator.evaluate((element) => element === document.activeElement)
 
   await page.getByRole('tab', { name: '对话', exact: true }).click()
   await expect.poll(async () => (await snapshot()).admission.canEditHistory).toBe(true)
@@ -102,7 +104,16 @@ export async function verifySlashCommands(page, backend, chatId) {
     await page.keyboard.press('ArrowUp')
     expect(await page.evaluate(() => document.activeElement?.textContent)).toBe(firstFocused)
   }
-  await closeWardrobe.click()
+  await page.keyboard.press('Escape')
+  await closeWardrobe.waitFor({ state: 'hidden' })
+  await expect.poll(() => focused(input)).toBe(true)
+
+  const wardrobeTrigger = page.getByRole('button', { name: '切换服装', exact: true })
+  await wardrobeTrigger.click()
+  await closeWardrobe.waitFor()
+  await page.keyboard.press('Escape')
+  await closeWardrobe.waitFor({ state: 'hidden' })
+  await expect.poll(() => focused(wardrobeTrigger)).toBe(true)
 
   await expand.click()
   if (!(await input.isVisible())) await page.locator('.story-pen').click()
@@ -123,7 +134,10 @@ export async function verifySlashCommands(page, backend, chatId) {
         .evaluate((button) => button === document.activeElement)
     )
     .toBe(true)
-  await page.getByRole('button', { name: '收起背景', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await bgPicker.waitFor({ state: 'hidden' })
+  await expect.poll(() => focused(input)).toBe(true)
+  expect(await expand.isVisible()).toBe(false)
   await page.keyboard.press('Escape')
   await expand.waitFor()
 
@@ -140,19 +154,24 @@ export async function verifySlashCommands(page, backend, chatId) {
   await input.press('Enter')
   await clear.waitFor()
   expect(await clear.innerText()).toContain(before.title)
-  expect(
-    await clear
-      .getByRole('button', { name: '取消' })
-      .evaluate((button) => button === document.activeElement)
-  ).toBe(true)
-  await clear.getByRole('button', { name: '取消' }).click()
+  await expect.poll(() => focused(confirmClear)).toBe(true)
+  await page.keyboard.press('Escape')
   expect(await input.inputValue()).toBe('/clear')
   expect(await input.evaluate((element) => element === document.activeElement)).toBe(true)
   expect((await snapshot()).chat.turns).toHaveLength(before.turns.length)
 
   await input.fill('/clr')
-  await input.press('Enter')
-  await clear.getByRole('button', { name: '清空对话' }).click()
+  await page.keyboard.down('Enter')
+  try {
+    await clear.waitFor()
+    await expect.poll(() => focused(confirmClear)).toBe(true)
+    await page.keyboard.down('Enter')
+    expect(await confirmClear.isEnabled()).toBe(true)
+    expect((await snapshot()).chat.turns).toHaveLength(before.turns.length)
+  } finally {
+    await page.keyboard.up('Enter')
+  }
+  await page.keyboard.press('Enter')
   await clear.waitFor({ state: 'hidden' })
   const after = (await snapshot()).chat
   expect(after.turns).toEqual([])

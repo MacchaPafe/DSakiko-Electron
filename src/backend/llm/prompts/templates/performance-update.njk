@@ -1,0 +1,8 @@
+[performance_update]
+由于服装修改，以下演出要求将替换对应角色此前的动作、表情目录与 performance 规则。在编写最终台词时，请使用下列最新要求。
+{% for character in characters %}
+speaker 为 {{ character.speaker | dump }}{% if character.modelVersion %} 的角色当前使用 Live2D {{ character.modelVersion | upper }}{% endif %}。
+{% include "performance-catalog.njk" %}
+{% endfor %}
+{% include "performance-rules.njk" %}
+[/performance_update]

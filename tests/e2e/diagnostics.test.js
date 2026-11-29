@@ -73,17 +73,44 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
         return (await response.json()).value
       }
       const settings = page.getByRole('dialog', { name: '设置' })
+      const sidebar = page.locator('.home-sidebar-footer')
+      async function publishUpdate(phase, version = '9.8.7', percent = null) {
+        await application.evaluate(
+          ({ BrowserWindow }, snapshot) => {
+            BrowserWindow.getAllWindows()[0].webContents.send('host:update-state', snapshot)
+          },
+          { phase, version, percent, installedVersion: '0.1.0', source: 'cdn', error: null }
+        )
+      }
+      await publishUpdate('downloading', '9.8.7', 42)
+      await sidebar.getByRole('button', { name: /正在下载更新.*9\.8\.7/ }).click()
+      const programUpdate = settings.getByRole('region', { name: '程序更新' })
+      await programUpdate.getByText(/正在下载更新.*42%/).waitFor()
+      await publishUpdate('ready', '9.8.7', 100)
+      await programUpdate.getByRole('button', { name: '重启并安装' }).waitFor()
+      await settings.getByRole('button', { name: '关闭设置' }).click()
+      await sidebar.getByRole('button', { name: /更新已就绪.*9\.8\.7/ }).click()
+      await programUpdate.getByRole('button', { name: '重启并安装' }).waitFor()
+      await settings.getByRole('button', { name: '关闭设置' }).click()
+      await publishUpdate('current', null)
+      await sidebar.getByRole('button', { name: /更新已就绪/ }).waitFor({ state: 'hidden' })
+
       async function openDiagnostics() {
         await page.getByRole('button', { name: '设置', exact: true }).click()
         await settings.getByRole('button', { name: '开发者诊断', exact: true }).click()
       }
       const target = settings.getByRole('combobox', { name: '目标诊断会话' })
+      const scenarioPicker = settings.getByRole('combobox', { name: '剧本', exact: true })
       await openDiagnostics()
       await target.getByRole('option', { name: '曾改名的诊断会话' }).waitFor({ state: 'attached' })
       expect(await target.getByRole('option', { name: '普通会话' }).count()).toBe(0)
-      await settings.getByRole('button', { name: '启动服务' }).click()
-      await settings.getByRole('button', { name: '停止服务' }).waitFor()
-      await settings.getByRole('button', { name: '新建诊断会话' }).click()
+      const targetBounds = await target.boundingBox()
+      const scenarioBounds = await scenarioPicker.boundingBox()
+      expect(scenarioBounds.y).toBeCloseTo(targetBounds.y)
+      expect(scenarioBounds.height).toBe(targetBounds.height)
+      await scenarioPicker.click()
+      await page.getByRole('option', { name: 'Responses 工具回传', exact: true }).click()
+      await settings.getByRole('button', { name: '新建并打开诊断会话' }).click()
       await settings.waitFor({ state: 'hidden' })
       const chats = await call('conversations', 'listChats')
       const created = chats.find((chat) => chat.id !== oldChatId && chat.id !== normalChatId)
@@ -98,23 +125,28 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
 
       const model = page.getByRole('combobox', { name: '对话模型' })
       const fake = (await call('diagnostics', 'getState')).fakeServer
-      await model.click()
-      await page.getByRole('option', { name: fake.modelId, exact: true }).click()
-      await expect.poll(() => model.inputValue()).toBe(fake.modelId)
+      expect(fake.running).toBe(true)
+      await expect.poll(() => model.inputValue()).toBe(fake.responsesModelId)
       expect((await preferences()).recentModel?.connectionId).not.toBe(fake.connectionId)
+      const chatScenario = page.getByRole('combobox', { name: '会话剧本' })
+      await expect.poll(() => chatScenario.inputValue()).toContain('Responses 工具回传')
+      await chatScenario.click()
+      await page.getByRole('option', { name: /格式修复与工具幂等/ }).click()
+      await expect.poll(() => model.inputValue()).toBe(fake.modelId)
 
       await openDiagnostics()
       expect(await target.inputValue()).toBe(created.id)
+      expect(await scenarioPicker.inputValue()).toContain('格式修复与工具幂等')
       await target.selectOption(oldChatId)
-      await settings.getByRole('button', { name: '应用到下一轮发送' }).click()
+      await scenarioPicker.click()
+      await page.getByRole('option', { name: '缓存用量三态', exact: true }).click()
+      await settings.getByRole('button', { name: '应用到所选会话' }).click()
       await expect
-        .poll(async () => (await call('diagnostics', 'getState')).fakeServer.pendingScenarios)
-        .toHaveProperty(oldChatId)
-      await target.selectOption(created.id)
-      await settings.getByRole('button', { name: '应用到下一轮发送' }).click()
-      await expect
-        .poll(async () => (await call('diagnostics', 'getState')).fakeServer.pendingScenarios)
-        .toHaveProperty(created.id)
+        .poll(
+          async () =>
+            (await call('diagnostics', 'getState')).fakeServer.chatScenarios[oldChatId]?.scenarioId
+        )
+        .toBe('cache_sim')
       await settings.getByRole('button', { name: '关闭设置' }).click()
 
       const message = page.getByRole('textbox', { name: '消息', exact: true })
@@ -141,8 +173,7 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
       ])
       const files = await call('conversations', 'listWorkspaceFiles', created.id)
       expect(files.filter((item) => item.name === 'diag-format-repair.txt')).toHaveLength(1)
-      const pending = (await call('diagnostics', 'getState')).fakeServer.pendingScenarios
-      expect(Object.keys(pending)).toEqual([oldChatId])
+      await expect.poll(() => chatScenario.inputValue()).toContain('格式修复与工具幂等')
 
       async function scrollToEnd(region) {
         await expect
@@ -189,6 +220,35 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
       await runCommand('$snapshot')
       await viewer.getByRole('button', { name: '前缀对比' }).click()
       await viewer.getByText(/最近一次 · 服务端缓存/).waitFor()
+      await viewer.getByRole('button', { name: '关闭诊断查看器' }).click()
+
+      await runCommand('$export')
+      const currentRun = preview.getByRole('radio', { name: '当前选中的运行' })
+      const wholeChat = preview.getByRole('radio', { name: '整个会话' })
+      expect(await currentRun.isChecked()).toBe(true)
+      await wholeChat.check()
+      const readPreview = async () =>
+        JSON.parse((await preview.locator('pre').textContent()) ?? '{}')
+      const runIds = (await getRuns()).map((run) => run.runId)
+      await expect
+        .poll(async () => (await readPreview()).runs?.map((run) => run.runId))
+        .toEqual(runIds)
+      expect((await readPreview()).includeContent).toBe(false)
+      await preview.getByRole('checkbox', { name: /包含裁剪/ }).check()
+      await expect
+        .poll(async () => (await readPreview()).runs?.every((run) => run.steps[0].prompt))
+        .toBe(true)
+
+      const exportPath = join(directory, 'conversation-diagnostics.json')
+      await application.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+      }, exportPath)
+      await preview.getByRole('button', { name: '导出 JSON', exact: true }).click()
+      await preview.getByText('诊断快照 JSON 已保存。').waitFor()
+      expect(JSON.parse(await readFile(exportPath, 'utf8'))).toEqual(await readPreview())
+
+      await currentRun.check()
+      await expect.poll(async () => (await readPreview()).run?.runId).toBe(runIds.at(-1))
       await viewer.getByRole('button', { name: '关闭诊断查看器' }).click()
 
       await page.getByRole('button', { name: '新对话', exact: true }).click()

@@ -339,6 +339,18 @@
   padding-top: 16px;
   border-top: 1px solid var(--border);
 }
+.home-update-notice {
+  width: 100%;
+  justify-content: flex-start;
+  font-size: 12px;
+}
+.home-update-notice span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+}
 .home-sidebar-actions {
   display: flex;
   flex-direction: column;
@@ -1090,12 +1102,29 @@ section.home-subtitle::before {
   padding: 2px 6px;
 }
 .message-text a,
-.home-subtitle a {
+.home-subtitle a,
+.dialogue-file-link {
   text-decoration: underline;
   text-underline-offset: 0.16em;
 }
-.message-text a {
+.message-text :is(a, .dialogue-file-link) {
   color: var(--primary);
+}
+.dialogue-file-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.dialogue-file-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .history-latest {
   position: absolute;

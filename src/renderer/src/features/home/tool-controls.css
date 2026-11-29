@@ -508,7 +508,7 @@
   height: 2.5px;
   background: color-mix(in srgb, var(--primary) 65%, transparent);
   transform-origin: left center;
-  animation: lottery-hold-countdown 3250ms linear forwards;
+  animation: lottery-hold-countdown var(--lottery-hold-ms, 3250ms) linear forwards;
 }
 .history-lottery-card {
   display: flex;

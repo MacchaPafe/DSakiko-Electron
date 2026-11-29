@@ -370,7 +370,7 @@ function Preferences({ settings, client, focusReplyLanguage }) {
   )
 }
 
-function Application({ settings, client, focusTarget }) {
+function Application({ settings, client, focusTarget, applicationUpdate }) {
   const [state, setState] = useState(null)
   const [problem, setProblem] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -438,6 +438,8 @@ function Application({ settings, client, focusTarget }) {
         client={client}
         diagnosticsEnabled={Boolean(settings?.diagnostics?.enabled)}
         onMirrors={focusMirrorsSection}
+        updateState={applicationUpdate}
+        focus={focusTarget === 'update'}
       />
       <DownloadMirrors
         ref={mirrorsRef}
@@ -516,6 +518,7 @@ export function SettingsPanel({
   client,
   flow,
   state,
+  applicationUpdate,
   setup,
   setupState,
   onClose,
@@ -639,6 +642,7 @@ export function SettingsPanel({
               settings={state.settings}
               client={client}
               focusTarget={applicationTarget}
+              applicationUpdate={applicationUpdate}
             />
           )}
           {section === 'storage' && (

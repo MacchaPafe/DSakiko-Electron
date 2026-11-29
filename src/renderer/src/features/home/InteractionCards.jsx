@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, MessageCircleQuestion, PenLine, Sparkles, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { useActiveInteraction } from './use-active-interaction.js'
+import { LOTTERY_HOLD_MS, useActiveInteraction } from './use-active-interaction.js'
+
+/** 抽签光标停在最终签项后，正式播放中签揭晓动画前的停稳时长（毫秒）。 */
+const LOTTERY_SETTLE_PAUSE_MS = 650
 
 /**
  * 紧凑型角色提问卡片：支持数字键快速选定、自定义输入行与选项左对齐、跳过与回答合并在同一操作区。
@@ -176,11 +179,21 @@ function Lottery({ item, pendingCount, chatId, client, now, onDismiss }) {
   const shown = Boolean(item.result) && !animating
 
   let selected = -1
+  let settling = false
   if (item.result) {
     if (animating) {
-      const progress = Math.max(0, Math.min(1, 1 - remaining / duration))
-      const totalSteps = Math.max(item.options.length * 3, 10) + item.result.index
-      selected = Math.floor(easeLotteryProgress(progress) * totalSteps) % item.options.length
+      const pauseMs = Math.min(LOTTERY_SETTLE_PAUSE_MS, duration * 0.35)
+      if (remaining <= pauseMs) {
+        // 光标已稳稳停在最终结果上，静置片刻后再在 revealAt 播放中签动画。
+        selected = item.result.index
+        settling = true
+      } else {
+        const rollDuration = Math.max(1, duration - pauseMs)
+        const elapsed = duration - remaining
+        const rollProgress = Math.max(0, Math.min(1, elapsed / rollDuration))
+        const totalSteps = Math.max(item.options.length * 2, 8) + item.result.index
+        selected = Math.floor(easeLotteryProgress(rollProgress) * totalSteps) % item.options.length
+      }
     } else {
       selected = item.result.index
     }
@@ -230,6 +243,11 @@ function Lottery({ item, pendingCount, chatId, client, now, onDismiss }) {
   const useTwoColumns =
     item.options.length >= 4 && item.options.every((option) => option.length <= 24)
 
+  let phase = 'idle'
+  if (shown) phase = 'revealed'
+  else if (settling) phase = 'settling'
+  else if (animating) phase = 'rolling'
+
   return (
     <>
       <header className="interaction-header">
@@ -257,7 +275,7 @@ function Lottery({ item, pendingCount, chatId, client, now, onDismiss }) {
       <div
         className="interaction-options lottery-options"
         data-columns={useTwoColumns ? '2' : '1'}
-        data-phase={shown ? 'revealed' : animating ? 'rolling' : 'idle'}
+        data-phase={phase}
         ref={list}
       >
         {item.options.map((option, i) => {
@@ -312,7 +330,13 @@ function Lottery({ item, pendingCount, chatId, client, now, onDismiss }) {
           </Button>
         )}
       </footer>
-      {shown && <div className="lottery-hold-bar" aria-hidden="true" />}
+      {shown && (
+        <div
+          className="lottery-hold-bar"
+          style={{ '--lottery-hold-ms': `${LOTTERY_HOLD_MS}ms` }}
+          aria-hidden="true"
+        />
+      )}
       {error && (
         <p className="interaction-error" role="alert">
           {error}

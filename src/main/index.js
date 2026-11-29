@@ -8,7 +8,9 @@ import { join, dirname } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
 import { open, copyFile, rename, rm, writeFile } from 'node:fs/promises'
 import { resolveDataDirectories, validateDataDirectories } from './data-directories.js'
+import { handleDialogueFile } from './dialogue-file-links.js'
 import { IMPORT_PURPOSES } from '../shared/contracts/assets.js'
+import { MAX_DIAGNOSTIC_EXPORT_BYTES } from '../shared/contracts/diagnostics.js'
 import { providerPresets } from '../shared/contracts/llm-providers.js'
 import { createCoreBackend } from '../backend/create-core-backend.js'
 import { startHttpServer } from '../server/http-server.js'
@@ -245,7 +247,7 @@ async function startApplication() {
       input &&
         typeof input.filename === 'string' &&
         typeof input.content === 'string' &&
-        Buffer.byteLength(input.content, 'utf8') <= 16 * 1024 * 1024,
+        Buffer.byteLength(input.content, 'utf8') <= MAX_DIAGNOSTIC_EXPORT_BYTES,
       'invalid_diagnostic_export'
     )
     const safeName = input.filename.replace(/[^\w.-]/g, '_') || 'diagnostic-snapshot.json'
@@ -311,6 +313,10 @@ async function startApplication() {
       'invalid_web_url'
     )
     return shell.openExternal(url.href)
+  })
+  ipcMain.handle('host:dialogue-file', (event, request) => {
+    checkSender(event)
+    return handleDialogueFile({ backend, shell, Menu, dialog, window: mainWindow }, request)
   })
   ipcMain.handle('host:open-provider-key-page', (event, provider) => {
     checkSender(event)

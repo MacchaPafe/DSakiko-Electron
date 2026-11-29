@@ -12,6 +12,7 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  CircleArrowUp,
   Download,
   Pencil,
   Plus,
@@ -36,6 +37,7 @@ import { desktopHost } from '../../host/desktop.js'
 import { CharacterAvatar } from './CharacterAvatar.jsx'
 import { HomeFlow, hasConnection, inputKey, selectedModel } from './home-flow.js'
 import { diagnosticCommands } from '../diagnostics/diagnostic-commands.js'
+import { FakeScenarioSelect } from '../diagnostics/FakeScenarioSelect.jsx'
 import { StageController, SubtitleProgress } from './stage-controller.js'
 import { resolveTheatreStageState } from './theatre-stage.js'
 import { TheatreActions, TheatreSetup } from './TheatreSetup.jsx'
@@ -62,6 +64,7 @@ import { IdentityButton, PersonaPicker } from '../personas/PersonaPicker.jsx'
 import { OutfitManager } from './OutfitManager.jsx'
 import { VoiceInput, VoiceInstallDialog } from './VoiceInput.jsx'
 import { SettingsPanel } from '../settings/SettingsPanel.jsx'
+import { useApplicationUpdate } from '../settings/use-application-update.js'
 import { ComposerDiagnosticsMenu, DiagnosticsViewer } from '../diagnostics/DiagnosticsViewer.jsx'
 import { ResourceDownloadConfirmation } from '../settings/Resources.jsx'
 import {
@@ -75,6 +78,12 @@ import './home.css'
 
 const storyControls =
   'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="menu"], [role="dialog"], [popover], .home-composer, .interaction-card, .story-rail'
+
+const updateNoticeLabels = {
+  downloading: '正在下载更新',
+  preparing: '正在准备更新',
+  ready: '更新已就绪'
+}
 
 /** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
 /** @typedef {HomeDialogContent & import('../../components/ui/use-dialog-navigation.js').DialogPage} HomeDialogPage */
@@ -340,7 +349,7 @@ function CharacterGroups({
     />
   ))
 }
-function Subtitle({ state, subtitles, replayingTurn, onToggleReplay, theatre }) {
+function Subtitle({ state, subtitles, replayingTurn, onToggleReplay, theatre, chat }) {
   const replaying = state.replayingLine || replayingTurn
   if (!state.text && !replaying) return <div className="home-subtitle" />
   let replayLabel = '回放当句对话'
@@ -365,11 +374,11 @@ function Subtitle({ state, subtitles, replayingTurn, onToggleReplay, theatre }) 
       </div>
       <div className="subtitle-body">
         <div className="subtitle-text">
-          <PlayingSubtitle text={state.text} progress={subtitles} />
+          <PlayingSubtitle text={state.text} progress={subtitles} chat={chat} />
         </div>
         {state.text && state.translation && (
           <div className="subtitle-translation">
-            <SubtitleText text={state.translation} />
+            <SubtitleText text={state.translation} chat={chat} />
           </div>
         )}
         {state.lineReplayError && (
@@ -490,6 +499,8 @@ function Composer({
   compact,
   onFocus,
   diagnosticsControl = null,
+  fakeScenarioControl = null,
+  savingFakeScenario = false,
   fakeConnection = null
 }) {
   const textarea = useRef(null)
@@ -506,6 +517,7 @@ function Composer({
     configured &&
     !readonly &&
     !state.sending &&
+    !savingFakeScenario &&
     !flow.input().savingReplyVoice &&
     !active &&
     !conflict &&
@@ -614,6 +626,7 @@ function Composer({
       )}
       <ThinkingConflict flow={flow} />
       {!compact && scenarioProgress}
+      {!compact && fakeScenarioControl}
       <AttachmentList draft={files} disabled={state.sending} />
       <div className="home-composer" ref={composer}>
         <textarea
@@ -703,6 +716,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [subtitles] = useState(() => new SubtitleProgress())
   const [flow] = useState(() => new HomeFlow(client))
   const state = useSyncExternalStore(flow.subscribe, flow.getSnapshot)
+  const applicationUpdate = useApplicationUpdate()
+  const update = applicationUpdate.update
+  const updateNotice = updateNoticeLabels[update?.phase]
   const [story, setStory] = useState(false)
   const [railOpen, setRailOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -711,6 +727,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   /** @type {ReturnType<typeof useDialogNavigation<HomeDialogPage>>} */
   const { frames, open, push, replace, dismiss } = useDialogNavigation()
   const [diagState, setDiagState] = useState(null)
+  const [savingFakeScenario, setSavingFakeScenario] = useState(false)
   const [loadedChatDiag, setChatDiag] = useState(null)
   const [scenarioPlan, setScenarioPlan] = useState(null)
   const [fillingScenario, setFillingScenario] = useState(false)
@@ -826,6 +843,19 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       flow.setDraft('请运行「' + scenario.title + '」诊断。')
   }
 
+  async function chooseFakeScenario(scenarioId) {
+    const { target, snapshot } = flow.getSnapshot()
+    if (scenarioId === snapshot?.diagnosticScenarioId || !target.chatId) return
+    setSavingFakeScenario(true)
+    try {
+      await client.diagnostics.setFakeScenario(target.chatId, scenarioId)
+    } catch (error) {
+      if (flow.getSnapshot().target === target) flow.update({ problem: error.message })
+    } finally {
+      setSavingFakeScenario(false)
+    }
+  }
+
   async function handleToggleChatCapture(nextEnabled) {
     if (!activeChatId) return
     try {
@@ -840,10 +870,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       // 忽略界面快速切换时的瞬态错误。
     }
   }
-  function messageInput() {
-    return stageElement.current?.querySelector('.home-composer textarea')
-  }
   const stageElement = useRef(null)
+  const messageInput = useCallback(
+    () => stageElement.current?.querySelector('.home-composer textarea'),
+    []
+  )
   const previousStageCenter = useRef(null)
   const stagePress = useRef(null)
   const [toolAnchor, setToolAnchor] = useState(null)
@@ -857,6 +888,18 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [voiceInstall, setVoiceInstall] = useState(false)
   const [backgroundTarget, setBackgroundTarget] = useState(null)
   const [wardrobeTarget, setWardrobeTarget] = useState(null)
+  const commandPickerTarget = useRef(null)
+  const restorePickerFocus = useCallback(
+    (keyboardApply = false) => {
+      if (flow.getSnapshot().target !== state.target) return false
+      if (!keyboardApply && commandPickerTarget.current !== state.target) return false
+      const input = messageInput()
+      if (!input || input.disabled) return false
+      input.focus({ preventScroll: true })
+      return document.activeElement === input
+    },
+    [flow, messageInput, state.target]
+  )
   const [pickerPreview, setPickerPreview] = useState(null)
   const [galleryPreview, setGalleryPreview] = useState(null)
   const closeBackground = useCallback(() => {
@@ -916,6 +959,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const stage = useRef(null)
   const stageTarget =
     state.loading && !state.target.chatId && !state.target.characterId ? null : state.target
+  const subtitleChat = state.snapshot?.chat.id === stageState.chatId ? state.snapshot?.chat : null
   const sequenceId = state.snapshot?.presentation.sequenceId ?? null
   const draftPresentation = state.draftOutfit?.model?.presentation
   const currentReplay = turnReplay?.chatId === state.target.chatId ? turnReplay : null
@@ -1310,8 +1354,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function showOutfits(target) {
     open({ kind: 'outfits', title: '舞台资源', layout: 'outfit-manager', target })
   }
-  function openBackgroundPicker() {
+  function openBackgroundPicker(fromCommand = false) {
     closeWardrobe()
+    commandPickerTarget.current = fromCommand ? state.target : null
     if (story) setToolsOpen(true)
     const selectedActor = theatreRoles[editor?.selected]
     if (selectedActor) setWardrobeActor({ target: state.target, id: selectedActor.id })
@@ -1321,8 +1366,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     if (backgroundTarget === state.target) closeBackground()
     else openBackgroundPicker()
   }
-  function openWardrobePicker() {
+  function openWardrobePicker(fromCommand = false) {
     closeBackground()
+    commandPickerTarget.current = fromCommand ? state.target : null
     if (story) setToolsOpen(true)
     setWardrobeTarget(state.target)
   }
@@ -1516,8 +1562,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     function shortcut(event) {
       if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
-        // 命令栏和清空确认优先处理 Escape，下一次 Escape 才退出剧情舞台。
-        if (event.target.closest?.('[data-chat-command-escape]')) return
+        // 先关闭命令打开的换装或背景面板，再由下一次 Escape 退出剧情舞台。
+        const commandPickerOpen =
+          toolsOpen &&
+          !backgroundSuspended &&
+          commandPickerTarget.current === state.target &&
+          (backgroundTarget === state.target || (wardrobe && wardrobeTarget === state.target))
+        if (commandPickerOpen || event.target.closest?.('[data-chat-command-escape]')) return
         event.preventDefault()
         event.stopImmediatePropagation()
         exitStory()
@@ -1620,25 +1671,40 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
         personaReason: personaBusy ? '对话空闲时可切换人格。' : undefined,
         onSwitch: switchCommandChat,
         onClear: clearCommandChat,
-        onBackground: openBackgroundPicker,
-        onWardrobe: openWardrobePicker,
+        onBackground: () => openBackgroundPicker(true),
+        onWardrobe: () => openWardrobePicker(true),
         onForm: chooseStageForm,
         replyVoice,
         onReplyLanguage: openReplyLanguage
       })
+  const fakeConnection =
+    __ENABLE_FAKE_DIAGNOSTICS__ &&
+    diagState?.enabled &&
+    diagState.fakeServer?.running &&
+    state.snapshot?.chat?.meta?.extensions?.diagnostic === true
+      ? diagState.fakeServer
+      : null
+  const usingFakeConnection =
+    fakeConnection &&
+    state.snapshot?.diagnosticConnection?.connectionId === fakeConnection.connectionId
+  const fakeScenarioControl =
+    __ENABLE_FAKE_DIAGNOSTICS__ && fakeConnection ? (
+      <div className="diag-composer-scenario">
+        <FakeScenarioSelect
+          compact
+          value={usingFakeConnection ? (state.snapshot.diagnosticScenarioId ?? 'format_repair') : ''}
+          disabled={savingFakeScenario || state.sending || !state.snapshot.admission.canGenerate}
+          onChange={chooseFakeScenario}
+        />
+      </div>
+    ) : null
   const diagnosticOptions =
     diagState?.enabled && state.settings?.diagnostics?.commandPalette !== false
       ? diagnosticCommands({
           openSnapshot: activeChatId ? () => openDiagnosticsViewer() : null,
           openExport: activeChatId ? () => openDiagnosticsViewer(null, true) : null,
           fillScenario: fillRealScenario,
-          fillFakeScenario:
-            __ENABLE_FAKE_DIAGNOSTICS__ &&
-            state.snapshot?.diagnosticConnection?.connectionId ===
-              diagState.fakeServer?.connectionId &&
-            diagState.fakeServer?.running
-              ? fillFakeScenario
-              : null
+          fillFakeScenario: usingFakeConnection ? fillFakeScenario : null
         })
       : null
   const currentPlan =
@@ -1747,6 +1813,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             client={client}
             flow={flow}
             state={state}
+            applicationUpdate={applicationUpdate}
             setup={setup}
             setupState={setupState}
             onClose={onDismiss}
@@ -1938,6 +2005,21 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               )}
             </nav>
             <div className="home-sidebar-footer">
+              {updateNotice && (
+                <Button
+                  variant="outline"
+                  className="home-update-notice"
+                  aria-haspopup="dialog"
+                  onClick={() => openSettings('application', 'update')}
+                >
+                  <CircleArrowUp size={16} aria-hidden="true" />
+                  <span>
+                    {updateNotice}
+                    {update.version && ` · ${update.version}`}
+                  </span>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </Button>
+              )}
               <NoticeStack
                 notices={state.notices}
                 onDismiss={flow.dismiss}
@@ -2097,6 +2179,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               onPlace={setToolAnchor}
               locked={stageLocked}
               onExpand={enterStory}
+              onRestorePickerFocus={restorePickerFocus}
               target={state.target}
               wardrobe={wardrobe}
               background={{
@@ -2121,6 +2204,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               <StoryCaption
                 subtitles={subtitles}
                 state={stageState}
+                chat={subtitleChat}
                 manual={replayingTurn && !auto}
                 advance={advanceStory}
                 writable={
@@ -2137,6 +2221,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               <Subtitle
                 subtitles={subtitles}
                 state={stageState}
+                chat={subtitleChat}
                 theatre={isTheatre}
                 replayingTurn={Boolean(currentReplay && !currentReplay.error)}
                 onToggleReplay={toggleStageReplay}
@@ -2194,18 +2279,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                     />
                   ) : null
                 }
-                fakeConnection={
-                  __ENABLE_FAKE_DIAGNOSTICS__ &&
-                  diagState?.enabled &&
-                  diagState?.fakeServer?.running &&
-                  state.snapshot?.chat?.meta?.extensions?.diagnostic === true
-                    ? {
-                        connectionId: diagState.fakeServer.connectionId,
-                        modelId: diagState.fakeServer.modelId,
-                        responsesModelId: diagState.fakeServer.responsesModelId
-                      }
-                    : null
-                }
+                fakeConnection={fakeConnection}
+                savingFakeScenario={savingFakeScenario}
+                fakeScenarioControl={fakeScenarioControl}
                 state={state}
                 flow={flow}
                 asrReady={Boolean(setupState.features?.asrReady)}

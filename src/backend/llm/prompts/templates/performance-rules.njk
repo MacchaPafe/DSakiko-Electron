@@ -1,0 +1,4 @@
+{% if performanceSpeakers | length %}
+当 speaker 名称为 {{ performanceSpeakers | dump }} 时，可以填写 performance。
+performance 可省略，此时程序自动选择动作和表情。填写 performance 时，motion 和 expression 可以选择该角色目录中的 ID，也可以省略其中一个。
+{% endif %}

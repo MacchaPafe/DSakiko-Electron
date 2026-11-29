@@ -172,7 +172,8 @@ export const API_METHODS = {
           startFakeServer: true,
           stopFakeServer: true,
           createDiagnosticChat: true,
-          setPendingFakeScenario: true
+          setPendingFakeScenario: true,
+          setFakeScenario: true
         }
       : {})
   }
@@ -194,6 +195,7 @@ export const API_METHODS = {
  * @property {() => Promise<{platform: string, appVersion: string}>} getRuntimeInfo 宿主平台与应用版本。
  * @property {(provider: string) => Promise<void>} openProviderKeyPage 在默认浏览器打开受支持的密钥管理页。
  * @property {(href:string)=>Promise<void>} openWebSource 打开用户选择的网页来源。
+ * @property {(request: import('../../main/dialogue-file-links.js').DialogueFileRequest) => Promise<void>} dialogueFile 定位聊天文件或显示其系统菜单。
  * @property {(input:{bytes:Uint8Array,name:string,mediaType:string,draftId:string})=>Promise<object>} importAttachment 导入已选文件到对应草稿。
  * @property {(options: {purpose: import('./assets.js').AssetPurpose, directory?: boolean, entry?: string, draftId?: string, single?: boolean, extensions?: string[]}) => Promise<import('../../backend/resources/interface.js').AssetInfo[]>} importFiles 打开原生选择器并导入文件，只返回资源引用和元数据。
  * @property {(asset: import('./common.js').AssetRef) => Promise<boolean>} saveChatArchive 选择归档保存位置，取消返回 false。

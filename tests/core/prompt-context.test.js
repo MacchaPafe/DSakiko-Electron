@@ -123,6 +123,8 @@ function contextMessages(messages) {
       typeof message.content === 'string' && message.content.startsWith('[character_context]')
   )
 }
+const replacementNotice = '以下为人物资料，替代此前版本。'
+
 function turn(input, text = '你好') {
   return {
     turnId: 'old',
@@ -144,6 +146,7 @@ test('固定 system；仅注入当前人格，同人格不重复资料，切换�
   const first = await agent.messages(black)
   expect(contextMessages(first)).toHaveLength(1)
   expect(first[0].content).toContain('### 祥子\n{{ literal }} 黑祥的设定')
+  expect(first[0].content).not.toContain(replacementNotice)
   expect(first[0].content).not.toContain('白祥的设定')
   expect(first[0].content).not.toContain('### 祥子（黑祥）')
   expect(first.at(-1).content).toContain('角色名：祥子。被问及自己的名字时，以「祥子」自然回答。')
@@ -158,6 +161,7 @@ test('固定 system；仅注入当前人格，同人格不重复资料，切换�
   const second = await agent.messages(white)
   expect(contextMessages(second)).toHaveLength(2)
   expect(contextMessages(second)[1].content).toContain('### 祥子\n白祥的设定')
+  expect(contextMessages(second)[1].content).toContain(replacementNotice)
   expect(contextMessages(second)[1].content).not.toContain('黑祥的设定')
   expect(second.at(-1).content).toContain('nod')
   expect(second.at(-1).content).not.toContain('白祥')
@@ -169,6 +173,9 @@ test('固定 system；仅注入当前人格，同人格不重复资料，切换�
     contextMessages(third).map(({ content }) => content.includes('先前的台词反映了角色当时的状态'))
   ).toEqual([false, true, true])
   expect(third.at(-1).content).not.toContain('nod')
+  expect(agent.system(black).split('\n')[0]).toBe(
+    '你正在扮演角色，与对话者互动。请遵循人物的口吻、性格与记忆，避免普通 AI 助手式套话和无关的服务性说明。'
+  )
   expect(agent.system(black)).toBe(agent.system(white))
   expect(agent.system(white)).not.toContain('祥子')
   expect(
@@ -225,6 +232,7 @@ test('导入历史缺少人物快照时，续聊和切换人格只在对应输�
   expect(first[0].content).toEqual([{ type: 'text', text: '导入的旧问题' }])
   expect(first[1].content[0].text).toContain('导入的旧台词')
   expect(first[2].content).toContain('黑祥的设定')
+  expect(first[2].content).not.toContain(replacementNotice)
   expect(first[2].content).not.toContain('从本轮起，请按以下人物资料回应。')
   const white = request('v2', 'white')
   white.history = [imported, turn(black)]
@@ -295,7 +303,7 @@ test('摘要实际请求按当轮自称展示人物和台词，保留导入发�
     outcome: { value: '工具结果' }
   })
   await summarizer.compress({
-    history: [...imported, blackTurn, whiteTurn],
+    history: [...imported, blackTurn, whiteTurn, turn(white)],
     options: { ...black.options, reasoning: { enabled: false, effort: null } },
     connection: {
       provider: 'openai-compatible',
@@ -312,7 +320,10 @@ test('摘要实际请求按当轮自称展示人物和台词，保留导入发�
     text: '导入的发言'
   })
   expect(turns[1].characterContext).toContain('### 祥子\n正在准备演出')
+  expect(turns[1].characterContext).not.toContain(replacementNotice)
   expect(turns[2].characterContext).toContain('### 祥子（白祥）\n正在社团排练')
+  expect(turns[2].characterContext).toContain(replacementNotice)
+  expect(turns[3].characterContext).toBeNull()
   expect(turns[1].messages[1].parts[0].lines[0].speaker).toBe('祥子')
   expect(turns[2].messages[1].parts[0].lines[0].speaker).toBe('白祥')
   expect(turns[2].messages[2].outcome.value).toBe('工具结果')
@@ -327,6 +338,7 @@ test('人物编辑追加完整更新，压缩和存档恢复后仍保留最新�
   const messages = await agent.messages(changed)
   expect(contextMessages(messages)).toHaveLength(2)
   expect(contextMessages(messages)[1].content).toContain('更新后的白祥设定')
+  expect(contextMessages(messages)[1].content).toContain(replacementNotice)
   const chat = {
     turns: [
       {
@@ -349,13 +361,18 @@ test('人物编辑追加完整更新，压缩和存档恢复后仍保留最新�
   const restored = await agent.messages(changed)
   expect(contextMessages(restored)).toHaveLength(1)
   expect(restored[0].content).toContain('更新后的白祥设定')
+  expect(restored[0].content).not.toContain(replacementNotice)
   expect(JSON.stringify(restored)).not.toContain('之前')
 })
 
 test('示例遵守实际翻译和 v2/v3 协议；角色名称映射到冻结的内部身份', async () => {
   for (const version of ['v2', 'v3']) {
     const input = request(version, 'white')
-    const output = example(await agent.messages(input))
+    const messages = await agent.messages(input)
+    const controls = messages.at(-1).content
+    expect(controls).toContain('每条台词都必须提供 emotion')
+    expect(controls.includes('可以填写 performance')).toBe(version === 'v3')
+    const output = example(messages)
     expect(output.lines[0]).toMatchObject({
       speaker: '祥子',
       text: 'また会えて嬉しい。',
@@ -372,8 +389,15 @@ test('示例遵守实际翻译和 v2/v3 协议；角色名称映射到冻结的�
   const input = request('v2')
   input.options.language = 'Chinese'
   input.options.translationLanguage = null
-  const output = example(await agent.messages(input))
-  expect(output.lines[0]).toMatchObject({ text: '很高兴又见到你。', translation: null })
+  const messages = await agent.messages(input)
+  expect(messages.at(-1).content).toContain('请省略 translation 字段')
+  const output = example(messages)
+  expect(output.lines[0]).toMatchObject({ text: '很高兴又见到你。' })
+  expect(output.lines[0]).not.toHaveProperty('translation')
+  expect(agent.lines(JSON.stringify(output), input)[0].translation).toBeNull()
+  const legacy = structuredClone(output)
+  legacy.lines[0].translation = null
+  expect(agent.lines(JSON.stringify(legacy), input)[0].translation).toBeNull()
   const duplicateTranslation = structuredClone(output)
   duplicateTranslation.lines[0].translation = duplicateTranslation.lines[0].text
   expect(() => agent.lines(JSON.stringify(duplicateTranslation), input)).toThrow()
@@ -384,17 +408,53 @@ test('示例遵守实际翻译和 v2/v3 协议；角色名称映射到冻结的�
   })
 })
 
+test('V3 分别将省略或留空的动作和表情处理为 auto', async () => {
+  const input = request('v3')
+  const messages = await agent.messages(input)
+  expect(messages.at(-1).content).toContain('也可以省略其中一个')
+  const output = example(messages)
+  for (const [selection, expected] of [
+    [{ motion: 'nod' }, { motion: 'nod', expression: 'auto' }],
+    [{ expression: 'smile' }, { motion: 'auto', expression: 'smile' }],
+    [
+      { motion: null, expression: 'smile' },
+      { motion: 'auto', expression: 'smile' }
+    ],
+    [
+      { motion: 'nod', expression: '' },
+      { motion: 'nod', expression: 'auto' }
+    ],
+    [
+      { motion: ' ', expression: null },
+      { motion: 'auto', expression: 'auto' }
+    ],
+    [{}, { motion: 'auto', expression: 'auto' }]
+  ]) {
+    output.lines[0].performance = selection
+    expect(agent.lines(JSON.stringify(output), input)[0].performance).toEqual(expected)
+  }
+  for (const selection of [false, [], { motion: 0 }, { expression: 'unknown' }]) {
+    output.lines[0].performance = selection
+    expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
+  }
+})
+
 test('同场按人格自我介绍，重名时限定署名，输出能定位到各自的人格', async () => {
   const input = request('v2', 'white')
   input.characters[0].selfNameMode = 'form'
   const actor = input.characters[0]
   const single = example(await agent.messages(input))
   expect(single.lines[0].speaker).toBe('白祥')
-  input.characters.push({ ...actor, id: 'another', name: '另一位角色' })
+  input.characters.push({ ...actor, id: 'another', name: '另一位角色', modelVersion: 'v3' })
   const messages = await agent.messages(input)
   expect(contextMessages(messages)[0].content).toContain('### 祥子（白祥）')
-  expect(messages.at(-1).content).toContain(
-    '当前自称：白祥。被问及自己的名字时，以「白祥」自然回答。'
+  const controls = messages.at(-1).content
+  expect(controls).toContain('ta 的自称：白祥。被问及自己的名字时，以「白祥」自然回答。')
+  const outputRules = controls.split('[本轮输出约定]')[1]
+  expect(outputRules).toContain('- 祥子："祥子（白祥）"')
+  expect(outputRules).toContain('- 另一位角色："另一位角色（白祥）"')
+  expect(outputRules).toContain(
+    '当 speaker 名称为 ["另一位角色（白祥）"] 时，可以填写 performance。'
   )
   const output = example(messages)
   expect(output.lines.map((line) => line.speaker)).toEqual(['祥子（白祥）', '另一位角色（白祥）'])
@@ -455,11 +515,18 @@ test('小剧场可以混用 v2/v3，逐角色决定输出字段，示例可通�
     id: 'anon',
     name: '爱音'
   })
+  expect(agent.system(input).split('\n')[0]).toBe(
+    '你是一个资深的情景编剧，正在根据情景创作角色小剧场。请遵循人物的口吻、性格与记忆，保持各角色的声音和关系差异。'
+  )
   const messages = await agent.messages(input)
   const controls = messages.at(-1).content
   expect(controls).toContain('约 15 条')
   expect(controls).toContain('放学后的练习室')
   expect(controls).toContain('简洁')
+  expect(controls.match(/\[本轮输出约定\]/g)).toHaveLength(1)
+  expect(controls.indexOf('motions：')).toBeLessThan(controls.indexOf('[本轮输出约定]'))
+  expect(controls).toContain('每条台词都必须提供 emotion')
+  expect(controls).toContain('当 speaker 名称为 ["爱音"] 时，可以填写 performance。')
   const output = example(messages)
   expect(output.lines[0].performance).toBeUndefined()
   expect(output.lines[1].performance).toEqual({ motion: 'auto', expression: 'auto' })
@@ -467,9 +534,24 @@ test('小剧场可以混用 v2/v3，逐角色决定输出字段，示例可通�
     'sakiko',
     'anon'
   ])
+  const automatic = structuredClone(output)
+  delete automatic.lines[1].performance
+  expect(agent.lines(JSON.stringify(automatic), input)[1].performance).toEqual({
+    motion: 'auto',
+    expression: 'auto'
+  })
+  delete automatic.lines[1].emotion
+  expect(() => agent.lines(JSON.stringify(automatic), input)).toThrow()
   output.lines[1].performance.motion = 'invalid'
   expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
   output.lines[1].performance.motion = 'nod'
   output.lines[1].translation = null
   expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
+  delete output.lines[1].translation
+  expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
+
+  input.characters[0].modelVersion = 'v3'
+  const bothV3 = agent.controls(input)
+  expect(bothV3).toContain('当 speaker 名称为 ["祥子","爱音"] 时，可以填写 performance。')
+  expect(bothV3.match(/可以填写 performance/g)).toHaveLength(1)
 })

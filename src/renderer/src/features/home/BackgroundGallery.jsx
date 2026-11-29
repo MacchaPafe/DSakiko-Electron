@@ -334,13 +334,14 @@ export function BackgroundPicker({
       target.scrollIntoView({ block: 'nearest' })
     }
   }, [suspended, items, currentId, panelRef, query])
-  async function apply(asset) {
+  async function apply(asset, keyboardApply) {
+    const panel = panelRef.current
     preview.cancel()
     setSaving(true)
     setError('')
     try {
       await onApply(asset)
-      onClose()
+      if (panelRef.current === panel) onClose(keyboardApply)
     } catch (failure) {
       setError(failure.message)
     } finally {
@@ -365,7 +366,7 @@ export function BackgroundPicker({
         onPointerLeave={() => preview.leave(item, 'pointer')}
         onFocus={() => preview.start(item, 'focus')}
         onBlur={() => preview.leave(item, 'focus')}
-        onClick={() => void apply(item.asset)}
+        onClick={(event) => void apply(item.asset, event.detail === 0)}
       >
         <Thumbnail client={client} item={item} />
         <span className="background-caption">
@@ -387,7 +388,7 @@ export function BackgroundPicker({
     >
       <header className="stage-wardrobe-heading">
         <h2>背景</h2>
-        <Button size="icon" variant="ghost" aria-label="收起背景" onClick={onClose}>
+        <Button size="icon" variant="ghost" aria-label="收起背景" onClick={() => onClose()}>
           <X size={17} />
         </Button>
       </header>

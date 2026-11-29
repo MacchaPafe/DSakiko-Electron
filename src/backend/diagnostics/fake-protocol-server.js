@@ -16,6 +16,24 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024
 export const FAKE_MODEL_ID = 'fake-chat-completions'
 const RESPONSES_MODEL_ID = 'fake-responses'
 
+/** @param {string} scenarioId 剧本 ID。 @param {string} [modelId] 当前模型。 @returns {string} 兼容此剧本的 Fake 模型。 */
+function modelForScenario(scenarioId, modelId = FAKE_MODEL_ID) {
+  if (scenarioId === 'responses') return RESPONSES_MODEL_ID
+  if (scenarioId === 'slow_stream') return FAKE_MODEL_ID
+  return modelId
+}
+
+/** @typedef {{scenarioId: string, fault: import('../../shared/contracts/diagnostics.js').FakeFaultConfig | null}} FakeScenarioSelection */
+
+function publicScenarios(selections) {
+  return Object.fromEntries(
+    Array.from(selections, ([chatId, { scenarioId, fault }]) => [
+      chatId,
+      { scenarioId, fault: fault ? { ...fault } : null }
+    ])
+  )
+}
+
 function constantTimeEquals(left, right) {
   const a = Buffer.from(String(left ?? ''))
   const b = Buffer.from(String(right ?? ''))
@@ -328,8 +346,10 @@ export class FakeProtocolServer {
     this.secret = null
     /** @type {string | null} */
     this.baseUrl = null
-    /** @type {Map<string, { scenarioId: string, fault: { delayMs?: number, httpStatus?: number | null, httpErrorCount?: number } | null }>} */
+    /** @type {Map<string, FakeScenarioSelection>} */
     this.pendingByChat = new Map()
+    /** @type {Map<string, FakeScenarioSelection>} */
+    this.scenariosByChat = new Map()
     /** @type {Map<string, { instanceId: string, chatId: string, scenarioId: string, remainingErrors: number, fault: object | null, exportedOnce: boolean, emittedBrokenOnce: boolean }>} */
     this.activeRuns = new Map()
   }
@@ -343,13 +363,6 @@ export class FakeProtocolServer {
    * @returns {import('../../shared/contracts/diagnostics.js').FakeServerStatus} 状态快照。
    */
   getStatus() {
-    const pendingScenarios = {}
-    for (const [chatId, item] of this.pendingByChat.entries()) {
-      pendingScenarios[chatId] = {
-        scenarioId: item.scenarioId,
-        fault: item.fault ? { ...item.fault } : null
-      }
-    }
     return {
       available: true,
       running: Boolean(this.server && this.baseUrl),
@@ -358,7 +371,8 @@ export class FakeProtocolServer {
       connectionId: this.connectionId,
       modelId: this.server ? FAKE_MODEL_ID : null,
       responsesModelId: this.server ? RESPONSES_MODEL_ID : null,
-      pendingScenarios
+      pendingScenarios: publicScenarios(this.pendingByChat),
+      chatScenarios: publicScenarios(this.scenariosByChat)
     }
   }
 
@@ -516,6 +530,7 @@ export class FakeProtocolServer {
     this.secret = null
     this.baseUrl = null
     this.pendingByChat.clear()
+    this.scenariosByChat.clear()
     for (const state of this.activeRuns.values()) state.controller.abort()
     this.activeRuns.clear()
     for (const controller of this.inFlight) {
@@ -537,11 +552,40 @@ export class FakeProtocolServer {
    * 为指定诊断会话设置下一次显式发送的一次性剧本与可选故障配置。
    */
   setPendingScenario(chatId, scenarioId, fault = null) {
-    requireValue(this.server && this.instanceId, 'fake_server_stopped', 'Fake 诊断服务未启动。')
     if (!scenarioId) {
+      this.requireRunning()
       this.pendingByChat.delete(chatId)
       return this.getStatus()
     }
+    this.pendingByChat.set(chatId, this.scenarioSelection(scenarioId, fault))
+    return this.getStatus()
+  }
+
+  /**
+   * 配置会话持续剧本，并返回应绑定的临时连接。
+   * @param {string} chatId 诊断会话。
+   * @param {string} scenarioId 剧本 ID。
+   * @param {import('../../shared/contracts/diagnostics.js').FakeFaultConfig | null} fault 模拟故障。
+   * @param {string} connectionId 开始配置时的服务实例。
+   * @returns {{connectionId: string, modelId: string}} 供会话绑定的临时连接和模型。
+   */
+  setChatScenario(chatId, scenarioId, fault, connectionId) {
+    this.requireRunning(connectionId)
+    this.scenariosByChat.set(chatId, this.scenarioSelection(scenarioId, fault))
+    this.pendingByChat.delete(chatId)
+    return { connectionId, modelId: modelForScenario(scenarioId) }
+  }
+
+  requireRunning(connectionId = this.connectionId) {
+    requireValue(
+      this.server && this.instanceId && this.connectionId === connectionId,
+      'fake_server_stopped',
+      'Fake 诊断服务已停止或重新启动，请重新配置剧本。'
+    )
+  }
+
+  scenarioSelection(scenarioId, fault) {
+    this.requireRunning()
     requireValue(
       FAKE_DIAGNOSTIC_SCENARIOS.some((item) => item.id === scenarioId),
       'invalid_diagnostic_scenario',
@@ -566,15 +610,25 @@ export class FakeProtocolServer {
               : null
         }
       : null
-    this.pendingByChat.set(chatId, { scenarioId, fault: normalizedFault })
-    return this.getStatus()
+    return { scenarioId, fault: normalizedFault }
   }
 
   /**
-   * 清除某会话待执行剧本（会话删除、关闭或切换连接时调用）。
+   * 清除某会话待执行的一次性剧本。
    */
   clearPendingForChat(chatId) {
     this.pendingByChat.delete(chatId)
+  }
+
+  /** @param {string} chatId 删除会话或手动切换模型时清理对应配置。 */
+  clearScenariosForChat(chatId) {
+    this.clearPendingForChat(chatId)
+    this.scenariosByChat.delete(chatId)
+  }
+
+  /** @param {string} chatId 会话 ID。 @returns {string | null} 已应用到会话的持续剧本。 */
+  chatScenarioId(chatId) {
+    return this.scenariosByChat.get(chatId)?.scenarioId ?? null
   }
 
   /** @param {string} connectionId 选择的临时连接。 @param {string} modelId 所选模拟模型。 @returns {string|null} 当前实例可提供的协议。 */
@@ -586,7 +640,7 @@ export class FakeProtocolServer {
   }
 
   /**
-   * 原子消费某诊断会话的一次性剧本，并绑定到本次运行 ID 与当前服务实例。
+   * 选取本轮剧本，并绑定到本次运行 ID 与当前服务实例；受理后才消费一次性覆盖。
    * 返回已校验的临时连接快照、禁止重定向的受限传输包装器和本次运行凭据。
    */
   consumeForRun({
@@ -603,25 +657,18 @@ export class FakeProtocolServer {
       'fake_server_stopped',
       'Fake 诊断服务已停止，请重新启动并选择新的临时连接。'
     )
-    const protocol = this.connectionProtocol(connectionId, modelId)
     requireValue(
-      protocol,
+      this.connectionProtocol(connectionId, modelId),
       'fake_connection_expired',
       'Fake 诊断连接已失效，请重新选择当前临时连接。'
     )
     const pending = consumePending ? this.pendingByChat.get(chatId) : null
-    const scenarioId = origin?.scenarioId ?? pending?.scenarioId ?? 'format_repair'
-    requireValue(
-      scenarioId !== 'slow_stream' || protocol === 'chat-completions',
-      'diagnostic_protocol_mismatch',
-      '慢速 SSE 剧本需要 Fake Chat Completions 模型。'
-    )
-    requireValue(
-      scenarioId !== 'responses' || protocol === 'responses',
-      'diagnostic_protocol_mismatch',
-      'Responses 剧本需要选择 fake-responses。'
-    )
-    let fault = pending?.fault ?? null
+    const selected = pending ?? (consumePending ? this.scenariosByChat.get(chatId) : null)
+    const scenarioId = origin?.scenarioId ?? selected?.scenarioId ?? 'format_repair'
+    // 一次性剧本可以用另一种协议；续答沿用这次实际发出请求的模型。
+    modelId = origin?.runModelId ?? modelForScenario(scenarioId, modelId)
+    const protocol = this.connectionProtocol(connectionId, modelId)
+    let fault = selected?.fault ?? null
     if (scenarioId === 'http_error' && !automatic && !fault?.httpStatus)
       fault = { ...fault, httpStatus: 500, httpErrorCount: 1 }
     const expectedOrigin = new URL(this.baseUrl).origin

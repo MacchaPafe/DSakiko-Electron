@@ -15,18 +15,47 @@ const sentence =
   '日本時間で、2026年11月21日21時にプレミア公開、12月5日23時59分まで見られるよ。視聴ページはここね'
 const reply = sentence + '： `' + video + '` ([bushiroad-music.com](' + source + '))'
 
-function html(text) {
+function html(text, workspaceNames) {
   return renderToStaticMarkup(
     createElement(
       Markdown,
       {
-        remarkPlugins: [remarkGfm, remarkDialogueLinks],
+        remarkPlugins: [remarkGfm, [remarkDialogueLinks, { workspaceNames }]],
         skipHtml: true
       },
       text
     )
   )
 }
+
+test('工作区文件名优先于模糊域名，显式网页、文件路径和代码块各自保留语义', () => {
+  const names = ['排练摘要.md']
+  const reply = '「排练摘要.md」已经放在工作区了。'
+  expect(html(reply, names)).toContain('data-dialogue-file="排练摘要.md"')
+  expect(html(reply, names)).not.toContain('http://')
+  expect(dialogueMarkdown(reply, names).segments).toContainEqual({
+    text: '排练摘要.md',
+    filePath: '排练摘要.md',
+    audible: false
+  })
+  expect(dialogueMarkdown(reply, names).speech).toBe(dialogueMarkdown(reply).speech)
+  const multiWord = '「排练 摘要.md」已经放在工作区了。'
+  expect(dialogueMarkdown(multiWord, ['排练 摘要.md']).speech).toBe(
+    dialogueMarkdown(multiWord).speech
+  )
+  expect(html('排练摘要.md.bak', names)).not.toContain('data-dialogue-file')
+  expect(html('[网站](https://example.org/排练摘要.md)', names)).not.toContain('data-dialogue-file')
+  expect(html('```sh\nls ./docs/a.md\n```', names)).not.toContain('data-dialogue-file')
+
+  const paths = '[相对](docs/a%20b.md) `/Users/me/a.md` [文件](file:///Users/me/a.md)'
+  expect(dialogueMarkdown(paths).segments.flatMap((run) => run.filePath ?? [])).toEqual([
+    'docs/a b.md',
+    '/Users/me/a.md',
+    'file:///Users/me/a.md'
+  ])
+  const windowsPath = String.raw`C:\Users\me\a.md`
+  expect(html(windowsPath)).toContain(`data-dialogue-file="${windowsPath}"`)
+})
 
 test('爱音的观看地址在历史里可点击，只有原文中的台词参与朗读和高亮', () => {
   const { segments, speech, count } = dialogueMarkdown(reply)

@@ -256,6 +256,7 @@
  * @property {string[]} synthesizingLines 正在合成的台词标识，重生成完成后移除。
  * @property {Array<{ line: LineRef, problem: import('./common.js').Problem }>} audioProblems 单句错误不取消整个轮次组。
  * @property {{connectionId: string, modelId: string} | null} diagnosticConnection 本次运行选择的临时诊断连接。
+ * @property {string | null} diagnosticScenarioId 当前 Fake 服务实例中持续应用于该会话的剧本。
  * @property {import('./common.js').Problem | null} problem 最近需要处理的问题。
  */
 

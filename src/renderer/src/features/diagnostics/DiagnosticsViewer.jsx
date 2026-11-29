@@ -75,7 +75,7 @@ export function ComposerDiagnosticsMenu({
             <Switch checked={captureEnabled} onCheckedChange={onToggleCapture} />
           </div>
           <p className="diag-popover-hint">
-            仅采集开启后发起的请求并驻留内存，关闭采集或重启应用后立即清空。
+            采集结果只保存在内存，关闭开关或退出程序后将清空。
           </p>
           <Button size="sm" variant="outline" onClick={handleOpenViewer}>
             查看诊断与请求快照
@@ -111,6 +111,7 @@ export function DiagnosticsViewer({
   const [comparison, setComparison] = useState(null)
   const [attemptIndex, setAttemptIndex] = useState(1)
   const [exportMode, setExportMode] = useState(initialExportMode)
+  const [exportScope, setExportScope] = useState('run')
   const [includeContent, setIncludeContent] = useState(false)
   const [loadedExport, setExportPreview] = useState(null)
   const [statusMessage, setStatusMessage] = useState('')
@@ -152,8 +153,13 @@ export function DiagnosticsViewer({
     loadedSnapshot?.runId === selectedRunId && loadedSnapshot?.stepIndex === targetStep
       ? loadedSnapshot
       : null
+  const exportRunId = exportScope === 'run' ? (selectedRun?.runId ?? null) : null
+  const canLoadExport = exportScope === 'chat' ? runs.length > 0 : exportRunId !== null
   const exportPreview =
-    loadedExport?.runId === selectedRunId && loadedExport.preview.includeContent === includeContent
+    loadedExport?.chatId === chatId &&
+    loadedExport.scope === exportScope &&
+    loadedExport.runId === exportRunId &&
+    loadedExport.preview.includeContent === includeContent
       ? loadedExport.preview
       : null
   const attempts = snapshot?.outbound?.attempts
@@ -196,14 +202,16 @@ export function DiagnosticsViewer({
   }, [client, chatId, tab, runs])
 
   useEffect(() => {
-    if (!exportMode || !selectedRun) return
+    if (!exportMode || !canLoadExport) return
     let cancelled = false
     async function fetchPreview() {
       try {
-        const preview = await client.diagnostics.buildExportPreview(chatId, selectedRun.runId, {
+        const preview = await client.diagnostics.buildExportPreview(chatId, exportRunId, {
+          scope: exportScope,
           includeContent
         })
-        if (!cancelled) setExportPreview({ runId: selectedRun.runId, preview })
+        if (!cancelled)
+          setExportPreview({ chatId, scope: exportScope, runId: exportRunId, preview })
       } catch (failure) {
         if (!cancelled) setError(failure.message)
       }
@@ -212,7 +220,7 @@ export function DiagnosticsViewer({
     return () => {
       cancelled = true
     }
-  }, [client, chatId, exportMode, includeContent, selectedRun])
+  }, [client, chatId, exportMode, exportScope, exportRunId, canLoadExport, includeContent])
 
   async function handleToggleCapture(next) {
     setError('')
@@ -260,10 +268,27 @@ export function DiagnosticsViewer({
     }
   }
 
-  function handleOpenExportPreview() {
+  function resetExportFeedback() {
     setStatusMessage('')
+    setError('')
+    setExportPreview(null)
+  }
+
+  function handleOpenExportPreview() {
+    resetExportFeedback()
+    setExportScope('run')
     setIncludeContent(false)
     setExportMode(true)
+  }
+
+  function handleExportScopeChange(event) {
+    resetExportFeedback()
+    setExportScope(event.target.value)
+  }
+
+  function handleIncludeContentChange(event) {
+    resetExportFeedback()
+    setIncludeContent(event.target.checked)
   }
 
   return (
@@ -309,15 +334,42 @@ export function DiagnosticsViewer({
 
       {exportMode ? (
         <div className="diag-export-box" role="region" aria-label="导出 JSON 预览" tabIndex={0}>
-          <div className="diag-popover-row">
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={includeContent}
-                onChange={(event) => setIncludeContent(event.target.checked)}
-              />
-              包含裁剪、脱敏后的 Prompt、消息及工具内容
-            </label>
+          <div className="diag-export-toolbar">
+            <div className="diag-export-options">
+              <fieldset className="diag-export-scope">
+                <legend>导出范围</legend>
+                <div className="diag-export-choices">
+                  <label>
+                    <input
+                      type="radio"
+                      name="diagnostic-export-scope"
+                      value="run"
+                      checked={exportScope === 'run'}
+                      onChange={handleExportScopeChange}
+                    />
+                    当前选中的运行
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="diagnostic-export-scope"
+                      value="chat"
+                      checked={exportScope === 'chat'}
+                      onChange={handleExportScopeChange}
+                    />
+                    整个会话
+                  </label>
+                </div>
+              </fieldset>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={includeContent}
+                  onChange={handleIncludeContentChange}
+                />
+                包含裁剪、脱敏后的 Prompt、消息及工具内容
+              </label>
+            </div>
             <div className="diag-viewer-actions">
               <Button
                 size="sm"
@@ -337,6 +389,7 @@ export function DiagnosticsViewer({
           {exportPreview && (
             <>
               <p className="diag-popover-hint" role="note">
+                {exportScope === 'chat' && `本会话缓冲中共 ${exportPreview.runCount} 条诊断记录。`}
                 {exportPreview.warning}（约 {(exportPreview.byteSize / 1024).toFixed(1)} KiB）
               </p>
               <pre className="diag-pre">{exportPreview.content}</pre>

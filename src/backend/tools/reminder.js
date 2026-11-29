@@ -19,7 +19,7 @@ export function reminderTool() {
           instruction: {
             ...textParameter,
             description:
-              '到期触发时提供给角色自身的行动指令（写明届时要主动对对方说什么或提醒什么事项）。'
+              '到期触发时提供给角色自身的行动指令。在到期时，该信息会像用户说的话一样发给你，写明届时要主动对对方说什么或提醒什么事项。'
           }
         },
         ['dueAt', 'instruction']

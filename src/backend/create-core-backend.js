@@ -338,18 +338,50 @@ export async function createCoreBackend({
             await diagnosticsStore.requireEnabled()
             return fakeServer.stop()
           },
-          createDiagnosticChat: async (characterId) => {
+          createDiagnosticChat: async (characterId, scenario = null) => {
             await diagnosticsStore.requireEnabled()
             const list = await characters.list()
             const chosen = characterId ? list.find((item) => item.id === characterId) : list[0]
             if (!chosen) throw failure('character_not_found', '找不到可用的诊断角色。')
+            const service = scenario ? await fakeServer.start() : null
             const chatId = await conversations.createChat({
               title: `[诊断] ${chosen.displayName || chosen.name}`,
               characterIds: [chosen.id],
               mode: 'single-character',
               diagnostic: true
             })
-            return { chatId, characterId: chosen.id }
+            try {
+              if (service) {
+                await diagnostics.setFakeScenario(
+                  chatId,
+                  scenario.scenarioId,
+                  scenario.fault,
+                  service.connectionId
+                )
+              }
+              return { chatId, characterId: chosen.id }
+            } catch (error) {
+              await conversations
+                .deleteChat(chatId)
+                .catch((failure) => assets.reportMaintenance(failure))
+              throw error
+            }
+          },
+          setFakeScenario: async (
+            chatId,
+            scenarioId,
+            fault = null,
+            connectionId = fakeServer.connectionId
+          ) => {
+            await diagnosticsStore.requireEnabled()
+            fakeServer.requireRunning(connectionId)
+            const snapshot = await conversations.getSnapshot(chatId)
+            if (snapshot?.chat?.meta?.extensions?.diagnostic !== true) {
+              throw failure('invalid_diagnostic_chat', '仅允许在诊断会话中配置 Fake 剧本。')
+            }
+            if (scenarioId === 'file_roundtrip')
+              await diagnostics.prepareScenario(chatId, 'file-encoding')
+            return conversations.configureFakeScenario(chatId, scenarioId, fault, connectionId)
           },
           setPendingFakeScenario: async (chatId, scenarioId, fault) => {
             await diagnosticsStore.requireEnabled()

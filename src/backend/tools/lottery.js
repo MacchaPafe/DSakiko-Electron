@@ -11,7 +11,7 @@ export function lotteryTool(lottery) {
     definition: {
       name: 'start_lottery',
       description:
-        '在界面上创建抽签卡片，供对方点击抽取随机结果。调用后立即返回 accepted（本轮不会产出抽中结果）；请在本轮台词中自然引导对方点击开始抽签，严禁自行编造抽签结果。实际抽中结果将在对方点击后通过后续轮次的 async_tool_results 提供。',
+        '在界面上创建抽签卡片，供对方点击抽取随机结果。调用后工具立刻返回结果，但此时对方还没有抽取，请在本轮台词中自然引导对方点击开始抽签。实际抽中结果将在对方点击后通过后续轮次的消息提供。\n编写抽签内容时，无论回复语言要求是什么，都请使用中文编写。',
       mode: 'async',
       dependencies: [],
       requiredCapabilities: ['interactions'],
@@ -28,7 +28,7 @@ export function lotteryTool(lottery) {
             maxItems: 30,
             uniqueItems: true,
             items: textParameter,
-            description: '候选签项列表（2 到 30 个互不相同的非空选项）。'
+            description: '候选签项列表（2 到 30 个互不相同的选项）。'
           }
         },
         ['title', 'options']

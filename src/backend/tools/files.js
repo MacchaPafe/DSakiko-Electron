@@ -47,13 +47,13 @@ export function fileTools({ settings, assets, write }) {
       {
         name: 'list_directory',
         description:
-          '分页浏览目录中的文件与子目录列表（单页最多返回 100 项）；省略 directory 时默认浏览当前对话的 workspace。',
+          '分页查看某个目录中存在哪些文件与目录，单页最多返回 100 项；省略 directory 时，默认查看当前对话的工作空间。',
         requiredCapabilities: ['files'],
         parametersSchema: parameters({
           directory: {
             ...textParameter,
             description:
-              '要浏览的目录路径（相对路径以当前对话 workspace 为基准）；省略时浏览当前对话 workspace 根目录。'
+              '要浏览的目录路径（相对路径以当前对话工作空间为基准）；省略时浏览当前对话工作空间根目录。'
           },
           offset: {
             type: 'integer',
@@ -87,13 +87,13 @@ export function fileTools({ settings, assets, write }) {
       {
         name: 'read_file_content',
         description:
-          '按行分页尝试读取文本或代码文件，不限制扩展名，支持自动识别或指定编码（单次最多返回 200 行或 12000 字符；不解析 PDF、Word、PPT、Excel、ZIP 等文档或压缩格式）。相对路径以当前对话 workspace 为基准。',
+          '读取文本类文件，不限制扩展名，支持自动识别或指定编码（单次最多返回 200 行或 12000 字符；无法查看 PDF、Word、PPT、Excel、ZIP 等类二进制格式）。相对路径以当前对话工作空间为基准。',
         requiredCapabilities: ['files'],
         parametersSchema: parameters(
           {
             file_path: {
               ...textParameter,
-              description: '要读取的文件路径（相对路径以当前对话 workspace 为基准）。'
+              description: '要读取的文件路径（相对路径以当前对话工作空间为基准）。'
             },
             encoding: encodingParameter,
             start_line: {
@@ -151,17 +151,17 @@ export function fileTools({ settings, assets, write }) {
       {
         name: 'grep_search_in_file',
         description:
-          '在单个文本文件内按字面关键词搜索匹配行，支持自动识别或指定编码（单次最多返回 30 条匹配及上下文片段；不支持正则表达式）。',
+          '在单个文本文件内按关键词搜索某行内容。单次最多返回 30 条匹配的行，不支持正则表达式。',
         requiredCapabilities: ['files'],
         parametersSchema: parameters(
           {
             file_path: {
               ...textParameter,
-              description: '要搜索的文件路径（相对路径以当前对话 workspace 为基准）。'
+              description: '要搜索的文件路径（相对路径以当前对话工作空间路径为基准）。'
             },
             query: {
               ...textParameter,
-              description: '要查找的字面关键词（非正则表达式）。'
+              description: '要查找的关键词。'
             },
             case_sensitive: {
               type: 'boolean',
@@ -210,23 +210,23 @@ export function fileTools({ settings, assets, write }) {
       {
         name: 'export_document',
         description:
-          '在当前对话 workspace 中创建或覆盖 UTF-8 文本/代码文件，并生成供用户下载的资源引用。只能指定纯文件名；修改已有文件需设 overwrite=true。',
+          '在当前对话工作空间中创建或修改 UTF-8 编码的文件。',
         requiredCapabilities: ['files'],
         parametersSchema: parameters(
           {
             filename: {
               ...textParameter,
-              description: '要保存的文件名（如 "notes.md"，不得包含目录路径或斜杠）。'
+              description: '要保存的文件名（如 "notes.md"，不得包含目录路径或斜杠）。你无法在其他目录写入文件。'
             },
             content: {
               type: 'string',
               maxLength: 2000000,
-              description: '要写入的完整 UTF-8 文本内容。'
+              description: '要写入的完整文本内容，会被 UTF-8 编码后写入。'
             },
             overwrite: {
               type: 'boolean',
               description:
-                '若同名工作文件已存在，是否允许覆盖（默认 false；修改已有文件时必须传 true）。'
+                '若同名工作文件已存在，是否允许覆盖（默认 false；修改已有文件时使用 true）。'
             }
           },
           ['filename', 'content']

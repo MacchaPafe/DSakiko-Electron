@@ -241,6 +241,66 @@ describe('diagnostics store sanitization, isolation and generation guard', () =>
     enabled = true
     expect((await store.listChatRuns('chat-a')).runs).toHaveLength(0)
   })
+
+  it('exports a whole chat in run order with optional snapshots and no other chat data', async () => {
+    const store = new DiagnosticsStore({
+      readEnabled: async () => true,
+      readShowUsage: async () => true
+    })
+    await store.setChatCapture('chat-a', true)
+    await store.setChatCapture('chat-b', true)
+    const first = await store.beginRun({ chatId: 'chat-a' })
+    const other = await store.beginRun({ chatId: 'chat-b' })
+    const last = await store.beginRun({ chatId: 'chat-a', kind: 'manual-summary' })
+    for (const [run, system] of [
+      [first, 'private prompt'],
+      [other, 'other chat prompt']
+    ]) {
+      store.recordStep(run, {
+        phase: 'generation',
+        status: 'completed',
+        snapshot: { overview: {}, prompt: { system }, outbound: {} }
+      })
+      store.finishRun(run, 'completed')
+    }
+    store.recordStep(last, {
+      phase: 'summary',
+      status: 'failed',
+      usage: { inputTokens: 12 }
+    })
+    store.finishRun(last, 'failed')
+
+    const summary = await store.buildExportPreview('chat-a', null, { scope: 'chat' })
+    expect(summary).toMatchObject({
+      filename: 'diagnostic-chat-chat-a-summary.json',
+      runCount: 2,
+      includeContent: false
+    })
+    const parsedSummary = JSON.parse(summary.content)
+    expect(parsedSummary).toMatchObject({
+      schemaVersion: 2,
+      chatId: 'chat-a',
+      includeContent: false
+    })
+    expect(parsedSummary.runs.map((run) => run.runId)).toEqual([first.runId, last.runId])
+    expect(parsedSummary.runs[0].steps[0].prompt).toBeUndefined()
+    expect(parsedSummary.runs[1].steps[0].inputTokens).toBe(12)
+
+    const full = await store.buildExportPreview('chat-a', null, {
+      scope: 'chat',
+      includeContent: true
+    })
+    const parsedFull = JSON.parse(full.content)
+    const single = await store.buildExportPreview('chat-a', first.runId, { includeContent: true })
+    expect(JSON.parse(single.content)).toMatchObject({ schemaVersion: 1, run: parsedFull.runs[0] })
+    expect(parsedFull.runs[0].steps[0].prompt.system).toBe('private prompt')
+    expect(parsedFull.runs[1].steps[0].prompt).toBeUndefined()
+    expect(full.content).not.toContain('other chat prompt')
+    expect(full.byteSize).toBe(Buffer.byteLength(full.content, 'utf8'))
+    await expect(store.buildExportPreview('chat-a', other.runId)).rejects.toMatchObject({
+      problem: { code: 'diagnostic_run_not_found' }
+    })
+  })
 })
 
 describe('fake protocol server end-to-end format_repair verification', () => {

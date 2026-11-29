@@ -4,6 +4,7 @@
  */
 
 import { failure, uuid } from '../core/support.js'
+import { MAX_DIAGNOSTIC_EXPORT_BYTES } from '../../shared/contracts/diagnostics.js'
 import { fitStepSnapshot, MAX_STEP_SNAPSHOT_BYTES } from './sanitize.js'
 import { comparePromptPrefix } from './prefix.js'
 
@@ -70,7 +71,8 @@ export class DiagnosticsStore {
           connectionId: null,
           modelId: null,
           responsesModelId: null,
-          pendingScenarios: {}
+          pendingScenarios: {},
+          chatScenarios: {}
         }
     return {
       enabled,
@@ -370,55 +372,106 @@ export class DiagnosticsStore {
   }
 
   /**
-   * 生成某次诊断运行的导出 JSON 预览。
+   * 生成单次运行或整个会话的诊断导出 JSON 预览。
    * 默认仅含结构、统计和允许的安全元数据；显式勾选 includeContent 时才包含裁剪脱敏后的正文。
    * @param {string} chatId 会话 ID。
-   * @param {string} runId 诊断运行 ID。
-   * @param {{ includeContent?: boolean }} [options] 导出选项。
-   * @returns {Promise<{ filename: string, includeContent: boolean, warning: string, content: string, byteSize: number }>} 预览数据。
+   * @param {string | null} runId 单次运行的 ID；整个会话导出时忽略。
+   * @param {{ includeContent?: boolean, scope?: import('../../shared/contracts/diagnostics.js').DiagnosticExportScope }} [options] 导出选项。
+   * @returns {Promise<import('../../shared/contracts/diagnostics.js').DiagnosticExportPreview>} 预览数据。
    */
-  async buildExportPreview(chatId, runId, { includeContent = false } = {}) {
+  async buildExportPreview(chatId, runId, { includeContent = false, scope = 'run' } = {}) {
     await this.requireEnabled()
-    const run = this.findRun(chatId, runId)
-    if (!run) throw failure('diagnostic_run_not_found', '找不到对应的诊断记录，可能已被清理。')
+    const wholeChat = scope === 'chat'
+    let runs
+    if (wholeChat) {
+      runs = this.chats.get(chatId)?.runs ?? []
+      if (!runs.length) throw failure('diagnostic_run_not_found', '本会话没有可导出的诊断记录。')
+    } else {
+      const run = this.findRun(chatId, runId)
+      if (!run) throw failure('diagnostic_run_not_found', '找不到对应的诊断记录，可能已被清理。')
+      runs = [run]
+    }
 
+    const withContent = includeContent === true
+    const exportedRuns = runs.map((run) => this.exportRun(run, withContent))
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: wholeChat ? 2 : 1,
       exportedAt: new Date().toISOString(),
-      includeContent: Boolean(includeContent),
-      run: {
-        runId: run.runId,
-        chatId: run.chatId,
-        turnId: run.turnId,
-        kind: run.kind,
-        startedAt: run.startedAt,
-        completedAt: run.completedAt,
-        status: run.status,
-        connectionName: run.connectionName,
-        modelId: run.modelId,
-        protocol: run.protocol,
-        events: [...run.events],
-        steps: run.steps.map((step) => {
-          const snapshotItem = this.snapshots.get(
-            this.snapshotKey(chatId, run.runId, step.stepIndex)
-          )
-          const base = {
-            stepIndex: step.stepIndex,
-            phase: step.phase,
-            status: step.status,
-            attempts: step.attempts,
-            durationMs: step.durationMs,
-            inputTokens: step.inputTokens,
-            outputTokens: step.outputTokens,
-            reasoningTokens: step.reasoningTokens,
-            cacheReadTokens: step.cacheReadTokens,
-            cacheWriteTokens: step.cacheWriteTokens,
-            cacheHitRate: step.cacheHitRate,
-            cacheReported: step.cacheReported
-          }
-          if (!snapshotItem) return base
-          if (!includeContent) {
-            const {
+      includeContent: withContent,
+      ...(wholeChat ? { chatId, runs: exportedRuns } : { run: exportedRuns[0] })
+    }
+    let content = JSON.stringify(payload, null, 2)
+    let byteSize = Buffer.byteLength(content, 'utf8')
+    // 单步预算按紧凑 JSON 计量，缩进可能使整个会话超过宿主保存上限。
+    if (byteSize > MAX_DIAGNOSTIC_EXPORT_BYTES) {
+      content = JSON.stringify(payload)
+      byteSize = Buffer.byteLength(content, 'utf8')
+    }
+    const shortId = wholeChat ? `chat-${chatId.slice(0, 8)}` : exportedRuns[0].runId.slice(0, 8)
+    const suffix = payload.includeContent ? 'full' : 'summary'
+    return {
+      filename: `diagnostic-${shortId}-${suffix}.json`,
+      includeContent: payload.includeContent,
+      runCount: exportedRuns.length,
+      warning: payload.includeContent
+        ? '已包含裁剪、脱敏后的 Prompt、消息及工具输出正文。聊天与工具自由文本仍可能包含私人信息，请确认预览后再分享或保存。'
+        : '默认仅包含结构、统计与允许的元数据，不含聊天、Prompt 和工具正文。',
+      content,
+      byteSize
+    }
+  }
+
+  /**
+   * @param {import('../../shared/contracts/diagnostics.js').DiagnosticRunSummary} run 仍在缓冲中的运行。
+   * @param {boolean} includeContent 是否包含仍可用的快照正文。
+   * @returns {object} 单次运行在两种导出范围中共用的记录。
+   */
+  exportRun(run, includeContent) {
+    return {
+      runId: run.runId,
+      chatId: run.chatId,
+      turnId: run.turnId,
+      kind: run.kind,
+      startedAt: run.startedAt,
+      completedAt: run.completedAt,
+      status: run.status,
+      connectionName: run.connectionName,
+      modelId: run.modelId,
+      protocol: run.protocol,
+      events: [...run.events],
+      steps: run.steps.map((step) => {
+        const snapshotItem = this.snapshots.get(
+          this.snapshotKey(run.chatId, run.runId, step.stepIndex)
+        )
+        const base = {
+          stepIndex: step.stepIndex,
+          phase: step.phase,
+          status: step.status,
+          attempts: step.attempts,
+          durationMs: step.durationMs,
+          inputTokens: step.inputTokens,
+          outputTokens: step.outputTokens,
+          reasoningTokens: step.reasoningTokens,
+          cacheReadTokens: step.cacheReadTokens,
+          cacheWriteTokens: step.cacheWriteTokens,
+          cacheHitRate: step.cacheHitRate,
+          cacheReported: step.cacheReported
+        }
+        if (!snapshotItem) return base
+        if (!includeContent) {
+          const {
+            connectionName,
+            modelId,
+            protocol,
+            reasoning,
+            declaredTools,
+            allowedTools,
+            contextInspection,
+            worldbookHits
+          } = snapshotItem.data.overview
+          return {
+            ...base,
+            overview: {
               connectionName,
               modelId,
               protocol,
@@ -426,46 +479,20 @@ export class DiagnosticsStore {
               declaredTools,
               allowedTools,
               contextInspection,
-              worldbookHits
-            } = snapshotItem.data.overview
-            return {
-              ...base,
-              overview: {
-                connectionName,
-                modelId,
-                protocol,
-                reasoning,
-                declaredTools,
-                allowedTools,
-                contextInspection,
-                worldbookHitCount: Array.isArray(worldbookHits) ? worldbookHits.length : undefined
-              },
-              contentIncluded: false
-            }
+              worldbookHitCount: Array.isArray(worldbookHits) ? worldbookHits.length : undefined
+            },
+            contentIncluded: false
           }
-          return {
-            ...base,
-            contentIncluded: true,
-            truncated: snapshotItem.truncated,
-            overview: snapshotItem.data.overview,
-            prompt: snapshotItem.data.prompt,
-            outbound: snapshotItem.data.outbound
-          }
-        })
-      }
-    }
-
-    const content = JSON.stringify(payload, null, 2)
-    const shortId = run.runId.slice(0, 8)
-    const suffix = includeContent ? 'full' : 'summary'
-    return {
-      filename: `diagnostic-${shortId}-${suffix}.json`,
-      includeContent: Boolean(includeContent),
-      warning: includeContent
-        ? '已包含裁剪、脱敏后的 Prompt、消息及工具输出正文。聊天与工具自由文本仍可能包含私人信息，请确认预览后再分享或保存。'
-        : '默认仅包含结构、统计与允许的元数据，不含聊天、Prompt 和工具正文。',
-      content,
-      byteSize: Buffer.byteLength(content, 'utf8')
+        }
+        return {
+          ...base,
+          contentIncluded: true,
+          truncated: snapshotItem.truncated,
+          overview: snapshotItem.data.overview,
+          prompt: snapshotItem.data.prompt,
+          outbound: snapshotItem.data.outbound
+        }
+      })
     }
   }
 

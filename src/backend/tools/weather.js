@@ -14,13 +14,13 @@ export function weatherTool(settings, transport) {
     {
       name: 'get_weather',
       description:
-        '查询指定城市的实时天气（温度、体感温度、湿度、风速及天气代码）；省略 city 时按全局配置或网络出口 IP 自动估计位置（可能与对方实际所在地不同）。',
+        '查询指定城市的实时天气（温度、体感温度、湿度、风速及天气代码）。',
       requiredCapabilities: ['network'],
       parametersSchema: parameters({
         city: {
           ...textParameter,
           description:
-            '要查询的城市名称（如“上海”、“Tokyo”）；已知对方所在或询问的城市时请优先显式传入。'
+            '要查询的城市名称（如“上海”、“Tokyo”）；已知对方所在或询问的城市时请明确传入。省略时，程序会按网络 IP 自动估计位置（可能与对方实际所在地不同）。'
         }
       })
     },

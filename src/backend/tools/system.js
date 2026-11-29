@@ -37,7 +37,7 @@ export function systemTool(hardware = si) {
     {
       name: 'get_system_hardware_status',
       description:
-        '获取当前运行设备（对方电脑）的操作系统、CPU、内存及可用 GPU 状态指标；无法采集的单项指标返回 null。',
+        '获取当前运行设备（对方电脑）的操作系统、CPU、内存及 GPU 状态数据。',
       requiredCapabilities: ['system'],
       parametersSchema: parameters({
         include_gpu: {

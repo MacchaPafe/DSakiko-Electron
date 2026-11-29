@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -618,6 +618,143 @@ test('服装工具只列可解析模型，保存选择并排除其他角色与�
     (await backend.store.load(chatId)).chat.meta.settings.characters.actor.modelOverrides.default
   ).toBe('second')
 })
+
+test('同轮工具换装和手动换装刷新续写目录，最终台词按发出时的目录校验', async () => {
+  const { backend, chatId, directory, agent } = await fixture()
+  const actor = await backend.characters.get('actor')
+  const form = actor.forms[0]
+  for (const [id, motion] of [
+    ['v2', null],
+    ['v3-first', 'nod'],
+    ['v3-second', 'wave']
+  ]) {
+    const source = path.join(directory, id)
+    await mkdir(source)
+    const entry = motion ? 'model.model3.json' : 'model.model.json'
+    const model = motion
+      ? {
+          Version: 3,
+          FileReferences: {
+            Motions: { happiness: [{ File: motion + '.motion3.json', LogicalId: motion }] }
+          }
+        }
+      : { motions: {} }
+    await writeFile(path.join(source, entry), JSON.stringify(model))
+    if (motion) {
+      await writeFile(path.join(source, motion + '.motion3.json'), '{"Meta":{"Duration":0.1}}')
+      await writeFile(
+        path.join(source, 'model.model3.performance.json'),
+        JSON.stringify({ motions: { [motion]: motion } })
+      )
+    }
+    const { asset } = await backend.assets.importAsset(
+      { kind: 'local-directory', path: source, entry },
+      'chat:test',
+      'live2d'
+    )
+    form.models.push({ id, name: id, presentation: { model: asset, mapping: null } })
+  }
+  form.defaultModelId = 'v2'
+  await backend.characters.save(actor)
+  await backend.settings.update({ generation: { language: 'Chinese', translationLanguage: null } })
+  await backend.conversations.setTools(chatId, { enabled: ['change_character_live2d'] })
+
+  const requests = []
+  const toolCall = (name, input) => ({
+    content: null,
+    tool_calls: [
+      {
+        id: 'call-' + requests.length,
+        type: 'function',
+        function: { name, arguments: JSON.stringify(input) }
+      }
+    ]
+  })
+  const change = (modelId) => toolCall('change_character_live2d', { character: '角色', modelId })
+  const wear = (modelId) =>
+    backend.conversations.patchSettings(chatId, {
+      characters: { actor: { modelOverrides: { default: modelId } } }
+    })
+  const final = (motion) => ({
+    content: JSON.stringify({
+      lines: [{ speaker: '角色', text: '好', emotion: 'like', performance: { motion } }]
+    })
+  })
+
+  async function nextReply() {
+    switch (requests.length) {
+      case 1:
+        return change('v3-first')
+      case 2:
+        await wear('v3-second')
+        return toolCall('fetch_all_live2d_models', {})
+      case 3:
+        return final('nod')
+      case 4:
+        await wear('v3-first')
+        return final('wave')
+      case 5:
+        return change('v2')
+      default:
+        return final('nod')
+    }
+  }
+
+  const real = new Agent({
+    assets: backend.assets,
+    credential: () => 'test',
+    fetch: async (_, { body }) => {
+      requests.push(JSON.parse(body).messages)
+      const reply = await nextReply()
+      return Response.json({
+        id: 'chatcmpl-' + requests.length,
+        object: 'chat.completion',
+        created: 1,
+        model: 'test',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', ...reply },
+            finish_reason: reply.tool_calls ? 'tool_calls' : 'stop'
+          }
+        ],
+        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }
+      })
+    }
+  })
+  agent.run.mockImplementation((...args) => real.run(...args))
+
+  async function send(requestId) {
+    await backend.conversations.createTurn(chatId, { text: '换装', attachments: [] }, { requestId })
+    await idle(backend, chatId)
+    const snapshot = await backend.conversations.getSnapshot(chatId)
+    expect(snapshot.executions.at(-1).problem).toBeNull()
+    const parts = snapshot.chat.turns.at(-1).messages.flatMap((message) => message.parts ?? [])
+    return parts.find((part) => part.kind === 'dialogue').lines[0].performance
+  }
+
+  await expect(send('live-change')).resolves.toEqual({ motion: 'wave', expression: 'auto' })
+  expect(requests).toHaveLength(4)
+  const initial = requests[0]
+  const first = requests[1].at(-1)
+  const second = requests[2].at(-1)
+  expect(initial.at(-1).content).toContain('请省略 performance 字段')
+  expect(requests[1].slice(0, initial.length)).toEqual(initial)
+  expect(requests[1].at(-2).role).toBe('tool')
+  expect(first.content).toContain('[performance_update]')
+  expect(first.content).toContain('"id":"nod"')
+  expect(second.content).toContain('"id":"wave"')
+  expect(second.content).not.toContain('"id":"nod"')
+  expect(requests[3].at(-1).content).toContain('最新演出要求')
+  expect(
+    requests[3].filter((message) => message.content?.startsWith('[performance_update]'))
+  ).toHaveLength(2)
+
+  await expect(send('back-to-v2')).resolves.toEqual({ motion: 'auto', expression: 'auto' })
+  expect(requests).toHaveLength(6)
+  expect(requests[5].at(-1).content).toContain('Live2D V2')
+  expect(requests[5].at(-1).content).toContain('请省略 performance 字段')
+}, 15000)
 
 test.each([
   { kind: 'answered', answer: 'A' },

@@ -40,7 +40,7 @@ export function configureDeepSeek(request, chat) {
     .map(({ name, description, parametersSchema }) => ({ name, description, parametersSchema }))
     .map((tool) =>
       tool.name === 'create_reminder'
-        ? { ...tool, description: '使用本轮提供的本地时间和时区，创建到期后主动开口的提醒。' }
+        ? { ...tool, description: '创建一个到期后主动开口的提醒。' }
         : tool
     )
   request.deepseek = {

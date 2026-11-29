@@ -138,6 +138,7 @@ export function StoryRail({
 /** @param {object} props 当前一句字幕与句内翻页、写回复操作。 @returns {import('react').ReactElement} 剧情字幕及独立笔形入口。 */
 export function StoryCaption({
   state,
+  chat,
   subtitles,
   manual,
   advance,
@@ -155,11 +156,11 @@ export function StoryCaption({
         <section aria-label="当前台词" className="story-line">
           <div className="story-speaker">{state.name}</div>
           <div className="story-words" key={state.guideId ?? state.text}>
-            <PlayingSubtitle text={state.text} progress={subtitles} />
+            <PlayingSubtitle text={state.text} progress={subtitles} chat={chat} />
           </div>
           {state.translation && (
             <div className="story-translation">
-              <SubtitleText text={state.translation} />
+              <SubtitleText text={state.translation} chat={chat} />
             </div>
           )}
           {manual && state.waiting && (
@@ -227,11 +228,15 @@ export function StoryLog({ snapshot, characters, now, onClose, play, onReplayTur
         {rows.map((row) => (
           <article key={row.id} className="story-entry" data-kind={row.kind}>
             <div className="story-speaker">{row.name}</div>
-            <MessageText text={row.text} />
+            <MessageText text={row.text} chat={snapshot?.chat} />
             {row.attachments?.map((file) => (
               <small key={file.id ?? file.name}>{file.name ?? file.filename}</small>
             ))}
-            {row.translation && <p className="story-translation">{row.translation}</p>}
+            {row.translation && (
+              <div className="story-translation">
+                <MessageText text={row.translation} chat={snapshot?.chat} />
+              </div>
+            )}
             {row.kind === 'user' && row.replayTurnId && (
               <button
                 className="story-entry-action"

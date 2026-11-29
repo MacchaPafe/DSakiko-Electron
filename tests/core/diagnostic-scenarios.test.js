@@ -149,6 +149,49 @@ test('异步诊断续答沿用原剧本，下一次显式发送仍可消费另�
   })
 }, 20000)
 
+test('新建时绑定持续剧本，一次性覆盖后恢复，停止服务时清除配置', async () => {
+  await withBackend(async (backend) => {
+    const { chatId } = await backend.diagnostics.createDiagnosticChat('sakiko', {
+      scenarioId: 'responses'
+    })
+    const started = (await backend.diagnostics.getState()).fakeServer
+    expect(started.running).toBe(true)
+    expect(await backend.conversations.getSnapshot(chatId)).toMatchObject({
+      diagnosticConnection: {
+        connectionId: started.connectionId,
+        modelId: started.responsesModelId
+      },
+      diagnosticScenarioId: 'responses'
+    })
+    async function run(protocol, toolNames) {
+      const { snapshot, execution } = await send(backend, chatId)
+      expect(execution.problem).toBe(null)
+      expect(outcomes(snapshot).map((item) => item.name)).toEqual(toolNames)
+      const { runs } = await backend.diagnostics.listChatRuns(chatId)
+      expect(runs.at(-1).protocol).toBe(protocol)
+    }
+
+    await run('responses', ['get_current_datetime'])
+    await backend.diagnostics.setFakeScenario(chatId, 'cache_sim')
+    await run('chat-completions', ['get_current_datetime', 'get_current_datetime'])
+    await backend.diagnostics.setPendingFakeScenario(chatId, 'responses')
+    await run('responses', ['get_current_datetime'])
+    await run('chat-completions', ['get_current_datetime', 'get_current_datetime'])
+    const running = (await backend.diagnostics.getState()).fakeServer
+    expect(running.pendingScenarios).toEqual({})
+    expect(running.chatScenarios[chatId].scenarioId).toBe('cache_sim')
+    expect((await backend.store.load(chatId)).chat.meta.settings.generation).not.toHaveProperty(
+      'modelId'
+    )
+
+    const stopped = await backend.diagnostics.stopFakeServer()
+    expect(stopped.chatScenarios).toEqual({})
+    await expect(send(backend, chatId)).rejects.toMatchObject({
+      problem: { code: 'fake_connection_expired' }
+    })
+  })
+}, 20000)
+
 test('Fake SSE 可中止，工具循环上限报告明确错误', async () => {
   await withBackend(async (backend) => {
     const { connectionId, modelId } = await backend.diagnostics.startFakeServer()

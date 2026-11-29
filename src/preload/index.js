@@ -16,6 +16,7 @@ const host = {
   chatGPTAccount: (action, id) => ipcRenderer.invoke('host:chatgpt-account', action, id),
   openProviderKeyPage: (provider) => ipcRenderer.invoke('host:open-provider-key-page', provider),
   openWebSource: (href) => ipcRenderer.invoke('host:open-web-source', href),
+  dialogueFile: (request) => ipcRenderer.invoke('host:dialogue-file', request),
   importAttachment: (input) => ipcRenderer.invoke('host:import-attachment', input),
   saveChatArchive: (asset) => ipcRenderer.invoke('host:save-chat-archive', asset),
   saveDiagnosticJson: (input) => ipcRenderer.invoke('host:save-diagnostic-json', input),

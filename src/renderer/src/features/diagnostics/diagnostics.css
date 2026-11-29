@@ -203,6 +203,42 @@
   overflow-y: auto;
 }
 
+.diag-export-toolbar,
+.diag-export-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.diag-export-toolbar {
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.diag-export-options {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.diag-export-scope {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.diag-export-scope legend {
+  margin-bottom: 4px;
+  color: var(--muted-foreground);
+}
+
+.diag-export-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 @media (max-width: 640px) {
   .diag-viewer-body {
     grid-template-columns: minmax(0, 1fr);
@@ -249,18 +285,52 @@
 .diag-fake-field {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 4px;
   font-size: 12px;
 }
 
-.diag-fake-field input,
-.diag-fake-field select {
+.diag-fake-field > :is(input, select),
+.diag-fake-field .search-select > input {
   height: 32px;
+  min-height: 32px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--background);
   color: var(--foreground);
   padding: 0 8px;
+  font-size: 12px;
+}
+
+.diag-fake-field .search-select > input {
+  padding-right: 28px;
+}
+
+.diag-fake-advanced {
+  margin-top: 14px;
+  font-size: 12px;
+}
+
+.diag-fake-advanced > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.diag-fake-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.diag-composer-scenario {
+  align-self: flex-start;
+  width: min(100%, 240px);
+}
+
+.diag-composer-scenario .search-select > input {
+  min-height: 32px;
   font-size: 12px;
 }
 
