@@ -1560,14 +1560,29 @@ app.on('window-all-closed', () => app.quit())`
       expect(await provider.getAttribute('aria-expanded')).toBe('false')
       await page.keyboard.press('Escape')
       await settings.waitFor({ state: 'hidden' })
+      const replyVoice = page.getByRole('button', { name: '语音合成', exact: true })
+      const gsvInstall = page.getByRole('dialog', { name: '启用语音合成' })
+      await replyVoice.click()
+      await gsvInstall.getByText('使用语音合成需要先下载 GPT-SoVITS 资源。').waitFor()
+      expect(await replyVoice.getAttribute('aria-pressed')).toBe('false')
+      await gsvInstall.getByRole('button', { name: '取消' }).click()
+      await gsvInstall.waitFor({ state: 'hidden' })
+      await replyVoice.click()
+      await gsvInstall.getByRole('button', { name: '前往下载' }).click()
+      await gsvInstall.waitFor({ state: 'hidden' })
+      await settings.getByRole('heading', { name: '附加资源下载' }).waitFor()
+      if (managedResourceDownload)
+        await settings.locator('#settings-resource-gsv[data-highlighted]').waitFor()
+      else await settings.getByText('当前仅支持 Windows x64 和 macOS arm64。').waitFor()
+      await settings.getByRole('button', { name: '关闭设置' }).click()
       await page.getByRole('button', { name: '语音输入', exact: true }).click()
       await page
         .getByRole('dialog', { name: '启用语音输入' })
         .getByRole('button', { name: '前往下载' })
         .click()
       await settings.getByRole('heading', { name: '附加资源下载' }).waitFor()
-      await verifyVoiceCleanup(backend, settings)
       if (managedResourceDownload) {
+        await verifyVoiceCleanup(backend, settings)
         await settings.getByRole('heading', { name: '语音识别模型' }).waitFor()
         await verifyResourceDownload(page, backend, settings)
       } else await settings.getByText('当前仅支持 Windows x64 和 macOS arm64。').waitFor()
@@ -1614,7 +1629,8 @@ app.on('window-all-closed', () => app.quit())`
       const actualFeatureState = backend.setup.getFeatureState.bind(backend.setup)
       backend.setup.getFeatureState = async () => ({
         ...(await actualFeatureState()),
-        asrReady: true
+        asrReady: true,
+        gsvReady: true
       })
       const transcribe = vi
         .spyOn(backend.recognition, 'transcribe')
@@ -1628,6 +1644,10 @@ app.on('window-all-closed', () => app.quit())`
       jobRequests.length = 0
       await page.reload()
       const composer = page.getByRole('textbox', { name: '消息' })
+      await replyVoice.click()
+      await expect.poll(() => replyVoice.getAttribute('aria-pressed')).toBe('true')
+      await replyVoice.click()
+      await expect.poll(() => replyVoice.getAttribute('aria-pressed')).toBe('false')
       const toolsButton = page.getByRole('button', { name: '工具', exact: true })
       await toolsButton.click()
       const toolMenu = page.getByRole('dialog', { name: '工具设置' })

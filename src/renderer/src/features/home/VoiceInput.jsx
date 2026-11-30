@@ -216,8 +216,9 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall }) {
   )
 }
 
-/** @param {object} props ASR 安装入口的确认动作。 @returns {import('react').ReactElement} 当前主页上的原生确认框。 */
-export function VoiceInstallDialog({ onCancel, onConfirm }) {
+/** @param {{kind: 'asr'|'gsv', onCancel: () => void, onConfirm: () => void}} props 语音资源类型和确认动作。 @returns {import('react').ReactElement} 当前主页上的原生确认框。 */
+export function VoiceInstallDialog({ kind, onCancel, onConfirm }) {
+  const synthesis = kind === 'gsv'
   const element = useRef(null)
   useEffect(() => {
     const dialog = element.current
@@ -235,8 +236,12 @@ export function VoiceInstallDialog({ onCancel, onConfirm }) {
       onCancel={cancel}
       aria-labelledby="voice-install-title"
     >
-      <h2 id="voice-install-title">启用语音输入</h2>
-      <p>使用语音输入需要先下载语音识别资源。</p>
+      <h2 id="voice-install-title">{synthesis ? '启用语音合成' : '启用语音输入'}</h2>
+      <p>
+        {synthesis
+          ? '使用语音合成需要先下载 GPT-SoVITS 资源。'
+          : '使用语音输入需要先下载语音识别资源。'}
+      </p>
       <div>
         <Button variant="outline" onClick={onCancel}>
           取消

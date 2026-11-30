@@ -885,7 +885,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [deleting, setDeleting] = useState(null)
   const rootDialog = frames[0]?.page.kind
   const activeDialog = frames.at(-1)?.page.kind
-  const [voiceInstall, setVoiceInstall] = useState(false)
+  const [voiceInstall, setVoiceInstall] = useState(null)
   const [backgroundTarget, setBackgroundTarget] = useState(null)
   const [wardrobeTarget, setWardrobeTarget] = useState(null)
   const commandPickerTarget = useRef(null)
@@ -974,6 +974,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     void flow.mount()
     return () => flow.dispose()
   }, [flow])
+  useEffect(() => {
+    void setup.refreshFeatures()
+  }, [setup])
   useEffect(() => {
     if (startupPending || deleting || voiceInstall || rootDialog || (story && historyOpen)) return
     const platform = navigator.userAgentData?.platform ?? navigator.platform
@@ -1341,9 +1344,15 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function openReplyLanguage() {
     openSettings('application', 'reply-language')
   }
-  function goToAsr() {
-    setVoiceInstall(false)
-    openSettings('resources', 'asr')
+  function openAsrInstall() {
+    setVoiceInstall('asr')
+  }
+  function cancelVoiceInstall() {
+    setVoiceInstall(null)
+  }
+  function goToVoiceDownload() {
+    cancelVoiceInstall()
+    openSettings('resources', voiceInstall)
   }
   function openDownload(target, title, formId) {
     push({ kind: 'resource', target, title, formId, layout: 'outfit-detail-dialog' })
@@ -1640,17 +1649,30 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const voiceFeature = setupState.features?.characters?.find(
     ({ characterId, formId }) => characterId === role?.id && formId === activeForm
   )
-  const voiceEnabled = flow.replyVoiceEnabled(Boolean(voiceFeature?.autoEnabled))
+  const gsvReady = setupState.features?.gsvReady
+  const voiceEnabled =
+    gsvReady === true && flow.replyVoiceEnabled(Boolean(voiceFeature?.autoEnabled))
   let voiceDisabledReason
   if (state.sending || flow.input().savingReplyVoice) voiceDisabledReason = '请稍候。'
   else if (state.target.chatId && !state.snapshot) voiceDisabledReason = '正在读取对话。'
   else if (state.snapshot?.persistence.state === 'failed')
     voiceDisabledReason = '重试保存后可切换。'
+  async function toggleReplyVoice() {
+    if (gsvReady === undefined) await setup.refreshFeatures()
+    if (flow.getSnapshot().target !== state.target) return
+    const ready = setup.getSnapshot().features?.gsvReady
+    if (ready === undefined) throw new Error('无法检查语音合成资源，请重试。')
+    if (!ready) {
+      setVoiceInstall('gsv')
+      return
+    }
+    await flow.setReplyVoice(!voiceEnabled)
+  }
   const replyVoice = {
     enabled: voiceEnabled,
     disabledReason: voiceDisabledReason,
     hint: voiceEnabled && voiceFeature?.ready === false ? '语音资源尚未就绪。' : undefined,
-    toggle: () => flow.setReplyVoice(!voiceEnabled)
+    toggle: toggleReplyVoice
   }
   const commandOptions = isTheatre
     ? []
@@ -2285,7 +2307,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 state={state}
                 flow={flow}
                 asrReady={Boolean(setupState.features?.asrReady)}
-                onVoiceInstall={() => setVoiceInstall(true)}
+                onVoiceInstall={openAsrInstall}
                 onConfigure={() => openSettings()}
                 onSend={sendMessage}
                 replyVoice={replyVoice}
@@ -2392,7 +2414,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           <DeleteDialog chat={deleting} onCancel={cancelDelete} onConfirm={confirmDelete} />
         )}
         {voiceInstall && (
-          <VoiceInstallDialog onCancel={() => setVoiceInstall(false)} onConfirm={goToAsr} />
+          <VoiceInstallDialog
+            kind={voiceInstall}
+            onCancel={cancelVoiceInstall}
+            onConfirm={goToVoiceDownload}
+          />
         )}
       </main>
       <DialogNavigator frames={frames} dismiss={dismissDialog} renderPage={renderDialogPage} />

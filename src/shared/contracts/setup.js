@@ -6,6 +6,8 @@
  * @typedef {{kind: 'legacy', scanId: string, include?: LegacySelection} | {kind: 'download', selection: ResourceChoice[], preparationId?: string|null, accelerator?: 'auto'|'cpu'|'cuda', managed?: boolean, voiceUpdate?: VoiceUpdateSelection}} SetupPlanRequest
  */
 
+/** @typedef {{asrReady: boolean, gsvReady: boolean, characters: Array<{characterId: string, formId: string, ready: boolean, autoEnabled: boolean}>}} SetupFeatures 主页语音能力，公共引擎和各人格的声音分别记录。 */
+
 /**
  * @typedef {object} SetupSnapshot
  * @property {string} id 计划和任务共用的持久身份。

@@ -822,6 +822,28 @@ test('GSV 环境只使用固定离线命令和最终路径，不使用系统 Pyt
   expect(commands[1].options.env.UV_CACHE_DIR).toBe(path.join(directory, '.uv-cache'))
 })
 
+test('主页独立检查 GSV 环境和基础模型，无角色声音也可报告引擎就绪', async () => {
+  const { root, roots, backend } = await fixture()
+  const { setup, assets } = backend
+  const installations = path.join(roots.appDataRoot, 'setup', 'installations.json')
+  const pythonExecutable = await put(root, 'runtime/python', 'fixture')
+  const info = await assets.importAsset(
+    { kind: 'bytes', bytes: Buffer.from('weights'), name: 'weights' },
+    'installation:gsv.models',
+    'model'
+  )
+  const runtime = { status: 'ready', runtime: { pythonExecutable } }
+  const models = { status: 'ready', refs: { weights: info.asset } }
+  await writeJson(installations, { 'gsv.runtime': runtime })
+  expect((await setup.getFeatureState()).gsvReady).toBe(false)
+  await writeJson(installations, { 'gsv.models': models })
+  expect((await setup.getFeatureState()).gsvReady).toBe(false)
+  await writeJson(installations, { 'gsv.runtime': runtime, 'gsv.models': models })
+  expect(await setup.getFeatureState()).toMatchObject({ asrReady: false, gsvReady: true })
+  await rm(await assets.localPath(info.asset))
+  expect((await setup.getFeatureState()).gsvReady).toBe(false)
+})
+
 test('下载暂停跨重启继续，提交中断再次执行不删除已登记文件', async () => {
   const payload = Buffer.from('{}')
   const sha256 = createHash('sha256').update(payload).digest('hex')

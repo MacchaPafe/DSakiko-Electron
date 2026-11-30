@@ -53,11 +53,9 @@ async function startApplication() {
   const resourcesRoot = join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'resources')
   const builtinConnection = await readJson(join(resourcesRoot, 'builtin-connection.json'))
   const developmentAsr = join(app.getAppPath(), '.local/models/whisper-small')
+  const localSpeechExecutable = app.isPackaged ? undefined : process.env.DSAKIKO_PYTHON || undefined
   speechProcess = new SpeechProcess(pythonRoot, directories.cacheRoot, async () => {
-    const runtime =
-      process.env.DSAKIKO_PYTHON && !app.isPackaged
-        ? null
-        : await backend.setup.acquireRuntime('gsv')
+    const runtime = localSpeechExecutable ? null : await backend.setup.acquireRuntime('gsv')
     let startup
     try {
       startup = await backend.speechResources.acquire({ allArchitectures: true })
@@ -78,7 +76,7 @@ async function startApplication() {
         await runtime?.releaseResources(pid)
       },
       hostProbe: transport.healthProbe,
-      pythonExecutable: runtime?.pythonExecutable ?? process.env.DSAKIKO_PYTHON,
+      pythonExecutable: runtime?.pythonExecutable ?? localSpeechExecutable,
       assetsRoot: directories.resourceLibraryRoot,
       maxConcurrent: startup.maxConcurrentInferences,
       maxResident: startup.maxResidentModels
@@ -89,7 +87,8 @@ async function startApplication() {
     repeatLongDialogueMotion: process.env.DSAKIKO_REPEAT_LONG_DIALOGUE_MOTION !== '0',
     setupOptions: {
       catalogDirectory: join(resourcesRoot, 'setup'),
-      managedSpeech: app.isPackaged || !process.env.DSAKIKO_PYTHON
+      managedSpeech: !localSpeechExecutable,
+      localSpeechExecutable
     },
     builtinDirectory: join(resourcesRoot, 'builtin-characters'),
     builtinConnection,

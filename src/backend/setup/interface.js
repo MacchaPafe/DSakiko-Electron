@@ -129,6 +129,7 @@ export class ResourceSetup {
     catalogDirectory = fileURLToPath(new URL('../../../resources/setup/', import.meta.url)),
     catalog,
     fetch: transport = fetch,
+    localSpeechExecutable,
     builtinConnection,
     importChats,
     ...options
@@ -139,6 +140,7 @@ export class ResourceSetup {
       characters,
       store,
       transport,
+      localSpeechExecutable,
       catalogDirectory,
       builtinConnection,
       importChats
@@ -1957,13 +1959,30 @@ export class ResourceSetup {
     return result
   }
 
+  /** 检查合成引擎与基础模型，角色声音包另行判定。 */
+  async gsvReady(installed) {
+    const executable =
+      this.localSpeechExecutable ?? installed['gsv.runtime']?.runtime?.pythonExecutable
+    if (!executable || !(await stat(executable).catch(() => null))?.isFile()) return false
+    if (
+      !this.localSpeechExecutable &&
+      !(await this.installedReady({ id: 'gsv.runtime' }, installed))
+    )
+      return false
+    return this.installedReady({ id: 'gsv.models' }, installed)
+  }
+
   /** 判定已安装的语音材料能否供指定形态使用。 */
   async speechReady(characterId, voice, installed = null) {
     installed ??= await this.installations()
+    if (!(await this.gsvReady(installed))) return false
+    return this.speechMaterialsReady(characterId, voice, installed)
+  }
+
+  /** 公共引擎校验通过后，再按角色权重对应的架构检查材料。 */
+  async speechMaterialsReady(characterId, voice, installed) {
     const records = Object.values(installed)
     const voicePackage = records.find((item) => item.characterId === characterId)
-    if (installed['gsv.runtime']?.status !== 'ready' || installed['gsv.models']?.status !== 'ready')
-      return false
     const resources = await this.settings.get('speechStartup.gptSovits.resources')
     const matchesWeights = Object.values(voicePackage?.voiceDefinition?.forms ?? {}).some(
       (entry) =>
@@ -1977,21 +1996,13 @@ export class ResourceSetup {
         : ['v4', 'v2ProPlus']
     if (!versions.some((version) => selectGptSovitsFiles(resources, version).missing.length === 0))
       return false
-    try {
-      const executable = installed['gsv.runtime'].runtime?.pythonExecutable
-      if (!executable || !(await stat(executable)).isFile()) return false
-      for (const file of Object.values(installed['gsv.runtime'].runtime)) await stat(file)
-      for (const ref of extractAssetReferences(installed['gsv.models'].refs))
-        await this.assets.localPath(ref)
-      return this.voiceReady(voice)
-    } catch {
-      return false
-    }
+    return this.voiceReady(voice)
   }
 
-  /** 返回主页所需的资源状态，语音识别与角色语音独立。 */
+  /** @returns {Promise<import('../../shared/contracts/setup.js').SetupFeatures>} 主页所需的识别、合成引擎及角色语音状态。 */
   async getFeatureState() {
     const installed = await this.installations()
+    const gsvReady = await this.gsvReady(installed)
     let asrReady =
       (await this.componentReady({ id: 'asr.runtime' }, installed)) &&
       (await this.componentReady({ id: 'asr.models' }, installed))
@@ -2008,7 +2019,7 @@ export class ResourceSetup {
       const role = await this.characters.get(summary.id)
       if (!role) continue
       for (const form of role.forms) {
-        const ready = await this.speechReady(role.id, form.voice, installed)
+        const ready = gsvReady && (await this.speechMaterialsReady(role.id, form.voice, installed))
         characters.push({
           characterId: role.id,
           formId: form.id,
@@ -2017,7 +2028,7 @@ export class ResourceSetup {
         })
       }
     }
-    return { asrReady, characters }
+    return { asrReady, gsvReady, characters }
   }
 
   async installComponent(job, component, signal) {
