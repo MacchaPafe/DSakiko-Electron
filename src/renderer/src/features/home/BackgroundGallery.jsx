@@ -4,7 +4,7 @@ import { Button } from '../../components/ui/button.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
 import { desktopHost } from '../../host/desktop.js'
 import { pendingDownloads } from './download-jobs.js'
-import defaultBackgroundUrl from '../../assets/welcome/background.png'
+import defaultBackgroundUrl from '../../assets/welcome/background.webp'
 import './background-gallery.css'
 
 const extensions = ['png', 'jpg', 'jpeg', 'webp']
@@ -18,7 +18,7 @@ const nextPreviewDelayMs = 200
 const builtin = {
   key: 'builtin-default',
   name: '默认背景 · 内置',
-  filename: 'background.png',
+  filename: 'background.webp',
   asset: null,
   builtin: true
 }

@@ -79,6 +79,7 @@ function dialogueStage() {
   const adapter = {
     setMouthOpen() {},
     setSpeechActive() {},
+    setWaitingFace: vi.fn(),
     startMotion: vi.fn().mockResolvedValue(true),
     isPlayingMotion: () => false,
     stopMotions: vi.fn(),
@@ -101,6 +102,190 @@ function dialogueStage() {
     getReplayMaterials
   }
 }
+
+test('两个窗口独立登场、聆听与待机，句间保持和正式台词优先于本地动作', async () => {
+  vi.useFakeTimers()
+  const a = dialogueStage()
+  const b = dialogueStage()
+  const motion = (member) => ({ member, entry: { File: member } })
+  const options = {
+    entrance: [motion('join')],
+    listening: [motion('nod')],
+    idleGestures: [motion('wave')],
+    idleMotion: motion('idle'),
+    expression: null
+  }
+  const members = ['join', 'nod', 'wave', 'idle', 'line', 'think']
+  const flush = () => vi.advanceTimersByTimeAsync(0)
+  const played = (window) => window.adapter.startMotion.mock.calls.map(([, i]) => members[i])
+  for (const window of [a, b]) {
+    window.stage.client.performance.getLocalStageMotions = vi.fn().mockResolvedValue(options)
+    Object.assign(window.stage.actors[0].surface, {
+      motionGroups: { clips: members.map((File) => ({ File })) },
+      setSingleIdle: vi.fn(),
+      setVisible: vi.fn()
+    })
+    window.adapter.onceMotionFinish = (callback) => {
+      window.finish = callback
+      return vi.fn()
+    }
+  }
+  try {
+    const outfit = { model: { id: 'model' } }
+    await a.stage.select('role', null, null, outfit)
+    b.report({ activity: 'idle' })
+    await flush()
+    expect(played(a)).toContain('join')
+    expect(played(b)).toContain('join')
+    a.finish()
+    b.finish()
+    await flush()
+    a.stage.setRecording(true)
+    await flush()
+    expect(played(a).at(-1)).toBe('nod')
+    expect(played(b)).not.toContain('nod')
+    const oldFinish = a.finish
+    a.finish()
+    await vi.advanceTimersByTimeAsync(30000)
+    a.stage.tick()
+    b.stage.tick()
+    await flush()
+    expect(played(a).filter((file) => file === 'nod')).toHaveLength(1)
+    expect(played(a)).not.toContain('wave')
+    expect(played(b).at(-1)).toBe('wave')
+
+    await a.stage.select('role', 'chat', 'seq')
+    for (const window of [a, b])
+      window.report({
+        activity: 'thinking',
+        dialoguePhase: 'before-first-line',
+        defaultPerformances: [{ slotId: 'role', resolvedPerformance: { motion: motion('think') } }]
+      })
+    await flush()
+    for (const window of [a, b]) {
+      expect(played(window).at(-1)).toBe('think')
+      window.report({
+        current: {
+          guideId: 'shared',
+          elapsedMs: 0,
+          durationMs: 1000,
+          guide: { slotId: 'role', text: '你好', resolvedPerformance: { motion: motion('line') } }
+        }
+      })
+    }
+    await flush()
+    a.stage.setRecording(false)
+    oldFinish()
+    await flush()
+    for (const window of [a, b]) {
+      expect(played(window).at(-1)).toBe('line')
+      window.report({ holdDialoguePose: true, dialoguePhase: 'playing' })
+    }
+    await vi.advanceTimersByTimeAsync(30000)
+    for (const window of [a, b]) window.stage.tick()
+    await flush()
+    for (const window of [a, b]) {
+      expect(played(window).at(-1)).toBe('line')
+      window.report({ activity: 'idle', dialoguePhase: 'inactive' })
+    }
+    await flush()
+    await a.stage.select('role', 'another-chat', 'other-sequence')
+    a.report({ activity: 'idle' })
+    await flush()
+    expect(played(a).filter((file) => file === 'join')).toHaveLength(1)
+    a.stage.setVisible(false)
+    await vi.advanceTimersByTimeAsync(60000)
+    a.stage.setVisible(true)
+    await vi.advanceTimersByTimeAsync(24999)
+    a.stage.tick()
+    await flush()
+    expect(played(a)).not.toContain('wave')
+    await vi.advanceTimersByTimeAsync(1)
+    a.stage.tick()
+    await flush()
+    expect(played(a).at(-1)).toBe('wave')
+  } finally {
+    a.stage.dispose()
+    b.stage.dispose()
+  }
+})
+
+test('聆听自然完成时沿用 SDK 已经启动的同一文件待机', async () => {
+  const { stage, adapter, report } = dialogueStage()
+  const actor = stage.actors[0]
+  const idle = { member: 'talk.motion3.json', entry: { File: 'talk.motion3.json' } }
+  stage.client.performance.getLocalStageMotions = async () => ({
+    idleMotion: idle,
+    expression: null,
+    entrance: [],
+    idleGestures: [],
+    listening: [{ member: 'next.motion3.json' }]
+  })
+  actor.surface.setSingleIdle = () => {
+    actor.surface.motionGroups.StageSingleIdle = [idle.entry]
+  }
+  let finish
+  adapter.onceMotionFinish = (callback) => {
+    finish = callback
+    return () => {}
+  }
+  try {
+    stage.setRecording(true)
+    report({ activity: 'idle' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(adapter.startMotion.mock.calls.map(([group, index]) => [group, index])).toEqual([
+      ['dialogue', 1]
+    ])
+    adapter.isPlayingMotion = (group) => group === 'StageSingleIdle'
+    finish()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(adapter.startMotion).toHaveBeenCalledOnce()
+  } finally {
+    stage.dispose()
+  }
+})
+
+test('迟到的候选不能补播登场，模型切换后只有当前服装响应', async () => {
+  vi.useFakeTimers()
+  const { stage, report, adapter } = dialogueStage()
+  const waiting = new Map()
+  stage.client.performance.getLocalStageMotions = ({ model }) =>
+    new Promise((resolve) => waiting.set(model.id, resolve))
+  const actor = stage.actors[0]
+  actor.surface.setSingleIdle = vi.fn()
+  actor.showModel = vi.fn().mockResolvedValue(true)
+  adapter.onceMotionFinish = () => () => {}
+  const choices = (member) => ({
+    entrance: [{ member }],
+    idleMotion: null,
+    expression: null,
+    idleGestures: [],
+    listening: []
+  })
+  const next = { id: 'role', presentation: { model: { id: 'other' } } }
+  try {
+    report({ activity: 'idle' })
+    report({
+      transition: {
+        guideId: 'mask',
+        elapsedMs: 0,
+        durationMs: 1000,
+        guide: { slotId: 'role', resolvedPerformance: { motion: { member: 'next.motion3.json' } } }
+      }
+    })
+    waiting.get('model')(choices('talk.motion3.json'))
+    await vi.advanceTimersByTimeAsync(0)
+    report({ activity: 'idle' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(adapter.startMotion.mock.calls.map(([, index]) => index)).toEqual([1])
+    report({ scene: { slots: [next] } })
+    waiting.get('other')(choices('talk.motion3.json'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(adapter.startMotion.mock.calls.map(([, index]) => index)).toEqual([1, 0])
+  } finally {
+    stage.dispose()
+  }
+})
 
 test('回放正在展示的台词时，从头播放同一动作和表情', async () => {
   vi.useFakeTimers()
@@ -130,7 +315,7 @@ test('回放正在展示的台词时，从头播放同一动作和表情', async
       'dialogue',
       0,
       3,
-      150,
+      null,
       true,
       expect.any(Function)
     )
@@ -347,6 +532,102 @@ test.each(['v2', 'v3'])(
   }
 )
 
+test('剧情手动等待超过 300ms 才收拢脸部，下一句加载完成时恢复演出', async () => {
+  vi.useFakeTimers()
+  const { stage, report, adapter, getReplayMaterials } = dialogueStage()
+  stage.player.now = () => Date.now()
+  const scene = { slots: [{ id: 'role', presentation: { model: { id: 'model' } } }] }
+  const guides = ['第一句', '第二句'].map((text) => ({
+    slotId: 'role',
+    text,
+    subtitleDurationMs: 100,
+    resolvedPerformance: { motion: { member: 'talk.motion3.json' }, expression: { id: 'smile' } }
+  }))
+  const materials = { scene, guides }
+  getReplayMaterials.mockResolvedValue(materials)
+  const onStop = vi.fn()
+  try {
+    report({ current: null })
+    stage.player.setStoryCaptions(true)
+    stage.player.setReplayAuto(false)
+    await stage.replayTurn('chat', 'turn', onStop)
+    await vi.advanceTimersByTimeAsync(399)
+    stage.tick()
+    expect(stage.state.waiting).toBe(true)
+    expect(adapter.setWaitingFace).toHaveBeenLastCalledWith(false)
+    await vi.advanceTimersByTimeAsync(1)
+    stage.tick()
+    expect(adapter.setWaitingFace).toHaveBeenLastCalledWith(true)
+    expect(adapter.stopMotions).not.toHaveBeenCalled()
+    expect(adapter.setExpression).toHaveBeenLastCalledWith('smile', expect.any(Function))
+
+    const refresh = Promise.withResolvers()
+    stage.player.refreshReplay(() => refresh.promise)
+    stage.player.advanceReplay()
+    stage.tick()
+    expect(adapter.setWaitingFace).toHaveBeenLastCalledWith(true)
+    refresh.resolve(materials)
+    await vi.advanceTimersByTimeAsync(0)
+    stage.tick()
+    expect(stage.state.text).toBe('第二句')
+    expect(adapter.setWaitingFace).toHaveBeenLastCalledWith(false)
+    stage.stopReplay()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(adapter.stopMotions).toHaveBeenCalledOnce()
+    expect(onStop).toHaveBeenCalledOnce()
+    expect(stage.player.getSnapshot().mode).toBe('live')
+  } finally {
+    stage.dispose()
+  }
+})
+
+test.each([
+  ['v2', 'PARAM_MOUTH_OPEN_Y', 'PARAM_EYE_L_OPEN', 'PARAM_EYE_R_OPEN'],
+  ['v3', 'ParamMouthOpenY', 'ParamEyeLOpen', 'ParamEyeROpen']
+])('%s 句间强制闭嘴并按原有眼型眨眼，恢复后释放脸部覆盖', (version, mouth, left, right) => {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+  const parameters = new Map([
+    [mouth, 0.6],
+    [left, 0.8],
+    [right, 0.4]
+  ])
+  const read = (id) => parameters.get(id)
+  const write = (id, value) => parameters.set(id, value)
+  const coreModel = {
+    getParamFloat: read,
+    setParamFloat: write,
+    getParameterValueById: read,
+    setParameterValueById: write
+  }
+  const eyeBlink = {}
+  const internalModel = { coreModel, eyeBlink }
+  const adapter = createRuntimeAdapter({ internalModel }, version)
+  try {
+    adapter.setSpeechActive(false)
+    adapter.setWaitingFace(true)
+    expect(read(mouth)).toBe(0)
+    expect(internalModel.eyeBlink).toBeNull()
+    vi.advanceTimersByTime(945)
+    adapter.applyParameterOverrides()
+    expect(read(left)).toBeCloseTo(0.4)
+    expect(read(right)).toBeCloseTo(0.2)
+
+    adapter.setWaitingFace(false)
+    expect(internalModel.eyeBlink).toBe(eyeBlink)
+    write(left, 0.8)
+    write(right, 0.4)
+    adapter.setSpeechActive(true)
+    adapter.setMouthOpen(0.5)
+    adapter.applyParameterOverrides()
+    expect(read(left)).toBe(0.8)
+    expect(read(right)).toBe(0.4)
+    expect(read(mouth)).toBe(0.5)
+  } finally {
+    random.mockRestore()
+  }
+})
+
 test('小剧场实时换人和自动、手动回放的句间均保留演员表情和手势', async () => {
   vi.useFakeTimers()
   const { stage, report, adapter } = dialogueStage()
@@ -414,7 +695,7 @@ test('小剧场实时换人和自动、手动回放的句间均保留演员表�
   }
 })
 
-test('V3 适配器切换不同动作时保留旧条目交叉淡出并对齐时长，同动作实例重放先去重', () => {
+test('V3 按各自的资源时间交叉淡出，转身覆盖时长只用于当次播放', async () => {
   const queue = {
     _motions: [],
     stopAllMotions: vi.fn(),
@@ -438,42 +719,69 @@ test('V3 适配器切换不同动作时保留旧条目交叉淡出并对齐时�
       return entry
     })
   }
-  const motionManager = { queueManager: queue, _startMotion: vi.fn() }
+  const motionManager = {
+    queueManager: queue,
+    createMotion: () => ({
+      setFadeInTime: vi.fn(),
+      setFadeOutTime(seconds) {
+        this.fadeOut = seconds
+      },
+      getFadeOutTime() {
+        return this.fadeOut
+      }
+    })
+  }
+  const motions = []
+  motionManager.loadMotion = async (_, index) => motions[index]
   const model = {
     internalModel: { on: vi.fn(), off: vi.fn(), motionManager },
+    motion: (_, index) => motionManager._startMotion(motions[index]),
     destroy: vi.fn()
   }
-  createRuntimeAdapter(model, 'v3')
-
-  const makeMotion = (fadeIn, fadeOut) => ({
-    _fadeIn: fadeIn,
-    _fadeOut: fadeOut,
-    setFinishedMotionHandler: vi.fn(),
-    getFadeInTime: () => fadeIn,
-    getFadeOutTime: () => fadeOut,
-    setFadeOutTime: vi.fn((seconds) => {
-      fadeOut = seconds
-    })
-  })
-
-  const idleMotion = makeMotion(0.15, 0.15)
-  const turnMotion = makeMotion(0.8, 0.8)
+  const adapter = createRuntimeAdapter(model, 'v3')
+  const idleMotion = motionManager.createMotion({}, 'idle', {})
+  const turnMotion = motionManager.createMotion(
+    { Meta: { FadeInTime: 0.3, FadeOutTime: 1.2 } },
+    'talk',
+    { FadeInTime: 0, FadeOutTime: -1 }
+  )
+  motions.push(idleMotion, turnMotion)
 
   const idleEntry = motionManager._startMotion(idleMotion)
-  motionManager._startMotion(turnMotion)
+  expect(idleMotion.setFadeInTime).toHaveBeenLastCalledWith(1)
+  expect(idleMotion.getFadeOutTime()).toBe(1)
+  await adapter.startMotion('talk', 1, 3, 800)
 
   expect(queue.stopAllMotions).not.toHaveBeenCalled()
   expect(queue._motions).toHaveLength(2)
   expect(idleEntry.setFadeOut).toHaveBeenCalledWith(0.8)
-  expect(idleMotion.setFadeOutTime).toHaveBeenCalledWith(0.8)
+  expect(idleMotion.getFadeOutTime()).toBe(0.8)
+  expect(turnMotion.setFadeInTime).toHaveBeenLastCalledWith(0.8)
 
   const firstTurnEntry = queue._motions[1]
-  motionManager._startMotion(turnMotion)
+  const ordinaryTurn = await adapter.startMotion('talk', 1, 3)
   expect(firstTurnEntry.release).toHaveBeenCalledOnce()
   expect(queue._motions.filter((entry) => entry._motion === turnMotion)).toHaveLength(1)
+  expect(turnMotion.setFadeInTime).toHaveBeenLastCalledWith(0)
+  motionManager._startMotion(idleMotion)
+  expect(idleMotion.getFadeOutTime()).toBe(1)
+  expect(ordinaryTurn._fadeOutSeconds).toBe(1.2)
 })
 
-test('小剧场切换朝向时使用 800ms 过渡，同向台词保持 150ms', async () => {
+test('V2 按毫秒读取模型淡入淡出，缺省为一秒', () => {
+  const motionManager = {
+    createMotion: () => ({ setFadeIn: vi.fn(), setFadeOut: vi.fn() }),
+    _startMotion: vi.fn()
+  }
+  const model = { internalModel: { motionManager } }
+  createRuntimeAdapter(model, 'v2')
+  const motion = motionManager.createMotion(null, 'talk', { fade_out: 0 })
+  motionManager._startMotion(motion)
+  expect(motion.setFadeIn).toHaveBeenCalledWith(1000)
+  expect(motion.setFadeOut).toHaveBeenCalledWith(0)
+})
+
+test('小剧场切换朝向时使用 800ms 过渡，同向台词使用资源时长', async () => {
   const { stage, adapter } = dialogueStage()
   const actor = stage.actors[0]
   actor.layoutScope = 'theatre-scope'
@@ -502,7 +810,7 @@ test('小剧场切换朝向时使用 800ms 过渡，同向台词保持 150ms', a
       'dialogue',
       0,
       3,
-      150,
+      null,
       true,
       expect.any(Function)
     )
@@ -536,7 +844,7 @@ test('小剧场切换朝向时使用 800ms 过渡，同向台词保持 150ms', a
       'dialogue',
       0,
       3,
-      150,
+      null,
       true,
       expect.any(Function)
     )

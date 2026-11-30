@@ -22,6 +22,7 @@ import { uiPreferences } from '../host/ui-preferences.js'
  * @property {'live' | 'replay'} mode 本客户端播放模式。
  * @property {LocalProgress | null} progress 实时快照或本地回放材料。
  * @property {boolean} waiting 手动回放已停在句尾。
+ * @property {number|null} manualPauseMs 手动句间已经等待的时间，持续到下一句真正开播。
  * @property {number} elapsedMs 按本地单调时钟推算的进度，受计划时长限制。
  * @property {number} revealedCharacters 字幕应显示的 Unicode 字符数。
  * @property {PlaybackOptions} playback 本地音量偏好。
@@ -77,7 +78,7 @@ export class Performance {
     this.storyCaptions = false
     this.autoReplay = true
     this.readingLog = false
-    /** @type {{materials: import('../../../shared/contracts/presentation.js').ReplayMaterials, silent: boolean, index: number, phase: 'selecting'|'loading'|'playing'|'waiting'|'gap', refresh: Promise<object|null>|null, revealed: boolean, offsetMs?: number, deadline?: number, remaining?: number}|null} 句间停顿和句内时钟各自保留剩余时间。 */
+    /** @type {{materials: import('../../../shared/contracts/presentation.js').ReplayMaterials, silent: boolean, index: number, phase: 'selecting'|'loading'|'playing'|'waiting'|'gap', refresh: Promise<object|null>|null, revealed: boolean, offsetMs?: number, deadline?: number, remaining?: number, manualPauseStartedAt?: number}|null} 句间停顿和句内时钟各自保留剩余时间。 */
     this.replaySession = null
     this.replayTimer = null
     this.replayEnded = null
@@ -232,8 +233,10 @@ export class Performance {
     }
     if (current && this.replaySession?.revealed)
       revealedCharacters = dialogueMarkdown(current.guide.text).count
+    const manualPauseStartedAt = this.replaySession?.manualPauseStartedAt
     return {
       waiting: this.replaySession?.phase === 'waiting',
+      manualPauseMs: manualPauseStartedAt === undefined ? null : this.now() - manualPauseStartedAt,
       mode: this.mode,
       progress,
       elapsedMs,
@@ -350,6 +353,7 @@ export class Performance {
         }
       }
       session.phase = 'playing'
+      session.manualPauseStartedAt = undefined
       this.replayTimer = setTimeout(
         () => this.finishReplayGuide(),
         Math.max(0, durationMs - offsetMs)
@@ -372,10 +376,16 @@ export class Performance {
     const next = session.materials.guides[session.index + 1]
     if (!next) return this.resumeLive()
     session.revealed = true
-    if (!this.autoReplay) {
-      session.phase = 'waiting'
+    if (this.autoReplay) this.scheduleReplayGap(next.pauseBeforeMs ?? 0)
+    else {
+      this.waitForReplayAdvance()
       this.publish()
-    } else this.scheduleReplayGap(next.pauseBeforeMs ?? 0)
+    }
+  }
+
+  waitForReplayAdvance() {
+    this.replaySession.phase = 'waiting'
+    this.replaySession.manualPauseStartedAt = this.now()
   }
 
   scheduleReplayGap(ms) {
@@ -400,7 +410,7 @@ export class Performance {
     if (automatic && phase === 'waiting') void this.nextReplayGuide()
     if (!automatic && phase === 'gap') {
       clearTimeout(this.replayTimer)
-      this.replaySession.phase = 'waiting'
+      this.waitForReplayAdvance()
       this.publish()
     }
   }
@@ -439,7 +449,7 @@ export class Performance {
       if (this.latest) this.adopt(this.latest)
     } else if (session.phase === 'gap') {
       if (this.autoReplay) this.scheduleReplayGap(session.remaining)
-      else session.phase = 'waiting'
+      else this.waitForReplayAdvance()
     } else if (session.phase === 'waiting') {
       if (this.autoReplay) void this.nextReplayGuide()
     } else if (session.phase !== 'selecting') this.startReplayVoice(session.offsetMs)

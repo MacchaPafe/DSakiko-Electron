@@ -9,6 +9,7 @@
 /** @typedef {'stage' | 'desktop-pet'} PresentationMode 普通演出或桌宠展示；作用于整个演出模块，不属于某条 sequence。 */
 /** @typedef {{id: string, member: string, entry: object, durationMs?: number}} ResolvedMotion 动作资源与单次播放的计划时长。 */
 /** @typedef {{atMs: number, durationMs: number, motion: ResolvedMotion}} MotionCue 动作在本句内的开始时间与有效区间。 */
+/** @typedef {{idleMotion: ResolvedMotion|null, expression: {id: string, member: string}|null, entrance: ResolvedMotion[], listening: ResolvedMotion[], idleGestures: ResolvedMotion[]}} LocalStageMotions 当前服装可由单个窗口独立选择的表现。 */
 
 /**
  * 基于当前实际模型的演出计划。member 相对于 SceneSlot.presentation.model 资源包，不是本地绝对路径。
@@ -173,6 +174,7 @@
  * @property {PerformanceSelection} defaultPresentation 空闲展示选择。
  * @property {'idle' | 'thinking' | 'voice-input'} activity 当前宿主活动。
  * @property {boolean} holdDialoguePose 首句已开始且本轮尚未结束，演员跨句延续姿态。
+ * @property {'inactive'|'before-first-line'|'playing'} dialoguePhase 首句合成和句间等待也属于本轮。
  * @property {Array<{slotId: string, resolvedPerformance: ResolvedPerformance}>} defaultPerformances 各演员的自动展示资源。
  * @property {'empty' | 'waiting' | 'playing' | 'closed'} state 仅描述演出状态。
  * @property {GuideProgress | null} current 当前普通 guide；等待材料时为 null。

@@ -16,7 +16,7 @@
 | color/glass-toolbar   | var(--glass-toolbar)    |
 | color/glass-highlight | var(--glass-highlight)  |
 
-欢迎背景来自画板 IMAGE fill，保存为 `src/renderer/src/assets/welcome/background.png`；图标和文字标识分别来自 `5054:968`／`5054:960` 的 SVG 导出，同目录下命名为 `logo.svg`／`wordmark.svg`。角色主体始终由后端短期 URL 加载 Live2D，不使用截图替代。
+欢迎页原型的背景来自画板 IMAGE fill。当前欢迎页和舞台共用 `src/renderer/src/assets/welcome/background.webp`，由 `adv_bkg_stage_000139.png` 无损转换。图标和文字标识分别来自 `5054:968`／`5054:960` 的 SVG 导出，同目录下命名为 `logo.svg`／`wordmark.svg`。角色主体始终由后端短期 URL 加载 Live2D。
 
 按用户确认，三个原型占位头像替换为 Python 版 `GPT_SoVITS/assets/char_headprof/` 中的祥子、爱音、素世 PNG，原样复制到 `src/renderer/src/assets/characters/`。这些小图随 Vite 构建进入前端产物，不依赖 Python 安装目录，不需要解压模型，也不改变内置角色归档格式。
 

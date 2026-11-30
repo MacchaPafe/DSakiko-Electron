@@ -60,10 +60,16 @@ function releaseRecorder(operation) {
 }
 
 /** @param {object} props 主页输入会话、后端连接与安装入口。 @returns {import('react').ReactElement} 点按录音及取消。 */
-export function VoiceInput({ client, flow, ready, disabled, onInstall }) {
+export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordingChange }) {
   const active = useRef(null)
   const [status, setStatus] = useState('idle')
   const [problem, setProblem] = useState(null)
+  const input = flow.input()
+  useEffect(() => {
+    if (status !== 'recording' || active.current?.input !== input) return
+    onRecordingChange(true)
+    return () => onRecordingChange(false)
+  }, [status, input, onRecordingChange])
 
   useEffect(
     () => () => {
@@ -108,7 +114,8 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall }) {
       const value = await client.recognition.transcribe({
         audio: audio.asset,
         sampleRateHz: sampleRate,
-        language: null,
+        // 当前 Whisper 运行库在语言留空时会按英语解码。
+        language: 'zh',
         requestId: operation.id
       })
       if (active.current !== operation) return

@@ -310,7 +310,8 @@ export class Live2DPreview {
     const group = 'StageSingleIdle'
     // SDK 按组和下标缓存动作。换文件时需同时换定义和缓存，以支持自定义文件名的基础待机。
     const entry = motion?.entry
-    if (entry && manager.definitions[group]?.[0]?.File !== entry.File) {
+    const previous = manager.definitions[group]?.[0]
+    if (entry && (previous?.File ?? previous?.file) !== (entry.File ?? entry.file)) {
       manager.definitions[group] = [entry]
       manager.motionGroups[group] = []
     }

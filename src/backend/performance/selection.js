@@ -74,6 +74,43 @@ function variant(catalog, id, direction) {
   return variants?.[direction] ?? variants?.[''] ?? variants?.C
 }
 
+/** @param {object} catalog 当前服装目录。 @returns {import('../../shared/contracts/presentation.js').LocalStageMotions} 单人窗口可独立播放的正面动作。 */
+export function localStageMotions(catalog) {
+  const reserved = new Set(
+    Object.values(catalog.states ?? {}).flatMap((state) => [state.on?.motion, state.off?.motion])
+  )
+  function candidates(group) {
+    for (const key of [group + '_C', group]) {
+      const result = []
+      for (const id of catalog.groups?.[key] ?? []) {
+        const variants = catalog.motions?.[id]?.variants
+        const motion = variants?.C ?? variants?.['']
+        if (!motion || reserved.has(id) || catalog.stateEffects?.motions?.[id]?.length) continue
+        // 旧包有时把摘面具编入登场组，却没有配套的状态标注。
+        const filename = motion.member.split('/').at(-1)
+        if (/mask[_-]?(?:on|off)|(?:put[_-]?on|take[_-]?off)[_-]?mask/i.test(id + ' ' + filename))
+          continue
+        result.push({ id, ...motion })
+      }
+      if (result.length) return result
+    }
+    return []
+  }
+  const idleMotion = candidates('idle_motion')[0] ?? null
+  const expressionId = expressions.idle.find(
+    (id) => catalog.expressions?.[id] && !catalog.stateEffects?.expressions?.[id]?.length
+  )
+  return {
+    idleMotion,
+    expression: expressionId
+      ? { id: expressionId, member: catalog.expressions[expressionId].member }
+      : null,
+    entrance: candidates('change_character'),
+    listening: candidates('talking_motion'),
+    idleGestures: candidates('IDLE').filter((motion) => motion.member !== idleMotion?.member)
+  }
+}
+
 /** @param {import('../characters/model-catalog.js').ModelCatalog} catalog 模型目录。 @param {import('../../shared/contracts/presentation.js').ResolvedPerformance} plan 首个动作的解析结果。 @param {string} direction 当前方向。 @returns {import('../../shared/contracts/presentation.js').ResolvedMotion|null} 可安全重复的动作。 */
 export function resolveFollowUpMotion(catalog, plan, direction) {
   const primary = plan.motion

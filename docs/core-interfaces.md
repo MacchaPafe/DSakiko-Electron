@@ -194,6 +194,8 @@ origin 由 Conversation 或已登记的工具包装构造，不进入模型可�
 
 ## 模型目标状态与动作映射
 
+单人窗口通过只读的 `performance.getLocalStageMotions(presentation)` 获取当前服装的正面登场、聆听、随机待机与基础待机候选。首次模型展示和开始采音各触发一次本地动作。整轮结束后，窗口连续空闲 25 秒可从 `IDLE` 组选取不同于基础待机的动作。窗口隐藏会重置计时。客户端按正式台词（含句间保持）、共享过渡、共享活动、本地动作、基础待机的顺序展示。录音和本地动作的结束都只更新当前窗口。
+
 保留 `setModelState(sequenceId, target)`，target 为 `ModelStateTarget { slotId, state, value }`。第一版状态值为 boolean，模型 mapping 文件通过 `ModelStateMapping` 声明状态键及 on/off 目标动作，不把完整状态机加入核心接口。例如，已有逻辑动作 put_on_mask 和 take_off_mask 的模型可添加：
 
 ```json

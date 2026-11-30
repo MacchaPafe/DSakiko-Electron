@@ -1,6 +1,6 @@
 import { dialogueMarkdown } from '../../shared/dialogue-markdown.js'
 import { extractAssetReferences } from '../resources/references.js'
-import { resolveFollowUpMotion, resolvePerformance } from './selection.js'
+import { localStageMotions, resolveFollowUpMotion, resolvePerformance } from './selection.js'
 import { performance as clock } from 'node:perf_hooks'
 import { uuid, copy, requireValue, SnapshotBus, abortable, fingerprint } from '../core/support.js'
 
@@ -562,6 +562,11 @@ export class Performance {
     this.publish(sequence)
   }
 
+  /** @param {import('../../shared/contracts/presentation.js').ModelPresentation} presentation 当前服装。 @returns {Promise<import('../../shared/contracts/presentation.js').LocalStageMotions>} 与序列无关的窗口动作候选，草稿和已有对话共用。 */
+  async getLocalStageMotions(presentation) {
+    return localStageMotions(await this.resolveModel(presentation))
+  }
+
   /** 生成中的队列可以暂时为空；由对话宿主划定整轮边界。 */
   setDialogueTurnActive(sequenceId, active) {
     const sequence = this.sequence(sequenceId)
@@ -819,6 +824,7 @@ export class Performance {
       waitingFor: state === 'waiting' ? sequence.queue[0] : null,
       defaultPresentation: copy(sequence.defaultPresentation),
       activity: sequence.activity,
+      dialoguePhase: sequence.dialoguePhase,
       holdDialoguePose: !sequence.closed && sequence.dialoguePhase === 'playing',
       defaultPerformances:
         this.guides.get(sequence.current)?.listenerPlans ??

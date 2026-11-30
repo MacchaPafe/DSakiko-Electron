@@ -7,11 +7,34 @@ import {
   readMotionDurationMs,
   resolveModelCatalog
 } from '../../src/backend/characters/model-catalog.js'
-import { resolvePerformance } from '../../src/backend/performance/selection.js'
+import { localStageMotions, resolvePerformance } from '../../src/backend/performance/selection.js'
 import { Performance } from '../../src/backend/performance/interface.js'
 import { MediaAssets } from '../../src/backend/resources/interface.js'
 
 const cleanups = []
+test('窗口候选保留正面安全动作，排除基础待机重复、状态目标和副作用表情', () => {
+  const ids = ['join', 'idle', 'change', 'toggle', 'mtn_maskoff01', 'side']
+  const motions = Object.fromEntries(
+    ids.map((id) => [id, { variants: { [id === 'side' ? 'L' : 'C']: { member: id } } }])
+  )
+  const options = localStageMotions({
+    groups: {
+      change_character_C: ids,
+      IDLE_C: ['idle'],
+      idle_motion: ['idle'],
+      talking_motion: ['join']
+    },
+    motions,
+    states: { mask: { on: { motion: 'change' } } },
+    stateEffects: { motions: { toggle: [{}] }, expressions: { exp_idle01: [{}] } },
+    expressions: { exp_idle01: { member: 'unsafe' }, exp_idle02: { member: 'neutral' } }
+  })
+  expect(options.entrance.map((motion) => motion.id)).toEqual(['join', 'idle'])
+  expect(options.idleMotion.id).toBe('idle')
+  expect(options.idleGestures).toEqual([])
+  expect(options.listening[0].id).toBe('join')
+  expect(options.expression.id).toBe('exp_idle02')
+})
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })

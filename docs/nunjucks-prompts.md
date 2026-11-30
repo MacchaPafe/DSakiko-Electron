@@ -73,7 +73,7 @@ presentation.mapping 可以直接引用原来的 performance.json；为空时自
 
 实际演出以当前场景模型为准：v2 忽略旧 v3 动作和表情，按 emotion 选择动作组；v3 分别解析两个通道，无效动作回退到情绪组、待机组和有效普通动作，无效表情按 Python 语义候选回退到默认表情。不存在可用资源的通道返回 null。方向由宿主指定，依次选择指定方向、无方向资源、C，不随意拿其他侧面替代。
 
-实时快照和回放 Guide 增加 resolvedPerformance，包含逻辑 ID、包内 member 路径和回退说明；原 performance 保持不变，不把磁盘绝对路径发送给客户端。待机、思考、语音输入通过 performance.setActivity 分别选择 idle_motion、text_generating、talking_motion，v2/v3 共用。生成开始和结束由 Conversation 设置思考/待机；语音输入由宿主调用该接口。前端渲染适配不在本次后端变更范围内。
+实时快照和回放 Guide 的 resolvedPerformance 包含逻辑 ID、包内 member 路径和回退说明。Conversation 发布生成阶段，舞台据此展示思考和台词。单人窗口从 performance.getLocalStageMotions 读取当前服装的候选，独立响应录音、登场和空闲互动。
 
 ## Nunjucks 使用约定
 

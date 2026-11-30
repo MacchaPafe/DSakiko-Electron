@@ -429,7 +429,7 @@
   background: var(--stage-background) center / cover;
 }
 .home-stage[data-builtin-background] {
-  background-image: url('../../assets/welcome/background.png');
+  background-image: url('../../assets/welcome/background.webp');
 }
 .home-canvas {
   position: absolute;

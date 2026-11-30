@@ -1638,7 +1638,7 @@ app.on('window-all-closed', () => app.quit())`
       const transcribe = vi
         .spyOn(backend.recognition, 'transcribe')
         .mockImplementation(async (request) => {
-          expect(request).toMatchObject({ sampleRateHz: 16000, language: null })
+          expect(request).toMatchObject({ sampleRateHz: 16000, language: 'zh' })
           const wave = await readFile(await backend.assets.localPath(request.audio))
           expect(wave.subarray(0, 4).toString()).toBe('RIFF')
           return { status: 'succeeded', text: '识别到的文字' }

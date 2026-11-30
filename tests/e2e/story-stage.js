@@ -140,5 +140,8 @@ export async function verifyStoryAudio(page, firstLine) {
   await expect.poll(audioCount).toBe(before + 5)
   expect(await page.locator('.story-words').textContent()).not.toBe(firstLine)
   await page.keyboard.press('Escape')
-  await button('停止本轮回放').click()
+  await button('全窗口舞台').waitFor()
+  expect(await button('停止本轮回放').count()).toBe(0)
+  expect(await page.evaluate(() => window.historyAudio.at(-1).paused)).toBe(true)
+  expect(await audioCount()).toBe(before + 5)
 }

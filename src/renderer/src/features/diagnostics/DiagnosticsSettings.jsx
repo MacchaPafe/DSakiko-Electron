@@ -204,7 +204,7 @@ export function DiagnosticsSettings({
                   启用开发者诊断模式
                 </label>
                 <p>
-                  开启后可以测试缓存率、查看工具运行情况、检查模型能否使用工具等。一般用户不需要开启。
+                  开启后可以测试缓存率、查看工具运行情况、检查模型能否使用工具等。
                   {diagState?.envOverride ? '（当前运行由环境变量强制开启）' : ''}
                 </p>
               </div>

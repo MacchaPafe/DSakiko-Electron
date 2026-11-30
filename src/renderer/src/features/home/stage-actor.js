@@ -55,6 +55,7 @@ export class StageActor {
   suspendModel() {
     this.awaitingModel = true
     const adapter = this.surface?.adapter
+    adapter?.setWaitingFace(false)
     adapter?.setMouthOpen(0)
     adapter?.setSpeechActive(false)
   }
@@ -187,14 +188,17 @@ export class StageActor {
     }
   }
 
-  present(slot, plan, guideId, restartMotion, idle) {
+  present(slot, plan, guideId, restartMotion, idle, localAction = null) {
     const direction = slot?.layout?.direction ?? 'C'
     const directionChanged = this.direction != null && this.direction !== direction
     this.direction = direction
     // 朝向切换或剧场空闲站姿过渡使用更柔和的交叉淡入，常规台词动作保持紧凑响应。
-    const fadeInMs = directionChanged || (this.layoutScope && !guideId) ? 800 : 150
+    const fadeInMs = directionChanged || (this.layoutScope && !guideId) ? 800 : null
     const epoch = this.epoch
     const planKey = JSON.stringify([guideId, plan, slot?.presentation, direction])
+    if (this.localAction && !localAction && !plan?.motion) this.surface.adapter?.stopMotions()
+    if (this.localAction !== localAction) this.planKey = null
+    this.localAction = localAction
     if (this.thinkingMotion && this.thinkingMotion.key !== planKey)
       this.clearThinkingMotion(!plan?.motion && !this.surface.holdDialoguePose)
     if (this.timedMotion?.key !== planKey) this.clearTimedMotion(false)
@@ -205,6 +209,7 @@ export class StageActor {
         epoch !== this.epoch ||
         this.closed ||
         this.desiredPlanKey !== planKey ||
+        this.localAction !== localAction ||
         this.planKey === planKey ||
         !this.visible
       )
@@ -213,6 +218,16 @@ export class StageActor {
       if (this.layoutScope) this.surface.setStageIdle?.(idle?.motion, direction)
       else if (plan && Object.hasOwn(plan, 'idleMotion'))
         this.surface.setSingleIdle(plan.idleMotion)
+      if (localAction) {
+        const current = () => this.localAction === localAction
+        const started = (adapter) => {
+          localAction.unsubscribe = adapter.onceMotionFinish(localAction.finish)
+        }
+        void this.applyPlan(plan, epoch, planKey, true, current, fadeInMs, started).then(() => {
+          if (!localAction.unsubscribe && current()) localAction.finish()
+        })
+        return
+      }
       if (plan?.thinkingMotions?.length) {
         this.thinkingMotion = { plan, epoch, key: planKey, ready: true, lastStart: -Infinity }
         this.advanceThinkingMotion()
@@ -263,7 +278,7 @@ export class StageActor {
       cycle.key,
       false,
       current,
-      150,
+      null,
       started
     )
   }
@@ -310,7 +325,7 @@ export class StageActor {
     planKey,
     restartMotion,
     isCueCurrent = () => true,
-    fadeInMs = 150,
+    fadeInMs = null,
     onStarted
   ) {
     const adapter = this.surface.adapter
@@ -328,7 +343,17 @@ export class StageActor {
     try {
       if (motion) {
         const file = motion.entry?.File ?? motion.entry?.file ?? motion.member
-        for (const [group, entries] of Object.entries(this.surface.motionGroups ?? {})) {
+        const groups = this.surface.motionGroups ?? {}
+        // SDK 会在 motionFinish 的同一帧自动申请基础待机。用同一组与下标交接，
+        // 否则同一文件在原组和待机组各起播一次，第二次会打断刚开始的淡入。
+        const useIdleGroup =
+          motion.member &&
+          plan.idleMotion?.member === motion.member &&
+          groups.StageSingleIdle?.length
+        const candidates = useIdleGroup
+          ? [['StageSingleIdle', groups.StageSingleIdle]]
+          : Object.entries(groups)
+        for (const [group, entries] of candidates) {
           const index = entries.findIndex((entry) => (entry.File ?? entry.file) === file)
           if (index < 0) continue
           // 普通交接延续相同手势，表情仍独立更新；显式重播才重新申请该动作。

@@ -103,7 +103,7 @@ export class StageSurface {
           const { url } = await this.client.resolveAsset(slot.presentation.model)
           const json = await (await fetch(url)).json()
           const version = json.FileReferences ? 'v3' : 'v2'
-          const loading = Live2DModel.from(url, { autoInteract: false })
+          const loading = Live2DModel.from(url, { autoInteract: false, motionPreload: 'NONE' })
           let timer
           let expired = false
           void loading
@@ -255,7 +255,7 @@ export class StageSurface {
             selected.group,
             selected.index,
             MotionPriority.FORCE,
-            150,
+            null,
             true,
             () => token === this.playback && !signal.aborted
           )

@@ -1,5 +1,6 @@
 import { dialogueMarkdown } from '../../../../shared/dialogue-markdown.js'
 import { StageActor } from './stage-actor.js'
+import { SoloStageMotions } from './solo-stage-motions.js'
 import { Performance } from '../../performance/interface.js'
 import { createAudioOutput } from '../../performance/audio-output.js'
 import { stageModelKey } from '../../performance/stage-layout.js'
@@ -11,6 +12,8 @@ import {
 
 /** @typedef {import('../../../../shared/contracts/presentation.js').ReplayMaterials} ReplayMaterials */
 /** @typedef {{text: string, name: string, guideId: string|null, translation: string|null, canReplayLine: boolean, replayingLine: boolean, lineReplayError: string|null, problem: string|null, loading: boolean, hasModel: boolean, modelsSettled: boolean, canRetryModel: boolean, shownOutfitKey: string|null, failedOutfitKey: string|null, sides: boolean[]|null}} StageState 本地字幕和模型状态；modelsSettled 表示各模型均已绘制、确认缺省或明确失败。 */
+const WAITING_FACE_DELAY_MS = 300
+
 /** 逐字进度只通知字幕，避免每个字都重绘整页和侧栏。 */
 export class SubtitleProgress {
   count = 0
@@ -35,6 +38,10 @@ export class StageController {
     this.epoch = 0
     this.visible = true
     this.actors = []
+    this.localMotions = new SoloStageMotions(
+      async (presentation) => client.performance.getLocalStageMotions(presentation),
+      () => this.progress(this.player.getSnapshot())
+    )
     this.state = {
       text: '',
       name: '',
@@ -87,6 +94,7 @@ export class StageController {
       this.drag = {
         x: event.clientX,
         y: event.clientY,
+        moved: false,
         key: this.actors[0].modelKey,
         layout: this.actors[0].layout()
       }
@@ -94,6 +102,9 @@ export class StageController {
     }
     this.dragMove = (event) => {
       if (!this.drag || this.drag.key !== this.actors[0].modelKey) return
+      if (Math.hypot(event.clientX - this.drag.x, event.clientY - this.drag.y) >= 4)
+        this.drag.moved = true
+      if (!this.drag.moved) return
       const ratio = Math.min(element.clientWidth / 1120, element.clientHeight / 1024)
       this.actors[0].applyLayout({
         ...this.drag.layout,
@@ -101,9 +112,30 @@ export class StageController {
         offsetY: this.drag.layout.offsetY + (event.clientY - this.drag.y) / ratio
       })
     }
-    this.dragEnd = () => {
+    this.dragEnd = (event) => {
+      if (event.type === 'pointerup' && this.drag && !this.drag.moved) {
+        const surface = this.actors[0].surface
+        const rect = element.getBoundingClientRect()
+        const point = surface.model?.toLocal({
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top
+        })
+        const bounds = surface.bounds
+        if (
+          point &&
+          bounds &&
+          point.x >= bounds.left &&
+          point.x <= bounds.left + bounds.width &&
+          point.y >= bounds.top &&
+          point.y <= bounds.top + bounds.height
+        )
+          this.localMotions.idleGesture()
+      }
       this.drag = null
     }
+    this.noteActivity = () => this.localMotions.restartIdleClock()
+    element.ownerDocument?.addEventListener('pointerdown', this.noteActivity, true)
+    element.ownerDocument?.addEventListener('keydown', this.noteActivity, true)
     element.addEventListener('pointerdown', this.dragStart)
     element.addEventListener('pointermove', this.dragMove)
     element.addEventListener('pointerup', this.dragEnd)
@@ -160,6 +192,9 @@ export class StageController {
    * @returns {Promise<void>} 跟随实时演出，序列就绪前可先显示模型。
    */
   async select(characterId, chatId, sequenceId, draftPresentation, theatre = false, draftFormId) {
+    this.draftSlot = null
+    this.localMotions.suspend()
+    if (theatre) this.localMotions.dispose()
     this.configureStage(theatre && Boolean(chatId), chatId)
     const epoch = ++this.epoch
     this.actors.forEach((actor) => actor.clearTimedMotion())
@@ -218,6 +253,10 @@ export class StageController {
           ).presentation
       }
       if (epoch !== this.epoch || this.closed) return
+      if (!chatId) {
+        this.draftSlot = { id: characterId, presentation }
+        this.progress(this.player.getSnapshot())
+      }
       await this.actors[0].showModel(presentation)
     } catch (error) {
       if (epoch === this.epoch) this.update({ problem: error.message, modelsSettled: true })
@@ -288,11 +327,12 @@ export class StageController {
       if (controller.replayRequest !== request) return
       controller.replayRequest = null
       if (controller.player.mode === 'replay') {
-        if (kind === 'line') {
-          for (const actor of controller.actors) {
-            actor.desiredPlanKey = null
-            actor.surface?.adapter?.stopMotions()
-          }
+        for (const actor of controller.actors) {
+          actor.clearThinkingMotion(false)
+          actor.clearTimedMotion(false)
+          actor.planKey = null
+          actor.desiredPlanKey = null
+          actor.surface?.adapter?.stopMotions()
         }
         controller.player.resumeLive()
       }
@@ -374,6 +414,9 @@ export class StageController {
       this.actors.forEach((actor) => actor.clearThinkingMotion())
       this.actors.forEach((actor) => actor.clearTimedMotion())
       for (const actor of this.actors) actor.desiredPlanKey = null
+      if (this.draftSlot) {
+        this.presentSolo(this.actors[0], this.draftSlot, null, this.visible, null, false, null)
+      } else this.localMotions.suspend()
       this.showHistory(null)
       return
     }
@@ -382,7 +425,9 @@ export class StageController {
       snapshot.mode === 'replay' || Boolean(progress.current) || Boolean(progress.holdDialoguePose)
     for (const [index, actor] of this.actors.entries()) {
       const target = this.dual ? this.slots[index] : slot
-      const speaking = Boolean(!snapshot.waiting && current && target?.id === current.guide.slotId)
+      const speaking = Boolean(
+        snapshot.manualPauseMs === null && current && target?.id === current.guide.slotId
+      )
       const idle = progress.defaultPerformances?.find(
         (entry) => entry.slotId === target?.id
       )?.resolvedPerformance
@@ -399,13 +444,20 @@ export class StageController {
       let plan = idle
       if (speaking) plan = current.guide.resolvedPerformance
       else if (holdDialoguePose) plan = null
-      actor.present(
-        target,
-        plan,
-        speaking ? current.guideId : null,
-        snapshot.mode === 'replay' && this.replayRequest?.kind === 'line' && speaking,
-        idle
-      )
+      const guideId = speaking ? current.guideId : null
+      const restart = snapshot.mode === 'replay' && this.replayRequest?.kind === 'line' && speaking
+      if (this.dual) actor.present(target, plan, guideId, restart, idle)
+      else {
+        const eligible =
+          this.visible &&
+          !current &&
+          !holdDialoguePose &&
+          (!progress.activity || progress.activity === 'idle') &&
+          (!progress.dialoguePhase || progress.dialoguePhase === 'inactive') &&
+          progress.state !== 'waiting' &&
+          !idle?.thinkingMotions
+        this.presentSolo(actor, target, plan, eligible, guideId, restart, idle)
+      }
     }
     const sides = this.slots.map((item) => item.supportsInward)
     if (this.dual && JSON.stringify(sides) !== JSON.stringify(this.state.sides))
@@ -428,6 +480,22 @@ export class StageController {
     } else if (this.historyAllowed) this.showHistory(progress.scene)
     else if (this.state.text) this.subtitles.set(dialogueMarkdown(this.state.text).count)
     if (snapshot.problem) this.update({ problem: snapshot.problem.message })
+  }
+  setRecording(active) {
+    this.localMotions.setRecording(active)
+  }
+
+  presentSolo(actor, slot, plan, eligible, guideId, restart, idle) {
+    this.localMotions.update(slot, eligible)
+    const { action, options } = this.localMotions
+    if (eligible && options && (action || !plan || plan.group === 'idle_motion')) {
+      plan = {
+        motion: action?.motion ?? options.idleMotion,
+        idleMotion: options.idleMotion,
+        expression: options.expression
+      }
+    }
+    actor.present(slot, plan, guideId, restart, idle, action)
   }
   analyse(audio) {
     this.audio = audio
@@ -452,6 +520,7 @@ export class StageController {
   }
   tick() {
     if (!this.visible) return
+    this.localMotions.tick()
     let target = 0
     if (this.analyser && this.audio && !this.audio.paused && !this.audio.ended) {
       this.analyser.getFloatTimeDomainData(this.samples)
@@ -461,18 +530,24 @@ export class StageController {
     }
     this.mouth = (this.mouth ?? 0) + (target - (this.mouth ?? 0)) * 0.35
     const snapshot = this.player.getSnapshot()
-    for (const actor of this.actors) {
+    const current = snapshot.progress?.current ?? snapshot.progress?.transition
+    const waitingForLine =
+      this.player.storyCaptions && (snapshot.manualPauseMs ?? 0) >= WAITING_FACE_DELAY_MS
+    for (const [index, actor] of this.actors.entries()) {
       if (!actor.awaitingModel) {
         const voicing = Boolean(
           actor.speaking && this.audio && !this.audio.paused && !this.audio.ended
         )
+        const waitingSpeaker =
+          waitingForLine &&
+          (!this.dual || snapshot.progress.scene.slots[index]?.id === current?.guide.slotId)
+        actor.surface.adapter?.setWaitingFace(waitingSpeaker)
         actor.surface.adapter?.setSpeechActive(voicing)
         actor.surface.adapter?.setMouthOpen(voicing ? this.mouth : 0)
       }
       actor.advanceTimedMotion(snapshot.elapsedMs)
       actor.advanceThinkingMotion()
     }
-    const current = snapshot.progress?.current ?? snapshot.progress?.transition
     if (current && current.guideId === this.guideId) this.subtitles.set(snapshot.revealedCharacters)
   }
   /** @param {boolean} open 是否进入剧情记录。 @returns {void} 回放中的模型和句内时钟一起冻结。 */
@@ -487,6 +562,8 @@ export class StageController {
   }
 
   setVisible(visible) {
+    if (this.visible === visible) return
+    if (!visible) this.localMotions.suspend()
     this.visible = visible
     for (const actor of this.actors) {
       actor.visible = visible
@@ -539,6 +616,11 @@ export class StageController {
   }
   dispose() {
     this.closed = true
+    this.localMotions.dispose()
+    if (this.noteActivity) {
+      this.element.ownerDocument?.removeEventListener('pointerdown', this.noteActivity, true)
+      this.element.ownerDocument?.removeEventListener('keydown', this.noteActivity, true)
+    }
     this.actors.forEach((actor) => actor.clearTimedMotion())
     this.stopReplay()
     this.epoch += 1

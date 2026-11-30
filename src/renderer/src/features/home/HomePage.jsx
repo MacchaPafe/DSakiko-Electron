@@ -488,6 +488,7 @@ const replyPhaseLabels = {
 
 function Composer({
   identityControl,
+  onRecordingChange,
   state,
   flow,
   asrReady,
@@ -699,6 +700,7 @@ function Composer({
             {modelControl}
             {!readonly && <ThinkingPicker flow={flow} />}
             <VoiceInput
+              onRecordingChange={onRecordingChange}
               client={flow.client}
               flow={flow}
               disabled={readonly}
@@ -962,6 +964,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     : null
   const canvas = useRef(null)
   const stage = useRef(null)
+  const onRecordingChange = useCallback((active) => stage.current?.setRecording(active), [])
   const stageTarget =
     state.loading && !state.target.chatId && !state.target.characterId ? null : state.target
   const subtitleChat = state.snapshot?.chat.id === stageState.chatId ? state.snapshot?.chat : null
@@ -1252,6 +1255,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
 
   function exitStory() {
+    if (!auto) stage.current?.stopReplay()
     stage.current?.player.setReplayAuto(true)
     stage.current?.setReadingLog(false)
     for (const popup of document.querySelectorAll(':popover-open')) popup.hidePopover()
@@ -2306,6 +2310,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 <InteractionCards active={activeInteraction} client={client} now={now} />
               ) : (
                 <Composer
+                onRecordingChange={onRecordingChange}
                 compact={story && !editorVisible}
                 onFocus={story ? () => setWriting(true) : undefined}
                 identityControl={<IdentityButton state={state} flow={flow} onOpen={openIdentity} />}
