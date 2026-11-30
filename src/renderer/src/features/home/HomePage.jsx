@@ -2119,17 +2119,14 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           ref={stageElement}
           tabIndex={-1}
           style={story ? undefined : stageThemeStyle}
-          data-builtin-background={(!story && backgroundKnown && !currentBackground) || undefined}
           data-has-role-theme={!story && stageThemeStyle ? 'true' : undefined}
         >
-          {backgroundKnown && (
-            <StageBackdrop
-              story={story}
-              client={client}
-              asset={currentBackground}
-              onStartupReady={startupPending ? setDecodedBackground : undefined}
-            />
-          )}
+          <StageBackdrop
+            story={story}
+            client={client}
+            asset={backgroundKnown ? (currentBackground ?? null) : undefined}
+            onStartupReady={startupPending ? setDecodedBackground : undefined}
+          />
           {stagePreview !== null && (
             <StageBackgroundPreview
               key={frames.at(-1)?.id ?? 'picker'}

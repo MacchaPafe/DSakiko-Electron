@@ -1841,15 +1841,31 @@ app.on('window-all-closed', () => app.quit())`
       await auto.click()
       expect(await auto.getAttribute('aria-pressed')).toBe('false')
       await page.getByRole('textbox', { name: '消息' }).fill('你好，**祥子**！')
-      await page.getByRole('button', { name: '发送消息' }).click()
+      const draftBackdrop = page.locator(
+        '.stage-background-layer[data-pending="false"] .story-picture'
+      )
+      const draftImage = await draftBackdrop.elementHandle()
+      let backgroundAccesses = 0
+      function countBackgroundAccess(request) {
+        if (
+          request.url().endsWith('/api/v1/call/assets/access') &&
+          request.postDataJSON()?.args[0]?.id === background.id
+        )
+          backgroundAccesses += 1
+      }
+      page.on('request', countBackgroundAccess)
       const firstPreview = page.locator('.home-chat-row.selected > button:first-child')
       try {
+        await page.getByRole('button', { name: '发送消息' }).click()
+        await expect.poll(() => firstPreview.textContent()).toBe('暂无回复')
         await expect.poll(() => auto.isDisabled()).toBe(true)
         expect(await auto.getAttribute('aria-pressed')).toBe('true')
+        expect(await draftImage.evaluate((image) => image.isConnected)).toBe(true)
+        expect(backgroundAccesses).toBe(0)
         await page.getByRole('button', { name: '收起工具栏' }).click()
         await page.keyboard.press('Escape')
-        await expect.poll(() => firstPreview.textContent()).toBe('暂无回复')
       } finally {
+        page.off('request', countBackgroundAccess)
         firstReply.resolve()
       }
       await page.locator('.subtitle-text').filter({ hasText: '今天也辛苦了' }).waitFor()

@@ -22,7 +22,7 @@ export async function verifyBackgroundDraft(page, backend) {
   ]
   const picker = page.getByRole('dialog', { name: '切换舞台背景' })
   const manager = page.getByRole('dialog', { name: '舞台资源' })
-  const backdrop = page.locator('.stage-backdrop')
+  const backdrop = page.locator('.stage-backdrop:not([data-builtin-background])')
   try {
     await page.getByRole('button', { name: '切换背景', exact: true }).click()
     await picker.getByRole('searchbox').fill('classroom')

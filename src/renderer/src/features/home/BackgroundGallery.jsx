@@ -61,51 +61,82 @@ function usePicture(client, id, onlineKey) {
   return result?.key === key ? result : null
 }
 
-/**
- * @param {{client: import('../../backend/client.js').BackendClient, asset?: AssetRef|null, story?: boolean, preview?: boolean, onStartupReady?: (id: string|null) => void}} props 舞台背景及普通舞台首张背景的解码通知。
- * @returns {import('react').ReactElement|null} 位于透明角色画布下方的背景层。
- */
-export function StageBackdrop({ client, asset, story = false, preview = false, onStartupReady }) {
-  const assetId = asset?.id ?? null
+function BackdropLayer({ client, assetId, story, preview, pending, onReady }) {
   const picture = usePicture(client, assetId, null)
-  const image = useRef(null)
   const [failedUrl, setFailedUrl] = useState(null)
   const failed = picture?.error || (picture?.url && failedUrl === picture.url)
   let url = picture?.url
-  if (failed) url = preview ? null : defaultBackgroundUrl
-  else if (!asset && (story || preview)) url = defaultBackgroundUrl
+  if (assetId === null) url = defaultBackgroundUrl
+  else if (failed) url = preview ? null : defaultBackgroundUrl
   function imageFailed() {
-    if (url && url !== defaultBackgroundUrl) setFailedUrl(url)
+    setFailedUrl(url)
+    if (pending && !preview && url === defaultBackgroundUrl) onReady(assetId)
   }
-  useEffect(() => {
-    if (!onStartupReady || story || (assetId && !url)) return
-    let current = true
-    // 内置背景由 CSS 绘制；复用同一个 URL 的浏览器资源，等到像素可用再揭开 Logo。
-    const source = image.current ?? new Image()
-    if (!url) source.src = defaultBackgroundUrl
-    function ready() {
-      if (current) onStartupReady(assetId)
-    }
-    void source.decode().then(ready, () => {
-      // 自定义图失败后由 onError 切到内置图；内置图失败时可直接展示舞台底色。
-      if (!url || url === defaultBackgroundUrl) ready()
-    })
-    return () => {
-      current = false
-    }
-  }, [assetId, url, story, onStartupReady])
-  if (!url) return null
-  if (story) return <StoryBackdrop key={url} url={url} onError={imageFailed} />
+  function pictureLoaded(event) {
+    const image = event.target
+    if (image.classList.contains('story-fill')) return
+    const src = image.src
+    const stillCurrent = () => image.isConnected && image.src === src
+    void image.decode().then(
+      () => {
+        if (stillCurrent()) onReady(assetId)
+      },
+      () => {
+        if (stillCurrent()) imageFailed()
+      }
+    )
+  }
+  if (!url || failedUrl === defaultBackgroundUrl) return null
   return (
-    <img
-      ref={image}
-      className="stage-backdrop"
-      src={url}
-      onError={imageFailed}
-      alt=""
-      draggable={false}
-    />
+    <div
+      className={preview ? 'stage-background-preview' : 'stage-background-layer'}
+      data-pending={pending}
+      onLoadCapture={pending ? pictureLoaded : undefined}
+    >
+      {story ? (
+        <StoryBackdrop key={url} url={url} onError={imageFailed} />
+      ) : (
+        <img
+          className="stage-backdrop"
+          data-builtin-background={url === defaultBackgroundUrl || undefined}
+          src={url}
+          onError={imageFailed}
+          alt=""
+          draggable={false}
+        />
+      )}
+    </div>
   )
+}
+
+/**
+ * @param {{client: import('../../backend/client.js').BackendClient, asset?: AssetRef|null, story: boolean, preview?: boolean, onStartupReady?: (id: string|null) => void}} props 等待对话时背景为 undefined，内置背景为 null。
+ * @returns {import('react').ReactElement} 位于透明角色画布下方的背景层。
+ */
+export function StageBackdrop({ client, asset, story, preview = false, onStartupReady }) {
+  const assetId = asset === undefined ? undefined : (asset?.id ?? null)
+  const [shownId, setShownId] = useState(undefined)
+  const layers = shownId === undefined ? [] : [shownId]
+  if (assetId !== undefined && assetId !== shownId) layers.push(assetId)
+  useEffect(() => {
+    if (!story && shownId !== undefined && assetId === shownId) onStartupReady?.(shownId)
+  }, [assetId, shownId, story, onStartupReady])
+
+  // 同一资源沿用图层和访问租约。候选图解码完成后才移除上一层。
+  function layer(id) {
+    return (
+      <BackdropLayer
+        key={id ?? builtin.key}
+        client={client}
+        assetId={id}
+        story={story}
+        preview={preview}
+        pending={id !== shownId}
+        onReady={setShownId}
+      />
+    )
+  }
+  return <>{layers.map(layer)}</>
 }
 
 function StoryBackdrop({ url, onError }) {
@@ -146,36 +177,7 @@ function StoryBackdrop({ url, onError }) {
  * @returns {import('react').ReactElement} 覆盖在对话背景上的临时预览。
  */
 export function StageBackgroundPreview({ client, candidate, story }) {
-  const [shown, setShown] = useState(null)
-  const layers = shown ? [shown] : []
-  if (candidate && (shown === null || candidate.asset?.id !== shown.asset?.id))
-    layers.push(candidate)
-
-  function layer(item) {
-    const pending = item !== shown
-    function pictureLoaded(event) {
-      const image = event.target
-      if (image.classList.contains('story-fill')) return
-      // 保留已经解码的图层和资源访问权，等候选图可绘制后再一起替换。
-      void image.decode().then(
-        () => {
-          if (image.isConnected) setShown(item)
-        },
-        () => {}
-      )
-    }
-    return (
-      <div
-        key={item.asset?.id ?? builtin.key}
-        className="stage-background-preview"
-        data-pending={pending}
-        onLoadCapture={pending ? pictureLoaded : undefined}
-      >
-        <StageBackdrop client={client} asset={item.asset} story={story} preview />
-      </div>
-    )
-  }
-  return <>{layers.map(layer)}</>
+  return <StageBackdrop client={client} asset={candidate?.asset} story={story} preview />
 }
 
 function GalleryPicture({ client, item }) {

@@ -64,7 +64,11 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
     const focused = (locator) => locator.evaluate((element) => element === document.activeElement)
     const picker = page.getByRole('dialog', { name: '切换舞台背景' })
     const manager = page.getByRole('dialog', { name: '舞台资源' })
-    const image = page.locator('.home-stage > .stage-backdrop')
+    const visibleBackground = page.locator(
+      '.home-stage > .stage-background-layer[data-pending="false"]'
+    )
+    const image = visibleBackground.locator('.stage-backdrop:not([data-builtin-background])')
+    const builtinImage = visibleBackground.locator('.stage-backdrop[data-builtin-background]')
     const preview = page.locator('.stage-background-preview[data-pending="false"] .stage-backdrop')
     const builtinName = '默认背景 · 内置'
     const builtinTile = picker.getByRole('button', { name: builtinName, exact: true })
@@ -75,9 +79,7 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
     expect(await builtinTile.getAttribute('aria-pressed')).toBe('true')
     expect(await picker.locator('[data-background-option]').first().textContent()).toBe(builtinName)
     const bundledUrl = await builtinTile.locator('img').evaluate((img) => img.src)
-    expect(
-      await page.locator('.home-stage').evaluate((el) => getComputedStyle(el).backgroundImage)
-    ).toContain(bundledUrl)
+    expect(await builtinImage.evaluate((img) => img.src)).toBe(bundledUrl)
     await picker.getByRole('searchbox').fill('classroom')
     await picker.getByRole('button', { name: '管理背景' }).click()
     await manager.getByRole('tab', { name: '已下载', exact: true }).click()
@@ -190,11 +192,12 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
     })
     // 从第一帧观察重载，资源加载期间也不应画出内置背景。
     await page.addInitScript(() => {
-      window.stageBackgrounds = []
+      window.builtinBackgroundShown = false
       function sample() {
         const el = document.querySelector('.home-stage')
-        if (el) window.stageBackgrounds.push(getComputedStyle(el).backgroundImage)
-        if (!el?.querySelector('img.stage-backdrop')?.naturalWidth) requestAnimationFrame(sample)
+        const image = el?.querySelector('.stage-background-layer[data-pending="false"] img')
+        if (image?.hasAttribute('data-builtin-background')) window.builtinBackgroundShown = true
+        if (!image?.naturalWidth) requestAnimationFrame(sample)
       }
       requestAnimationFrame(sample)
     })
@@ -227,7 +230,7 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
     await expect
       .poll(() => image.evaluateAll((images) => images.some((img) => img.naturalWidth > 0)))
       .toBe(true)
-    expect(await page.evaluate(() => [...new Set(window.stageBackgrounds)])).toEqual(['none'])
+    expect(await page.evaluate(() => window.builtinBackgroundShown)).toBe(false)
     expect(await cover.count()).toBe(1)
     releaseModel.resolve()
     await cover.waitFor({ state: 'detached' })
@@ -269,7 +272,24 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
 
     await input.fill('/bg')
     await input.press('Enter')
-    await hallTile.press('Enter')
+    const pendingOriginal = Promise.withResolvers()
+    const delayOriginal = async (route) => {
+      await pendingOriginal.promise
+      await route.continue()
+    }
+    await page.route(imageRoute, delayOriginal)
+    try {
+      await hallTile.press('Enter')
+      await page
+        .locator('.home-stage > .stage-background-layer[data-pending="true"] img')
+        .waitFor({ state: 'attached' })
+      expect(await builtinImage.isVisible()).toBe(true)
+    } finally {
+      pendingOriginal.resolve()
+      await page.unroute(imageRoute, delayOriginal)
+    }
+    await image.waitFor()
+    expect(await builtinImage.count()).toBe(0)
     await picker.waitFor({ state: 'hidden' })
     await expect.poll(() => focused(input)).toBe(true)
 
