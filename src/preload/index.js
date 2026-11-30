@@ -3,6 +3,17 @@ import { contextBridge, ipcRenderer } from 'electron'
 // IPC 只提供可信 bootstrap 和本地宿主能力；业务命令及演出快照统一使用 HTTP/WS。
 /** @type {import('../shared/contracts/api.js').DesktopHost} */
 const host = {
+  getFeedbackNotices: () => ipcRenderer.invoke('feedback:list'),
+  copyFeedbackId: (id) => ipcRenderer.invoke('feedback:copy', id),
+  dismissFeedback: (id) => ipcRenderer.invoke('feedback:dismiss', id),
+  exportFeedback: (id) => ipcRenderer.invoke('feedback:export', id),
+  openFeedbackFolder: () => ipcRenderer.invoke('feedback:open'),
+  reportFrontendError: (input) => ipcRenderer.invoke('feedback:report', input),
+  onFeedbackChange(listener) {
+    const receive = () => listener()
+    ipcRenderer.on('feedback:changed', receive)
+    return () => ipcRenderer.removeListener('feedback:changed', receive)
+  },
   getBackendConnection: () => ipcRenderer.invoke('host:backend-connection'),
   getRuntimeInfo: () => ipcRenderer.invoke('host:runtime-info'),
   getUiPreferences: () => ipcRenderer.invoke('host:get-ui-preferences'),

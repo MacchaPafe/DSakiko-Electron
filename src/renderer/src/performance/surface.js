@@ -1,3 +1,4 @@
+import { reportFrontendError } from '../host/report-error.js'
 import { Application, Ticker } from 'pixi.js'
 import { Live2DModel, MotionPriority } from 'pixi-live2d-display'
 import { createRuntimeAdapter } from './live2d-adapter.js'
@@ -141,8 +142,8 @@ export class StageSurface {
           })
           if (idle) void adapter.startMotion(idle.group, idle.index, MotionPriority.IDLE)
         } catch (error) {
-          console.warn('Live2D 资源加载失败', error)
           if (generation === this.generation) {
+            reportFrontendError('renderer.live2d', error)
             this.problems.push(`${slot.displayName} 的模型未能加载，仍可显示台词和播放语音。`)
             this.notify()
           }

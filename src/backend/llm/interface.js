@@ -1,3 +1,4 @@
+import { loggedOperation, logFault } from '../core/operation-log.js'
 import path from 'node:path'
 import { characterContext, dialogueProjection, speakerNames } from './context.js'
 import { fileURLToPath } from 'node:url'
@@ -187,7 +188,9 @@ export class Agent {
     this.attachments = new AttachmentPreparation({ assets, remoteFiles, credential, transport })
     this.generate = async (options) => {
       try {
-        const result = await generate(options)
+        const result = await loggedOperation('backend', 'model.request', () => generate(options), {
+          notify: false
+        })
         const unsupported = result.warnings?.find(
           (warning) =>
             warning.type !== 'deprecated' &&
@@ -730,12 +733,19 @@ export class Agent {
               streamError = error
             }
           })
-          response = await stream.finalStep.catch((error) => {
-            signal?.throwIfAborted()
-            const reason = streamError ?? error
-            if (reason?.problem) throw reason
-            throw failure('model_stream_failed', '模型流在完整返回台词前结束。', true)
-          })
+          response = await loggedOperation(
+            'backend',
+            'model.stream',
+            () =>
+              stream.finalStep.catch((error) => {
+                signal?.throwIfAborted()
+                const reason = streamError ?? error
+                logFault(reason, { operation: 'model.stream' })
+                if (reason?.problem) throw reason
+                throw failure('model_stream_failed', '模型流在完整返回台词前结束。', true)
+              }),
+            { notify: false }
+          )
           signal?.throwIfAborted()
           requireValue(response, 'empty_response', '模型流未返回完整响应。')
         } else response = await this.generate(parameters)

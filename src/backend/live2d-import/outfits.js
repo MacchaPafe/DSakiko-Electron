@@ -469,7 +469,8 @@ export class Outfits {
       job.completedAt = Date.now()
     } catch (error) {
       job.status = signal.aborted ? (task.cancel ? 'cancelled' : 'interrupted') : 'failed'
-      if (!signal.aborted) job.problem = problem(error)
+      if (!signal.aborted)
+        job.problem = problem(error, { notify: true, operation: 'outfits.start' })
     } finally {
       await this.saveJob(job)
       if (['cancelled', 'succeeded'].includes(job.status))

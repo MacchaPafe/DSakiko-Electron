@@ -1,3 +1,4 @@
+import { loggedOperation } from '../core/operation-log.js'
 import { extractAssetReferences } from '../resources/references.js'
 import { PythonSpeechTransport } from './python-transport.js'
 import { spokenText, applyPronunciation } from './spoken-text.js'
@@ -72,7 +73,7 @@ export class Speech {
           }
           this.residentModels.clear()
         }
-        return this.submitRequest(request)
+        return loggedOperation('backend', 'speech.submit', () => this.submitRequest(request))
       })
     )
   }
@@ -235,7 +236,9 @@ export class Speech {
         }
       }
       // 同一 taskId 的多个等待者共享同一个轮询 Promise，配合外部 abortable 实现单独取消等待而不打断其他等待者。
-      const pending = poll().finally(() => this.waiting.delete(taskId))
+      const pending = loggedOperation('backend', 'speech.synthesize', poll).finally(() =>
+        this.waiting.delete(taskId)
+      )
       this.waiting.set(taskId, pending)
     }
     return abortable(this.waiting.get(taskId), signal)

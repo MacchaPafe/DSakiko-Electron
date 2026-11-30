@@ -244,7 +244,10 @@ export class Recognition {
       })
     } catch (error) {
       if (error.name === 'AbortError') return { status: 'cancelled' }
-      return { status: 'failed', problem: problem(error) }
+      return {
+        status: 'failed',
+        problem: problem(error, { notify: true, operation: 'recognition.transcribe' })
+      }
     }
   }
 

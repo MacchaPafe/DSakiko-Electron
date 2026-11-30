@@ -1,3 +1,4 @@
+import { logFault } from '../../backend/core/operation-log.js'
 import { requireValue, SerialQueue } from '../../backend/core/support.js'
 
 /** @param {import('electron').BrowserWindow} window 主窗口。 @returns {void} 发布读取到的实际可见状态。 */
@@ -73,7 +74,8 @@ export function installWindowCloseBehavior({
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: '关闭窗口时怎么处理？',
-        detail: '缩小到托盘后，后台对话可以继续，并且可以更快的打开程序。可在设置的「应用」中修改此偏好。',
+        detail:
+          '缩小到托盘后，后台对话可以继续，并且可以更快的打开程序。可在设置的「应用」中修改此偏好。',
         buttons: ['缩小到托盘', '退出程序', '取消'],
         defaultId: 0,
         cancelId: 2,
@@ -100,7 +102,7 @@ export function installWindowCloseBehavior({
       void queue
         .run('preference', closeOnWindows)
         .catch((error) => {
-          console.error('关闭窗口失败', error)
+          logFault(error, { source: 'main', operation: 'window.close', notify: true })
           if (!isQuitting() && !window.isDestroyed())
             dialog.showErrorBox('无法关闭窗口', '请重试。')
         })

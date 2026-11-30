@@ -22,7 +22,7 @@ const MIRROR_ITEMS = [
   },
   {
     key: 'voice',
-    title: 'GPT-SoVITS 基础权重',
+    title: 'GPT-SoVITS 模型',
     domestic: { value: domesticDownloads.voice, label: 'ModelScope' },
     international: { value: internationalDownloads.voice, label: 'Hugging Face' }
   }
@@ -49,7 +49,7 @@ function describeMirrorSource(item, preferences) {
  * @returns {string} 当前下载来源描述文本。
  */
 function buildPresetDescription(preferences, groupState) {
-  const details = '程序更新、Live2D 模型与 GPT-SoVITS 基础权重'
+  const details = '程序更新、Live2D 模型与 GPT-SoVITS 模型'
 
   if (groupState === true) return `当前从国内镜像下载${details}。`
   if (groupState === false) return `当前从国际源下载${details}。`

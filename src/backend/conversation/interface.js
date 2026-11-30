@@ -583,7 +583,10 @@ export class Conversations {
       this.publish(state)
       return true
     } catch (error) {
-      state.persistence = { state: 'failed', problem: problem(error) }
+      state.persistence = {
+        state: 'failed',
+        problem: problem(error, { notify: true, operation: 'conversation.save' })
+      }
       this.publish(state)
       return false
     }
@@ -1275,7 +1278,7 @@ export class Conversations {
       run.done = Promise.resolve()
         .then(() => this.execute(state, run))
         .catch((error) => {
-          state.problem = problem(error)
+          state.problem = problem(error, { notify: true, operation: 'conversation.generate' })
           this.publish(state)
         })
       return turnId
@@ -1361,7 +1364,7 @@ export class Conversations {
       await this.queue.run(state.chat.id, async () => {
         await this.performance.setActivity(state.sequenceId, 'idle')
         run.execution.state = 'terminated'
-        run.execution.problem = problem(error)
+        run.execution.problem = problem(error, { notify: true, operation: 'conversation.generate' })
         if (state.group === run.group) {
           state.group = null
           state.pending = []
@@ -1624,10 +1627,14 @@ export class Conversations {
       if (signal.aborted) await this.speech.cancel([taskId])
       const result = await this.speech.waitForResult(taskId, signal)
       if (result.status === 'succeeded') audio = result.audio
-      else if (result.status === 'failed') audioProblem = result.problem
+      else if (result.status === 'failed')
+        audioProblem = problem(Object.assign(new Error(), { problem: result.problem }), {
+          notify: true,
+          operation: 'speech.synthesize'
+        })
     } catch (error) {
       if (signal.aborted && taskId) await this.speech.cancel([taskId]).catch(() => {})
-      audioProblem = problem(error)
+      audioProblem = problem(error, { notify: true, operation: 'speech.synthesize' })
     }
     try {
       await this.queue.run(state.chat.id, async () => {
@@ -1791,7 +1798,7 @@ export class Conversations {
             )
           })
           .catch((error) => {
-            state.problem = problem(error)
+            state.problem = problem(error, { notify: true, operation: 'conversation.generate' })
             this.publish(state)
           }),
       0
@@ -2637,7 +2644,7 @@ export class Conversations {
         const speech = speechForChat((await this.settings.get()).speech, state.chat)
         this.synthesize(state, line, { speech, capabilities: [capability] })
           .catch((error) => {
-            state.problem = problem(error)
+            state.problem = problem(error, { notify: true, operation: 'speech.synthesize' })
             this.publish(state)
           })
           .finally(() => this.assets.releaseWhenPossible(owner))

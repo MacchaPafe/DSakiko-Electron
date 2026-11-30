@@ -1,3 +1,4 @@
+import { loggedOperation } from '../core/operation-log.js'
 import path from 'node:path'
 import { mkdir, realpath, link, rm, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -1322,10 +1323,17 @@ export class ResourceSetup {
       const controller = new AbortController()
       const active = { controller, action: 'pause', done: null }
       this.running.set(id, active)
-      active.done = this.execute(job, controller.signal)
+      active.done = loggedOperation(
+        'backend',
+        'setup.execute',
+        () => this.execute(job, controller.signal),
+        { notify: false }
+      )
         .catch(async (error) => {
           job.status = controller.signal.aborted ? 'paused' : 'failed'
-          job.problem = controller.signal.aborted ? null : problem(error)
+          job.problem = controller.signal.aborted
+            ? null
+            : problem(error, { notify: true, operation: 'setup.execute' })
           const item = job.items?.[job.currentItem]
           if (item) {
             item.status = job.status === 'paused' ? 'paused' : item.completed ? 'partial' : 'failed'

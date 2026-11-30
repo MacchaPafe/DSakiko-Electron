@@ -33,6 +33,7 @@
  * @property {string} code 稳定的问题类别，供调用方决定是否重试或降级。
  * @property {string} message 可展示的说明。
  * @property {boolean} retryable 是否允许重试所指失败步骤；不授权重放整个 Turn 或已成功的工具副作用。
+ * @property {string} [errorId] 可与本机日志关联的反馈编号。
  * @property {TextEncodingPreview[]} [candidates] 仅编码不确定错误携带，最多三组、总预览最多 600 码点，内容来自本次已授权读取的文件。
  */
 

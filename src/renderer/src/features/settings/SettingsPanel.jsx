@@ -23,6 +23,7 @@ import { Resources } from './Resources.jsx'
 import { DownloadMirrors } from './DownloadMirrors.jsx'
 import { ApplicationUpdate } from './ApplicationUpdate.jsx'
 import { ChatArchive } from '../home/ChatArchive.jsx'
+import { FeedbackSettings } from './FeedbackSettings.jsx'
 import { StoragePage } from './StoragePage.jsx'
 import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings.jsx'
 import './settings.css'
@@ -508,6 +509,7 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
         client={client}
         focusReplyLanguage={focusTarget === 'reply-language'}
       />
+      <FeedbackSettings focus={focusTarget === 'feedback'} />
     </>
   )
 }
@@ -528,13 +530,11 @@ export function SettingsPanel({
   onManageStoredCharacter,
   realScenarios
 }) {
-  const initialSection = entry.section === 'mirrors' ? 'application' : entry.section
-  const initialApplicationTarget =
-    entry.section === 'mirrors'
-      ? 'mirrors'
-      : entry.section === 'application'
-        ? entry.target
-        : undefined
+  const isApplicationAlias = entry.section === 'mirrors' || entry.section === 'feedback'
+  const initialSection = isApplicationAlias ? 'application' : entry.section
+  let initialApplicationTarget
+  if (isApplicationAlias) initialApplicationTarget = entry.section
+  else if (entry.section === 'application') initialApplicationTarget = entry.target
   const [section, setSection] = useState(initialSection)
   const [resourceTarget, setResourceTarget] = useState(entry.target)
   const [applicationTarget, setApplicationTarget] = useState(initialApplicationTarget)
@@ -569,6 +569,9 @@ export function SettingsPanel({
   function showInstallation(kind) {
     setResourceTarget(kind)
     setSection('resources')
+  }
+  function openStorage() {
+    setSection('storage')
   }
   function handleSelectSection(id) {
     if (id !== 'application') setApplicationTarget(undefined)
@@ -631,6 +634,8 @@ export function SettingsPanel({
               client={client}
               target={resourceTarget}
               onDownload={onDownload}
+              onManageStorage={openStorage}
+              onManageCharacter={onManageStoredCharacter}
               setupState={setupState}
               setup={setup}
               onShowDownloads={onShowDownloads}

@@ -2,6 +2,7 @@ import { ResourceImports } from '../backend/resources/imports.js'
 import { Buffer } from 'node:buffer'
 import { URL } from 'node:url'
 import { setInterval, clearInterval } from 'node:timers'
+import { loggedOperation } from '../backend/core/operation-log.js'
 import http from 'node:http'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { WebSocketServer } from 'ws'
@@ -113,7 +114,18 @@ export async function startHttpServer(
     requireValue(matches('Bearer ' + token, request.headers.authorization), 'unauthorized')
   }
   /** 仅分派已由路由白名单核准的方法；资源上传将传输数据转换为后端材料。 */
-  async function dispatch(namespace, method, args) {
+  function dispatch(namespace, method, args) {
+    const trace =
+      (API_METHODS[namespace][method] && !['assets', 'performance'].includes(namespace)) ||
+      ['checkConnection', 'checkConnectionDraft', 'transcribe'].includes(method)
+    return loggedOperation(
+      'backend',
+      namespace + '.' + method,
+      () => invoke(namespace, method, args),
+      { trace }
+    )
+  }
+  async function invoke(namespace, method, args) {
     if (namespace === 'notices') {
       requireValue(args.length === (method === 'list' ? 0 : 1))
       return backend.notices[method](...args)

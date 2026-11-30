@@ -188,6 +188,13 @@ export const API_METHODS = {
 /** @typedef {{ code: string, message: string, retryable: boolean }} ApiProblem */
 /**
  * @typedef {object} DesktopHost Electron 专有能力，WebUI 使用自己的授权入口。
+ * @property {() => Promise<{id:string,operation:string,count:number,summary?:string}[]>} getFeedbackNotices 查询未关闭的故障卡片。
+ * @property {(id:string)=>Promise<void>} copyFeedbackId 将可见卡片的错误编号写入剪贴板。
+ * @property {(id:string)=>Promise<void>} dismissFeedback 关闭指定故障。
+ * @property {(id?:string)=>Promise<boolean>} exportFeedback 通过原生界面预览范围并保存反馈包。
+ * @property {()=>Promise<void>} openFeedbackFolder 打开通用日志目录。
+ * @property {(input:{operation:string,name:string,stack:string})=>Promise<string>} reportFrontendError 记录前端故障并返回编号。
+ * @property {(listener:()=>void)=>()=>void} onFeedbackChange 订阅故障卡片变化。
  * @property {() => Promise<Record<string, object | string>>} getUiPreferences 读取本机界面偏好。
  * @property {(key: string, value: object | string) => Promise<void>} setUiPreference 原子保存一项界面偏好。
  * @property {() => Promise<object[]>} getStorageOverview 查询应用数据、资源和缓存占用。

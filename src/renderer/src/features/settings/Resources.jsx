@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Download, MoreHorizontal } from 'lucide-react'
+import { Check, Download, MoreHorizontal } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { acceleratorLabel, formatBytes } from '../setup/presentation.js'
 
@@ -24,7 +24,16 @@ function resourceDetails(option, isVoice) {
   return details.join(' · ')
 }
 
-function ResourceCard({ option, onDownload, client, refresh, highlighted, menuContainer }) {
+function ResourceCard({
+  option,
+  onDownload,
+  onManageStorage,
+  onManageCharacter,
+  client,
+  refresh,
+  highlighted,
+  menuContainer
+}) {
   const [confirmation, setConfirmation] = useState(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
@@ -90,6 +99,11 @@ function ResourceCard({ option, onDownload, client, refresh, highlighted, menuCo
     setError(null)
     requestAnimationFrame(() => moreButton.current?.focus({ preventScroll: true }))
   }
+  function handleManageCharacter() {
+    if (option.characterId && onManageCharacter) onManageCharacter(option.characterId)
+  }
+  const canManageCharacterVoice = Boolean(isVoice && option.characterId && onManageCharacter)
+  const canManageRuntimeStorage = Boolean(!isVoice && onManageStorage)
   return (
     <article
       className="settings-card"
@@ -103,6 +117,36 @@ function ResourceCard({ option, onDownload, client, refresh, highlighted, menuCo
           {details && <p>{details}</p>}
         </div>
         <div className="settings-row-actions">
+          {option.ready && (
+            <>
+              <span className="settings-installed-badge">
+                <Check size={12} aria-hidden="true" />
+                已安装
+              </span>
+              {canManageCharacterVoice && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="settings-resource-manage-action"
+                  onClick={handleManageCharacter}
+                >
+                  管理语音
+                </Button>
+              )}
+              {canManageRuntimeStorage && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="settings-resource-manage-action"
+                  onClick={onManageStorage}
+                >
+                  前往卸载
+                </Button>
+              )}
+            </>
+          )}
           {!option.ready && option.available && (
             <Button size="sm" variant="outline" onClick={download} disabled={pending}>
               <Download />
@@ -184,6 +228,8 @@ export function Resources({
   client,
   target,
   onDownload,
+  onManageStorage,
+  onManageCharacter,
   setupState,
   setup,
   onShowDownloads,
@@ -239,6 +285,8 @@ export function Resources({
                   client={client}
                   refresh={refresh}
                   onDownload={onDownload}
+                  onManageStorage={onManageStorage}
+                  onManageCharacter={onManageCharacter}
                   menuContainer={menuContainer}
                 />
               ))}

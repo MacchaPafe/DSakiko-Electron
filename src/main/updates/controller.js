@@ -1,3 +1,4 @@
+import { loggedOperation, logEvent, logFault } from '../../backend/core/operation-log.js'
 import { acceptsPrereleases } from '../../shared/contracts/downloads.js'
 import { compareVersion } from '../../shared/contracts/update-versions.js'
 import { failure, requireValue } from '../../backend/core/support.js'
@@ -31,6 +32,7 @@ export function createUpdateController({
   let unsubscribe = null
   let refreshWhenDone = false
   let checking = null
+  let userRequestedCheck = false
   let requestedWindowsInstall = null
   const lifetime = new AbortController()
 
@@ -41,6 +43,7 @@ export function createUpdateController({
   }
 
   function failed(error) {
+    logFault(error, { source: 'main', operation: 'updates.check', notify: userRequestedCheck })
     report('error', { error: error?.message || String(error), percent: null })
   }
 
@@ -183,6 +186,7 @@ export function createUpdateController({
     if (update.error && fallback && update.error.problem?.code !== 'update_unavailable') {
       const first = update
       console.warn('R2 更新失败，正在尝试 GitHub', first.error)
+      logEvent('main', 'retry-mirror', { operation: 'updates.check' }, 'WARN')
       update = await attempt(fallback, first.version)
       if (first.missing && update.missing && !first.version) {
         report('empty', { version: null, percent: null, error: null })
@@ -202,12 +206,14 @@ export function createUpdateController({
     report('ready', { version: update.result.version, percent: 100 })
   }
 
-  function check() {
+  function check(userRequested = false) {
+    userRequestedCheck ||= userRequested
     if (lifetime.signal.aborted) return Promise.resolve()
-    checking ??= checkOnce()
+    checking ??= loggedOperation('main', 'updates.check', checkOnce, { notify: false })
       .catch(failed)
       .finally(() => {
         checking = null
+        userRequestedCheck = false
         if (refreshWhenDone) {
           refreshWhenDone = false
           queueMicrotask(() => void check())

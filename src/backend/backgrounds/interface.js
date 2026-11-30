@@ -211,7 +211,9 @@ export class Backgrounds {
           data.jobs.find((row) => row.id === job.id),
           {
             status: task.stop ?? 'failed',
-            problem: signal.aborted ? undefined : problem(error)
+            problem: signal.aborted
+              ? undefined
+              : problem(error, { notify: true, operation: 'backgrounds.start' })
           }
         )
       )

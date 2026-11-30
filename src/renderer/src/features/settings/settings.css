@@ -198,6 +198,25 @@
   font-weight: 600;
   line-height: 1.4;
 }
+.settings-installed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--selected-border);
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+/* 统一已安装资源右侧管理/卸载按钮的列宽，让不同字数卡片的“已安装”标签纵向对齐。 */
+.settings-resource-manage-action {
+  min-width: 108px;
+  justify-content: center;
+}
 .settings-update-card {
   display: grid;
   gap: 10px;
@@ -233,6 +252,29 @@
 .settings-update-error p {
   margin: 0;
   flex: 1 1 200px;
+}
+.settings-feedback-card {
+  display: grid;
+  gap: 12px;
+}
+.settings-feedback-meta {
+  display: grid;
+  gap: 4px;
+}
+.settings-feedback-meta h4,
+.settings-feedback-meta p,
+.settings-feedback-status {
+  margin: 0;
+}
+.settings-feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.settings-feedback-status {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
 }
 .settings-mirror-card {
   display: grid;

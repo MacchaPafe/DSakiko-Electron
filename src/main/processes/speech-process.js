@@ -1,8 +1,9 @@
 import { processUsesResources } from '../../backend/resources/process.js'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdir, rename } from 'node:fs/promises'
-import { createWriteStream } from 'node:fs'
+import { RollingLog } from '../feedback-log.js'
+import { observeSpeechLines } from './speech-log.js'
+import { logEvent, logFault } from '../../backend/core/operation-log.js'
 import { join, delimiter } from 'node:path'
 import { problemError } from '../../shared/problems.js'
 
@@ -25,8 +26,15 @@ export class SpeechProcess {
    * @param {string} pythonRoot 包含 speech 模块的目录，加入子进程模块搜索路径。
    * @param {string} cacheRoot 日志和临时音频目录。
    * @param {() => Promise<SpeechProcessSettings>} getSettings 启动时读取一次的宿主配置。
+   * @param {RollingLog} [speechLog] 与宿主导出共享的带时间戳语音日志。
    */
-  constructor(pythonRoot, cacheRoot, getSettings) {
+  constructor(
+    pythonRoot,
+    cacheRoot,
+    getSettings,
+    speechLog = new RollingLog(join(cacheRoot, 'logs'), 'speech.log')
+  ) {
+    this.speechLog = speechLog
     Object.assign(this, { pythonRoot, cacheRoot, getSettings })
     this.child = null
     this.starting = null
@@ -54,7 +62,7 @@ export class SpeechProcess {
       if (cleanup) return cleanup
       cleanup = Promise.resolve()
         .then(() => settings.releaseResources?.(confirmedPid))
-        .catch((error) => console.error('基础资源释放失败', error))
+        .catch((error) => logFault(error, { source: 'main', operation: 'speech.release' }))
       this.resourceCleanups.add(cleanup)
       void cleanup.finally(() => this.resourceCleanups.delete(cleanup))
       return cleanup
@@ -71,16 +79,16 @@ export class SpeechProcess {
   async launch(settings, release) {
     if (!settings.gptSovits?.resources)
       throw problemError('missing_resources', '请配置 GPT-SoVITS 文件清单。')
-    await mkdir(join(this.cacheRoot, 'logs'), { recursive: true })
     const token = randomBytes(32).toString('hex')
-    const logPath = join(this.cacheRoot, 'logs', 'speech.log')
-    // 上一次进程的日志可独立清理，正在使用的文件仍有稳定路径。
     try {
-      await rename(logPath, logPath + '.' + Date.now() + '-' + token.slice(0, 8))
+      this.speechLog.rotate()
     } catch (error) {
-      if (error.code !== 'ENOENT') console.warn('无法轮转语音日志', error)
+      logFault(error, { source: 'main', operation: 'speech.rotate' })
     }
-    const log = createWriteStream(logPath, { flags: 'a' })
+    const record = (stream, text) =>
+      this.speechLog.append({ time: new Date().toISOString(), stream, text })
+    logEvent('main', 'started', { operation: 'speech.process' })
+    this.speechLog.append({ time: new Date().toISOString(), stream: 'host', event: 'started' })
     const child = spawn(
       settings.pythonExecutable,
       [
@@ -134,7 +142,20 @@ export class SpeechProcess {
         }
         void Promise.resolve(release(confirmed)).then(resolve)
       }
-      child.once('exit', () => {
+      child.once('exit', (exitCode, signal) => {
+        this.speechLog.append({
+          time: new Date().toISOString(),
+          stream: 'host',
+          event: 'exited',
+          exitCode,
+          signal
+        })
+        logEvent(
+          'main',
+          'exited',
+          { operation: 'speech.process', exitCode, signal },
+          exitCode ? 'WARN' : 'INFO'
+        )
         if (this.child === child) {
           this.child = null
           this.connection = null
@@ -144,10 +165,8 @@ export class SpeechProcess {
       // POSIX 等待继承管道关闭；spawn 失败没有 exit，也由 close 补齐释放。
       child.once('close', finish)
     })
-    child.stderr.pipe(log, { end: false })
-    child.once('close', () => log.end())
+    observeSpeechLines(child.stderr, (line) => record('stderr', line))
     return new Promise((resolve, reject) => {
-      let buffer = ''
       let settled = false
       const timer = setTimeout(() => fail('Python 启动超时，请检查解释器与语音日志。'), 20000)
       const fail = (message) => {
@@ -159,47 +178,42 @@ export class SpeechProcess {
       }
       child.once('error', () => fail('无法启动 Python，请检查解释器路径。'))
       child.once('exit', () => fail('Python 提前退出，请检查语音日志。'))
-      child.stdout.on('data', (data) => {
+      observeSpeechLines(child.stdout, (row) => {
         if (settled) {
-          log.write(data)
+          record('stdout', row)
           return
         }
-        buffer += data.toString()
-        // stdout 分块不等于完整一行，保留尾部直到握手 JSON 收齐。
-        const rows = buffer.split('\n')
-        buffer = rows.pop()
-        for (const row of rows) {
-          let value
-          try {
-            value = JSON.parse(row)
-          } catch {
-            log.write(row + '\n')
-            continue
-          }
-          if (value.ready && Number.isInteger(value.port)) {
-            settled = true
-            clearTimeout(timer)
-            const connection = {
-              url: `http://127.0.0.1:${value.port}`,
-              token,
-              runId: value.runId,
-              processId: child.pid,
-              processGroupId: process.platform === 'win32' ? undefined : child.pid
-            }
-            Promise.resolve()
-              .then(() => settings.bindResources?.(connection.processId, connection.processGroupId))
-              .then(() => {
-                if (this.child !== child)
-                  throw problemError('speech_unavailable', 'Python 已退出。')
-                this.connection = connection
-                resolve(connection)
-              })
-              .catch((error) => {
-                this.terminate(child, 'SIGTERM')
-                reject(error)
-              })
-          }
+
+        let value
+        try {
+          value = JSON.parse(row)
+        } catch {
+          record('stdout', row)
+          return
         }
+        if (value?.ready && Number.isInteger(value.port)) {
+          this.speechLog.append({ time: new Date().toISOString(), stream: 'host', event: 'ready' })
+          settled = true
+          clearTimeout(timer)
+          const connection = {
+            url: `http://127.0.0.1:${value.port}`,
+            token,
+            runId: value.runId,
+            processId: child.pid,
+            processGroupId: process.platform === 'win32' ? undefined : child.pid
+          }
+          Promise.resolve()
+            .then(() => settings.bindResources?.(connection.processId, connection.processGroupId))
+            .then(() => {
+              if (this.child !== child) throw problemError('speech_unavailable', 'Python 已退出。')
+              this.connection = connection
+              resolve(connection)
+            })
+            .catch((error) => {
+              this.terminate(child, 'SIGTERM')
+              reject(error)
+            })
+        } else record('stdout', row)
       })
     })
   }

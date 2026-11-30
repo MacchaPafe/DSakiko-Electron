@@ -1,3 +1,4 @@
+import { logFault } from './operation-log.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { SerialQueue, readJson, writeJson, safeId } from './files.js'
 
@@ -9,19 +10,20 @@ export const uuid = randomUUID
 /**
  * 将捕获到的异常转换为可对外返回的标准化 Problem 对象。
  * @param {unknown} error 捕获到的异常。
+ * @param {{notify?: boolean, operation?: string}} [options] 已确认终止的业务操作可同时触发反馈卡。
  * @returns {import('../../shared/contracts/common.js').Problem} 脱敏后的错误信息对象。
  */
-export function problem(error) {
+export function problem(error, options) {
   if (error?.name === 'AbortError')
     return { code: 'cancelled', message: '操作已取消。', retryable: false }
   // 未知内部异常统一返回通用提示，避免向前端暴露本地文件路径或密钥等敏感信息。
-  return (
-    error?.problem ?? {
-      code: 'internal_error',
-      message: '操作失败，请检查后端日志。',
-      retryable: false
-    }
-  )
+  const errorId = logFault(error, options)
+  const result = error?.problem ?? {
+    code: 'internal_error',
+    message: '操作失败，可导出日志反馈此问题。',
+    retryable: false
+  }
+  return errorId ? { ...result, errorId } : result
 }
 
 /**

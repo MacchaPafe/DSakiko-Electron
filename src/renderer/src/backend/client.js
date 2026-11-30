@@ -74,7 +74,7 @@ export class BackendError extends Error {
 /**
  * 构建 Electron/WebUI 共用的业务客户端；没有 React 或 Electron 依赖。
  * 普通方法直接 await client.conversations.createTurn(...)；取消等待不会撤销已受理命令。
- * @param {BackendConnection & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, randomId?: () => string }} options 可信 bootstrap 或 WebUI 登录结果。
+ * @param {BackendConnection & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, randomId?: () => string, onTransportError?: (error: unknown) => void }} options 可信 bootstrap 或 WebUI 登录结果。
  * @returns {BackendClient} 分模块 Promise 方法、快照订阅及 close；call 可显式传入重试 requestId/signal。
  */
 export function createBackendClient({
@@ -82,6 +82,7 @@ export function createBackendClient({
   token,
   fetch: fetcher = globalThis.fetch,
   WebSocket: Socket = globalThis.WebSocket,
+  onTransportError,
   randomId = () => globalThis.crypto.randomUUID()
 }) {
   /** @type {Map<string, ClientSubscription>} */
@@ -145,7 +146,16 @@ export function createBackendClient({
         retryable: false
       })
     const requestId = options.requestId ?? randomId()
-    return post('/api/v1/call/' + namespace + '/' + method, { args, requestId }, options.signal)
+    try {
+      return await post(
+        '/api/v1/call/' + namespace + '/' + method,
+        { args, requestId },
+        options.signal
+      )
+    } catch (error) {
+      if (!closed && !error.problem && !options.signal?.aborted) onTransportError?.(error)
+      throw error
+    }
   }
   function subscribeMessage(id, entry) {
     return { kind: 'subscribe', id, topic: entry.topic, key: entry.key }

@@ -1,3 +1,5 @@
+import { installFeedback } from './feedback-host.js'
+import { loggedOperation, logEvent, logFault } from '../backend/core/operation-log.js'
 import { installSingleInstance } from './single-instance.js'
 import { app, dialog, ipcMain, Menu, shell, Tray } from 'electron'
 import { fileURLToPath } from 'node:url'
@@ -29,6 +31,7 @@ let quitting = false
 let cleanupFinished = false
 let updates = null
 let directories
+let feedback
 let uiPreferences
 const instance = installSingleInstance(app, () => mainWindow, publishWindowVisibility)
 
@@ -42,6 +45,13 @@ function checkSender(event) {
     'unauthorized'
   )
 }
+function handleHost(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    checkSender(event)
+    const trace = /^host:(import|save|clean|set-)/.test(channel)
+    return loggedOperation('main', channel.slice(5), () => handler(...args), { trace })
+  })
+}
 /** 先装配业务和本机传输，再创建窗口；后端不依赖 React 是否加载成功。 */
 async function startApplication() {
   app.setName('D_Sakiko')
@@ -54,34 +64,39 @@ async function startApplication() {
   const builtinConnection = await readJson(join(resourcesRoot, 'builtin-connection.json'))
   const developmentAsr = join(app.getAppPath(), '.local/models/whisper-small')
   const localSpeechExecutable = app.isPackaged ? undefined : process.env.DSAKIKO_PYTHON || undefined
-  speechProcess = new SpeechProcess(pythonRoot, directories.cacheRoot, async () => {
-    const runtime = localSpeechExecutable ? null : await backend.setup.acquireRuntime('gsv')
-    let startup
-    try {
-      startup = await backend.speechResources.acquire({ allArchitectures: true })
-    } catch (error) {
-      await runtime?.releaseResources()
-      throw error
-    }
-    return {
-      ...startup,
-      runtimeEnvironment: runtime?.environment ?? {},
-      managedRuntime: !!runtime,
-      bindResources: async (pid, group) => {
-        await startup.bindResources(pid, group)
-        await runtime?.bindResources(pid, group)
-      },
-      releaseResources: async (pid) => {
-        await startup.releaseResources(pid)
-        await runtime?.releaseResources(pid)
-      },
-      hostProbe: transport.healthProbe,
-      pythonExecutable: runtime?.pythonExecutable ?? localSpeechExecutable,
-      assetsRoot: directories.resourceLibraryRoot,
-      maxConcurrent: startup.maxConcurrentInferences,
-      maxResident: startup.maxResidentModels
-    }
-  })
+  speechProcess = new SpeechProcess(
+    pythonRoot,
+    directories.cacheRoot,
+    async () => {
+      const runtime = localSpeechExecutable ? null : await backend.setup.acquireRuntime('gsv')
+      let startup
+      try {
+        startup = await backend.speechResources.acquire({ allArchitectures: true })
+      } catch (error) {
+        await runtime?.releaseResources()
+        throw error
+      }
+      return {
+        ...startup,
+        runtimeEnvironment: runtime?.environment ?? {},
+        managedRuntime: !!runtime,
+        bindResources: async (pid, group) => {
+          await startup.bindResources(pid, group)
+          await runtime?.bindResources(pid, group)
+        },
+        releaseResources: async (pid) => {
+          await startup.releaseResources(pid)
+          await runtime?.releaseResources(pid)
+        },
+        hostProbe: transport.healthProbe,
+        pythonExecutable: runtime?.pythonExecutable ?? localSpeechExecutable,
+        assetsRoot: directories.resourceLibraryRoot,
+        maxConcurrent: startup.maxConcurrentInferences,
+        maxResident: startup.maxResidentModels
+      }
+    },
+    feedback.speech
+  )
   backend = await createCoreBackend({
     ...directories,
     repeatLongDialogueMotion: process.env.DSAKIKO_REPEAT_LONG_DIALOGUE_MOTION !== '0',
@@ -115,16 +130,13 @@ async function startApplication() {
     origins.push(new URL(process.env.ELECTRON_RENDERER_URL).origin)
   transport = await startHttpServer(backend, { origins })
   uiPreferences = createUiPreferences(join(directories.appDataRoot, 'ui-preferences.json'))
-  ipcMain.handle('host:get-ui-preferences', (event) => {
-    checkSender(event)
+  handleHost('host:get-ui-preferences', () => {
     return uiPreferences.get()
   })
-  ipcMain.handle('host:set-ui-preference', (event, key, value) => {
-    checkSender(event)
+  handleHost('host:set-ui-preference', (key, value) => {
     return uiPreferences.set(key, value)
   })
-  ipcMain.handle('host:backend-connection', (event) => {
-    checkSender(event)
+  handleHost('host:backend-connection', () => {
     return { baseUrl: transport.baseUrl, token: transport.token }
   })
   const accountActions = {
@@ -135,17 +147,15 @@ async function startApplication() {
     models: (id) => backend.settings.accounts.models(id),
     logout: (id) => backend.settings.accounts.logout(id)
   }
-  ipcMain.handle('host:chatgpt-account', async (event, action, id) => {
-    checkSender(event)
+  handleHost('host:chatgpt-account', async (action, id) => {
     try {
       requireValue(Object.hasOwn(accountActions, action), 'invalid_input')
       return { result: await accountActions[action](id) }
     } catch (error) {
-      return { problem: problem(error) }
+      return { problem: problem(error, { notify: true }) }
     }
   })
-  ipcMain.handle('host:select-vertex-account', async (event) => {
-    checkSender(event)
+  handleHost('host:select-vertex-account', async () => {
     try {
       const choice = await dialog.showOpenDialog(mainWindow, {
         properties: ['openFile'],
@@ -172,11 +182,10 @@ async function startApplication() {
         await file.close()
       }
     } catch (error) {
-      return { problem: problem(error) }
+      return { problem: problem(error, { notify: true }) }
     }
   })
-  ipcMain.handle('host:select-legacy-directory', async (event) => {
-    checkSender(event)
+  handleHost('host:select-legacy-directory', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory'],
       title: '选择 Python 旧版本文件夹'
@@ -184,8 +193,7 @@ async function startApplication() {
     if (result.canceled || !result.filePaths[0]) return null
     return backend.setup.grantLegacySource(result.filePaths[0])
   })
-  ipcMain.handle('host:import-outfit-directory', async (event, target) => {
-    checkSender(event)
+  handleHost('host:import-outfit-directory', async (target) => {
     try {
       await backend.outfits.target(target)
       const selection = await dialog.showOpenDialog(mainWindow, {
@@ -195,15 +203,13 @@ async function startApplication() {
       if (selection.canceled || !selection.filePaths[0]) return null
       return { result: await backend.outfits.importDirectory(target, selection.filePaths[0]) }
     } catch (error) {
-      return { problem: problem(error) }
+      return { problem: problem(error, { notify: true }) }
     }
   })
-  ipcMain.handle('host:runtime-info', (event) => {
-    checkSender(event)
+  handleHost('host:runtime-info', () => {
     return { platform: process.platform, appVersion: app.getVersion() }
   })
-  ipcMain.handle('host:import-attachment', async (event, input) => {
-    checkSender(event)
+  handleHost('host:import-attachment', async (input) => {
     requireValue(
       typeof input.draftId === 'string' &&
         input.bytes instanceof Uint8Array &&
@@ -221,8 +227,7 @@ async function startApplication() {
       input.draftId
     )
   })
-  ipcMain.handle('host:save-chat-archive', async (event, asset) => {
-    checkSender(event)
+  handleHost('host:save-chat-archive', async (asset) => {
     const info = await backend.assets.inspect(asset)
     requireValue(info.purpose === 'archive', 'invalid_asset_purpose')
     const choice = await dialog.showSaveDialog(mainWindow, {
@@ -240,8 +245,7 @@ async function startApplication() {
       await rm(temporary, { force: true })
     }
   })
-  ipcMain.handle('host:save-diagnostic-json', async (event, input) => {
-    checkSender(event)
+  handleHost('host:save-diagnostic-json', async (input) => {
     requireValue(
       input &&
         typeof input.filename === 'string' &&
@@ -265,8 +269,7 @@ async function startApplication() {
       await rm(temporary, { force: true })
     }
   })
-  ipcMain.handle('host:import-files', async (event, options) => {
-    checkSender(event)
+  handleHost('host:import-files', async (options) => {
     requireValue(options && IMPORT_PURPOSES.includes(options.purpose), 'invalid_asset_purpose')
     requireValue(
       !options.directory || ['model', 'live2d'].includes(options.purpose),
@@ -304,8 +307,7 @@ async function startApplication() {
     return imported
   })
   mainWindow = createMainWindow()
-  ipcMain.handle('host:open-web-source', (event, href) => {
-    checkSender(event)
+  handleHost('host:open-web-source', (href) => {
     const url = new URL(href)
     requireValue(
       ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password,
@@ -313,12 +315,10 @@ async function startApplication() {
     )
     return shell.openExternal(url.href)
   })
-  ipcMain.handle('host:dialogue-file', (event, request) => {
-    checkSender(event)
+  handleHost('host:dialogue-file', (request) => {
     return handleDialogueFile({ backend, shell, Menu, dialog, window: mainWindow }, request)
   })
-  ipcMain.handle('host:open-provider-key-page', (event, provider) => {
-    checkSender(event)
+  handleHost('host:open-provider-key-page', (provider) => {
     const page = providerPresets.find((preset) => preset.id === provider)?.keyPage
     requireValue(page, 'unsupported_provider')
     return shell.openExternal(page)
@@ -335,24 +335,19 @@ async function startApplication() {
       env: process.env
     })
   })
-  ipcMain.handle('host:storage-overview', (event) => {
-    checkSender(event)
+  handleHost('host:storage-overview', () => {
     return storage.overview()
   })
-  ipcMain.handle('host:storage-character-usage', (event) => {
-    checkSender(event)
+  handleHost('host:storage-character-usage', () => {
     return storage.characterUsage()
   })
-  ipcMain.handle('host:preview-storage-cleanup', (event) => {
-    checkSender(event)
+  handleHost('host:preview-storage-cleanup', () => {
     return storage.preview()
   })
-  ipcMain.handle('host:clean-storage', (event, ids) => {
-    checkSender(event)
+  handleHost('host:clean-storage', (ids) => {
     return storage.clean(ids)
   })
-  ipcMain.handle('host:open-storage-folder', async (event, id) => {
-    checkSender(event)
+  handleHost('host:open-storage-folder', async (id) => {
     requireValue(Object.hasOwn(directories, id), 'invalid_data_root')
     const error = await shell.openPath(directories[id])
     requireValue(!error, 'folder_unavailable', '无法打开文件夹，请确认该位置可用。')
@@ -368,16 +363,13 @@ async function startApplication() {
     platform: process.platform,
     isQuitting: () => quitting
   })
-  ipcMain.handle('host:get-window-close-behavior', (event) => {
-    checkSender(event)
+  handleHost('host:get-window-close-behavior', () => {
     return closeBehavior.getBehavior()
   })
-  ipcMain.handle('host:set-window-close-behavior', (event, behavior) => {
-    checkSender(event)
+  handleHost('host:set-window-close-behavior', (behavior) => {
     return closeBehavior.setBehavior(behavior)
   })
-  ipcMain.handle('host:get-window-visibility', (event) => {
-    checkSender(event)
+  handleHost('host:get-window-visibility', () => {
     return mainWindow.isVisible() && !mainWindow.isMinimized()
   })
   updates = createUpdateController({
@@ -389,26 +381,60 @@ async function startApplication() {
     },
     quit: () => app.quit()
   })
-  ipcMain.handle('host:app-update', async (event, action) => {
-    checkSender(event)
+  handleHost('host:app-update', async (action) => {
     try {
-      if (action === 'check') await updates.check()
+      if (action === 'check') await updates.check(true)
       else if (action === 'install') await updates.install()
       else requireValue(action === 'state', 'invalid_input')
       return { result: updates.snapshot() }
     } catch (error) {
-      return { problem: problem(error) }
+      return { problem: problem(error, { notify: true }) }
     }
   })
-  void updates.start().catch((error) => console.error('更新初始化失败', error))
+  void updates
+    .start()
+    .catch((error) => logFault(error, { source: 'main', operation: 'updates.start', notify: true }))
   // 解压与页面加载并行；失败留给欢迎页重试，不阻止窗口打开。
   void backend.onboarding
     .prepareStartupPreview()
     .catch((error) => backend.assets.reportMaintenance(error))
   mainWindow.once('ready-to-show', instance.windowReady)
-  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL)
-    await mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else await mainWindow.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)))
+  const loadPage = () =>
+    !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+      ? mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+      : mainWindow.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)))
+  const recover = (operation, fields) => {
+    if (!quitting)
+      void feedback
+        .recover(operation, fields, loadPage)
+        .catch((error) => logFault(error, { source: 'main', operation: 'window.recovery' }))
+  }
+  mainWindow.webContents.on('render-process-gone', (_event, details) =>
+    recover('window.crash', { reason: details.reason, exitCode: details.exitCode })
+  )
+  mainWindow.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
+    if (mainFrame && code !== -3) recover('window.load', { code })
+  })
+  mainWindow.webContents.on('console-message', ({ level, sourceId, lineNumber }) => {
+    if (level !== 'warning' && level !== 'error') return
+    // Chromium、React 和第三方库可能把正文打印到控制台，只采集代码位置与级别。
+    const error = {
+      name: 'ConsoleMessage',
+      stack: '\n' + '    at ' + sourceId + ':' + lineNumber + ':0'
+    }
+    logFault(error, {
+      source: 'renderer',
+      operation: 'renderer.console',
+      level: level === 'warning' ? 'WARN' : 'ERROR'
+    })
+  })
+  mainWindow.webContents.on('preload-error', () => recover('window.preload', {}))
+  mainWindow.webContents.on('did-finish-load', () =>
+    logEvent('main', 'ready', { operation: 'window.load' })
+  )
+  await loadPage().catch((error) => {
+    if (error.code !== 'ERR_ABORTED') recover('window.load', {})
+  })
 }
 // 语音先拒绝新任务并完成音频交接；此时保留心跳，避免 Python 抢先清理输出。
 app.on('before-quit', (event) => {
@@ -416,22 +442,24 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
+  logEvent('main', 'stopping', { operation: 'application' })
   updates?.stop()
   backend?.settings.accounts.cancel()
   // 退出时先结束渲染进程，避免页面把随后关闭的 WebSocket 当成意外断线。
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
   Promise.resolve()
     .then(() => backend?.speech.close?.())
-    .catch((error) => console.error('语音交接失败', error))
+    .catch((error) => logFault(error, { source: 'main', operation: 'speech.close' }))
     .then(() => transport?.close())
-    .catch((error) => console.error('传输关闭失败', error))
+    .catch((error) => logFault(error, { source: 'main', operation: 'transport.close' }))
     .then(() => backend?.close())
-    .catch((error) => console.error('业务收尾失败', error))
+    .catch((error) => logFault(error, { source: 'main', operation: 'backend.close' }))
     .then(() => speechProcess?.close())
     .then((confirmedPid) => backend?.speech.processStopped?.(confirmedPid))
     .then(() => uiPreferences?.flush())
-    .catch((error) => console.error('退出清理失败', error))
+    .catch((error) => logFault(error, { source: 'main', operation: 'application.close' }))
     .finally(() => {
+      feedback?.close()
       cleanupFinished = true
       if (updates?.installAfterCleanup()) {
         // NSIS 会再次请求退出。如果启动安装器失败，仍然结束已完成清理的实例。
@@ -463,18 +491,29 @@ if (instance.primary) {
       'legacy_resource_root',
       'DSAKIKO_RESOURCE_ROOT 已停用，请配置 DSAKIKO_RESOURCE_LIBRARY_DIR，并准备资源库中的基础模型。'
     )
+    feedback = installFeedback(directories, () => mainWindow, checkSender)
+    logEvent('main', 'started', {
+      operation: 'application',
+      version: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch
+    })
     const sessionData = join(directories.cacheRoot, 'chromium')
     mkdirSync(sessionData, { recursive: true })
     app.setPath('sessionData', sessionData)
   } catch (error) {
+    logFault(error, { source: 'main', operation: 'application.directories' })
     console.error('目录配置失败', error)
     app.exit(1)
   }
   app
     .whenReady()
     .then(startApplication)
-    .catch((error) => {
-      console.error('启动失败', error)
-      app.quit()
+    .catch(async (error) => {
+      try {
+        await feedback?.startupFailure(error)
+      } finally {
+        app.quit()
+      }
     })
 }

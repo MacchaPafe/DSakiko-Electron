@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { createBackendClient } from '@/backend/client.js'
+import { reportFrontendError } from '../host/report-error.js'
 import { desktopHost } from '../host/desktop.js'
 import { loadUiPreferences } from '../host/ui-preferences.js'
 import { WelcomePage } from '../features/onboarding/WelcomePage.jsx'
@@ -16,7 +17,10 @@ async function connectBackend() {
     desktopHost().getBackendConnection(),
     loadUiPreferences()
   ])
-  return createBackendClient(connection)
+  return createBackendClient({
+    ...connection,
+    onTransportError: (error) => reportFrontendError('renderer.network', error)
+  })
 }
 
 function observeWindowControls(onChange) {
