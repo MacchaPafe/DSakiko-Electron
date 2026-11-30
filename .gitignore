@@ -20,6 +20,7 @@ __pycache__/
 python/vendor/**/__pycache__/
 !LICENSE
 !python/vendor/**/LICENSE
+.scratch/
 
 .pnpm-store/**
 # 大的角色文件不该提交到 git

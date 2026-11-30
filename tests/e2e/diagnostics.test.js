@@ -197,6 +197,8 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
         ).toBe(true)
       }
       await runCommand('$snapshot')
+      await viewer.getByText('本轮持续配置 · 完整发送').waitFor()
+      await viewer.getByText('（首次生成）').waitFor()
       await viewer.getByRole('button', { name: '组装后的 Prompt' }).click()
       const detail = viewer.getByRole('region', { name: '诊断详情' })
       await detail.locator('pre').waitFor()
@@ -219,6 +221,8 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
         .toBe('completed')
       await runCommand('$snapshot')
       await viewer.getByRole('button', { name: '前缀对比' }).click()
+      await viewer.getByText(/对照请求来自上一次运行 · Step #3/).waitFor()
+      await viewer.getByText(/条消息在开头逐条相同/).waitFor()
       await viewer.getByText(/最近一次 · 服务端缓存/).waitFor()
       await viewer.getByRole('button', { name: '关闭诊断查看器' }).click()
 
@@ -238,6 +242,11 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
       await expect
         .poll(async () => (await readPreview()).runs?.every((run) => run.steps[0].prompt))
         .toBe(true)
+      expect((await readPreview()).runs[0].steps[0].outbound.attempts[0]).toMatchObject({
+        requestBodySha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        responseCapture: { format: 'json', complete: true },
+        responseBody: { usage: { prompt_tokens: expect.any(Number) } }
+      })
 
       const exportPath = join(directory, 'conversation-diagnostics.json')
       await application.evaluate(({ dialog }, filePath) => {

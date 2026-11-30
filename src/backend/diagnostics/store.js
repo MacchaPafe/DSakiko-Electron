@@ -6,6 +6,7 @@
 import { failure, uuid } from '../core/support.js'
 import { MAX_DIAGNOSTIC_EXPORT_BYTES } from '../../shared/contracts/diagnostics.js'
 import { fitStepSnapshot, MAX_STEP_SNAPSHOT_BYTES } from './sanitize.js'
+import { compareOutboundBodies } from './outbound-comparison.js'
 import { comparePromptPrefix } from './prefix.js'
 
 const MAX_RUNS_PER_CHAT = 20
@@ -31,7 +32,7 @@ export class DiagnosticsStore {
     this.fakeServer = fakeServer
     /** @type {boolean} */
     this.enabledCache = Boolean(envOverride)
-    /** @type {Map<string, { captureEnabled: boolean, generation: number, runs: object[], lastSignature: object | null }>} */
+    /** @type {Map<string, { captureEnabled: boolean, generation: number, runs: object[], lastSignature: object | null, previousRequest: object | null }>} */
     this.chats = new Map()
     /** @type {Map<string, { chatId: string, runId: string, stepIndex: number, data: object, byteSize: number, truncated: boolean }>} */
     this.snapshots = new Map()
@@ -93,7 +94,13 @@ export class DiagnosticsStore {
   ensureChat(chatId) {
     let entry = this.chats.get(chatId)
     if (!entry) {
-      entry = { captureEnabled: false, generation: 1, runs: [], lastSignature: null }
+      entry = {
+        captureEnabled: false,
+        generation: 1,
+        runs: [],
+        lastSignature: null,
+        previousRequest: null
+      }
       this.chats.set(chatId, entry)
     }
     return entry
@@ -276,6 +283,60 @@ export class DiagnosticsStore {
     }
   }
 
+  /** 在裁剪前逐次与紧邻的 HTTP 请求比较，比较结果随当前快照一起淘汰。 */
+  withRequestComparisons(run, stepIndex, step, previous) {
+    const outbound = step.snapshot.outbound
+    const attempts = outbound?.attempts
+    if (!Array.isArray(attempts) || !attempts.length) return step.snapshot
+    const priorRun = previous && this.findRun(run.chatId, previous.runId)
+    const priorStep = priorRun?.steps.find((item) => item.stepIndex === previous.stepIndex)
+    const priorData =
+      previous &&
+      this.snapshots.get(this.snapshotKey(run.chatId, previous.runId, previous.stepIndex))?.data
+    let ref = previous
+    let prior = priorData?.outbound?.attempts?.find(
+      (item) => item.attemptIndex === previous.attemptIndex
+    )
+    let priorHits = priorStep?.cacheReadTokens ?? null
+    const comparable =
+      priorRun &&
+      priorRun.protocol === run.protocol &&
+      priorRun.modelId === run.modelId &&
+      (priorRun.connectionId || priorRun.connectionName) ===
+        (run.connectionId || run.connectionName)
+    const compared = attempts.map((attempt, index) => {
+      // SDK 用量归属于完成本 Step 的最后一次尝试，重试前的失败请求没有该用量。
+      const hits = index === attempts.length - 1 ? (step.usage?.cacheReadTokens ?? null) : null
+      let comparison
+      if (!ref) comparison = { reason: '这是本会话记录的首个出站请求。' }
+      else if (
+        !prior ||
+        (!index && !comparable) ||
+        prior.url !== attempt.url ||
+        prior.method !== attempt.method
+      ) {
+        comparison = {
+          previous: ref,
+          reason: prior ? '连接、模型、协议或请求端点已变化。' : '上一请求的快照未采集或已淘汰。'
+        }
+      } else {
+        comparison = {
+          previous: ref,
+          ...compareOutboundBodies(prior, attempt),
+          previousCacheReadTokens: priorHits,
+          currentCacheReadTokens: hits,
+          cacheReadDelta: hits !== null && priorHits !== null ? hits - priorHits : null
+        }
+      }
+      ref = { runId: run.runId, stepIndex, attemptIndex: attempt.attemptIndex }
+      prior = attempt
+      priorHits = hits
+      return { ...attempt, comparison }
+    })
+
+    return { ...step.snapshot, outbound: { ...outbound, attempts: compared } }
+  }
+
   /**
    * 为已有诊断运行关联 Turn ID。
    */
@@ -306,7 +367,7 @@ export class DiagnosticsStore {
     const run = entry.runs.find((item) => item.runId === handle.runId)
     if (!run) return
 
-    const stepIndex = run.steps.length + 1
+    const stepIndex = (run.steps.at(-1)?.stepIndex ?? 0) + 1
     if (step.phase === 'format-repair' && !run.events.includes('format_repaired')) {
       run.events.push('format_repaired')
     }
@@ -320,9 +381,16 @@ export class DiagnosticsStore {
       entry.generation === handle.generation &&
       step.snapshot != null
 
+    const attemptCount = step.attempts ?? 1
+    const previous = entry.previousRequest
+    if (attemptCount > 0) {
+      entry.previousRequest = { runId: run.runId, stepIndex, attemptIndex: attemptCount }
+    }
+
     let hasSnapshot = false
     if (canWriteSnapshot) {
-      const fitted = fitStepSnapshot(step.snapshot, step.secrets ?? [])
+      const snapshot = this.withRequestComparisons(run, stepIndex, step, previous)
+      const fitted = fitStepSnapshot(snapshot, step.secrets ?? [])
       if (fitted.byteSize <= MAX_STEP_SNAPSHOT_BYTES) {
         const key = this.snapshotKey(handle.chatId, handle.runId, stepIndex)
         this.snapshots.set(key, {
@@ -343,7 +411,7 @@ export class DiagnosticsStore {
       stepIndex,
       phase: step.phase,
       status: step.status,
-      attempts: step.attempts ?? 1,
+      attempts: attemptCount,
       durationMs: Math.max(0, Math.round(step.durationMs ?? 0)),
       inputTokens: step.usage?.inputTokens ?? null,
       outputTokens: step.usage?.outputTokens ?? null,
@@ -352,6 +420,7 @@ export class DiagnosticsStore {
       cacheWriteTokens: step.usage?.cacheWriteTokens ?? null,
       cacheHitRate: step.usage?.cacheHitRate ?? null,
       cacheReported: Boolean(step.usage?.cacheReported),
+      ...(step.runtimeControls && { runtimeControls: step.runtimeControls }),
       hasSnapshot
     })
 
@@ -455,7 +524,8 @@ export class DiagnosticsStore {
           cacheReadTokens: step.cacheReadTokens,
           cacheWriteTokens: step.cacheWriteTokens,
           cacheHitRate: step.cacheHitRate,
-          cacheReported: step.cacheReported
+          cacheReported: step.cacheReported,
+          ...(step.runtimeControls && { runtimeControls: step.runtimeControls })
         }
         if (!snapshotItem) return base
         if (!includeContent) {

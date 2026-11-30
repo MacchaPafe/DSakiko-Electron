@@ -1,5 +1,8 @@
-const measuredContentVersion = '5e7d644f-af0b-406a-9e45-191fa3b630c5'
-// 与发布归档绑定。重新打包后版本会变，新的模型可按正常路径重新测量。
+// 两份发布归档的模型完全相同，新版只补入动作和表情标注。
+const measuredContentVersions = new Set([
+  '5e7d644f-af0b-406a-9e45-191fa3b630c5',
+  '6f1616d1-c77f-4ba3-b785-2e16b034f097'
+])
 const measures = {
   sakiko: {
     white: { left: 1875, top: 1312.5, width: 2250, height: 7312.5 },
@@ -16,7 +19,7 @@ const measures = {
  * @returns {import('../../shared/contracts/presentation.js').ModelBounds | undefined} 已测量的可见范围。
  */
 export function builtinModelBounds(contentVersion, characterId, formId) {
-  if (contentVersion === measuredContentVersion && Object.hasOwn(measures, characterId)) {
+  if (measuredContentVersions.has(contentVersion) && Object.hasOwn(measures, characterId)) {
     const forms = measures[characterId]
     if (Object.hasOwn(forms, formId)) return forms[formId]
   }

@@ -51,7 +51,15 @@ async function writeArchives(source, output, manifest) {
         (await stat(await sourcePath(directory, form.entry))).isFile(),
         'builtin_resources_missing'
       )
-      for (const name of await walk(directory)) {
+      const members = await walk(directory)
+      const annotated = members.includes(form.entry.replace(/\.json$/u, '.performance.json'))
+      if (specs.some((spec) => form.entry === spec.source + '.model3.json'))
+        requireValue(
+          annotated,
+          'builtin_performance_missing',
+          '内置模型缺少动作表情标注：' + form.entry
+        )
+      for (const name of members) {
         const file = form.directory + '/' + name
         files.push(file)
         expandedBytes += (await stat(resourcePath(source, file))).size
@@ -120,6 +128,8 @@ export async function packBuiltinCharacters({ modelsRoot, charactersRoot, output
           refs.Pose,
           refs.UserData,
           refs.DisplayInfo,
+          entry.replace(/\.json$/u, '.performance.json'),
+          ...(model.DSakiko?.MotionAssets ?? []).flatMap((item) => [item.File, item.Sound]),
           ...(refs.Expressions ?? []).map((item) => item.File),
           ...Object.values(refs.Motions ?? {}).flatMap((group) =>
             group.flatMap((item) => [item.File, item.Sound])

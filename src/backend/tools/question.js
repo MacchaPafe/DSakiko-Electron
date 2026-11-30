@@ -5,14 +5,14 @@ export const questionKind = {
     {
       question: {
         ...textParameter,
-        description: '要向对方展示的问题正文。'
+        description: '问答卡片上展示的问题正文，必须用中文撰写，即使角色台词使用其他语言。'
       },
       choices: {
         type: 'array',
         maxItems: 30,
-        items: textParameter,
+        items: { ...textParameter, description: '单个选项的展示文字，必须用中文撰写。' },
         description:
-          '可选的预设候选项列表（最多 30 项）；无论是否提供候选项，对方均可自由输入答案或跳过问题。'
+          '可选的预设候选项列表（最多 30 项）。每个选项都必须用中文撰写，即使角色台词使用其他语言。对方也可自由输入答案或跳过。'
       }
     },
     ['question']

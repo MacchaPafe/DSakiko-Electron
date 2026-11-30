@@ -13,7 +13,7 @@
 | `anthropic-messages`   | `@ai-sdk/anthropic`，官方与兼容服务共享序列化                                                                             |
 | `google-generative-ai` | `@ai-sdk/google` 的 `generateContent` 路径，不使用 Interactions 会话                                                      |
 
-旧的 `chat`、`openai-compatible` 协议别名在读取或保存时归一化为 `chat-completions`。厂商有多个协议时，预设只提供默认接入；用户可自行选择其他协议并填写端点。所有工具均由本地 Agent 执行，不配置服务端工具。
+旧的 `chat`、`openai-compatible` 协议别名在读取或保存时归一化为 `chat-completions`。厂商有多个协议时，预设只提供默认接入；用户可自行选择其他协议并填写端点。官方 DeepSeek Chat Completions 的 `deepseek-flash` 会把对话中的「搜索网页」和「读取网页」分别声明为服务端工具 `deepseek_web_search` 和 `deepseek_read_url`。在发送前同时关闭这两项，即可从新请求的 `tools` 中移除两个声明。「查询天气」由本地工具访问 Open-Meteo，可独立开关。
 
 ```js
 await settings.saveConnection(
@@ -74,10 +74,10 @@ await settings.saveConnection(
 
 同一工具循环完整回传原响应，包含工具前文字和签名；并行工具结果在所有调用之后统一回传。格式修复保留已经产生的响应和工具结果，不重新执行整轮。连接、凭据和生成参数在一轮开始时冻结。
 
-下一轮不保存或重放旧 runtime_controls：
+`Turn.meta.runtimeControls` 保存实际追加的文本、发送位置及已发送配置项的摘要。首轮发送完整配置，正常续聊按项替换。没有配置变化时只追加当轮材料。同一轮的续答共享该文本。跨轮时控制块按当时的位置回放，DeepSeek 官方 Chat Completions 合并到对应输入，其他连接紧随输入发送。旧存档缺失的块不会补造。
 
-- 普通服务仍保留有效的原始推理材料，不因控制消息移除而统一清空。
-- 启用 Claude 前缀绑定规则时，从请求副本中移除历史 thinking/redacted_thinking；本地原始记录不变。
+- 有效的原始协议回放包含工具链和随响应保存的演出更新、格式修复提示。
+- 启用 Claude 前缀绑定规则时仍从请求副本中移除历史 thinking/redacted_thinking，因为系统模板、附件和协议包装也可能改变前缀。
 - 连接、端点或模型改变，或者业务历史被编辑、压缩后，不再复用受影响的原始协议块，改由普通对话和工具记录构建上下文。此处理也会放弃受影响的历史推理连续性。
 - 新旧 SDK、第三方端点可能有额外约束；本实现不做猜测性重试，也不伪造签名。兼容服务应返回所选协议规定的完整字段。
 
@@ -95,4 +95,4 @@ node scripts/manual/check-deepseek.mjs --run-live
 
 脚本只读取仓库根目录 `.env` 的 `DEEPSEEK_API_KEY`，仅访问 DeepSeek 官方端点，最多三次请求；临时连接、密钥文件及测试存档在结束后清理。不输出密钥、HTTP 头或原始 SDK 异常。
 
-2026-10-25 已运行一次：`deepseek-flash`，两轮、三次请求、一次本地工具调用，验证真实推理回传、磁盘 JSON 恢复、第二轮复述工具结果以及控制消息不入历史。OpenAI、Anthropic、Gemini 和其他厂商仅完成离线协议验证，未进行收费 API 实测。
+脚本验证两轮、三次请求和一次合成工具调用。检查真实推理回传、磁盘 JSON 恢复、旧控制块及工具链的前缀、第二轮的人格自称和工具结果，并输出实际缓存用量。

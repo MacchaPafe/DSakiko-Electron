@@ -36,8 +36,14 @@ export async function trimHistory(request, inspect) {
     const turn = request.history[index]
     const abstracts = turn.messages.filter((message) => message.kind === 'abstract')
     const next = request.history.slice()
-    if (abstracts.length) next[index] = { ...turn, messages: abstracts }
+    if (abstracts.length)
+      next[index] = {
+        turnId: turn.turnId,
+        characterContext: turn.characterContext,
+        messages: abstracts
+      }
     else next.splice(index, 1)
+    request.controlsHistoryTrimmed = true
     request.history = next
     removedTurnIds.push(turn.turnId)
     inspection = await inspect(request)

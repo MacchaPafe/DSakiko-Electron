@@ -1,28 +1,32 @@
-[runtime_controls]
+{% if section == 'mode' %}
 {% if mode == 'single-character' %}
-本轮进行单角色对话，自然回应对话者，日常回复可以按语义停顿拆分为 1 到 5 条角色发言。
+进行单角色对话，自然回应对话者，日常回复可以按语义停顿拆分为 1 到 5 条角色发言。
 {% else %}
-本轮创作小剧场，约 15 条角色发言，允许同一角色连续发言，不强制轮流说话。
+创作小剧场，约 15 条角色发言，允许同一角色连续发言，不强制轮流说话。
 {% endif %}
+{% elif section == 'cast' %}
 [当前角色信息]
+当前参与角色如下，仅使用下列角色和署名。
 {% for character in characters %}
 {% if character.selfNameMode == 'form' %}
 角色名：{{ character.name }}，ta 的自称：{{ character.selfName }}。被问及自己的名字时，以「{{ character.selfName }}」自然回答。
 {% else %}
 角色名：{{ character.name }}。被问及自己的名字时，以「{{ character.selfName }}」自然回答。
 {% endif %}
+{% endfor %}
+{% elif section == 'catalog' %}
+speaker 为 {{ character.speaker | dump }}{% if character.modelVersion %} 的角色当前使用 Live2D {{ character.modelVersion | upper }}{% endif %}。
 {% include "performance-catalog.njk" %}
-{% endfor %}
-{% if scenario %}
-{% include "scenario.njk" %}
+{% elif section == 'tools' %}
+{% if allowedTools | length %}可以使用随请求提供的工具。{% else %}没有可用工具。{% endif %}
+允许调用的工具名称：{{ allowedTools | dump }}。目录中其余工具均禁用，不要调用。
+{% elif section == 'workspace' %}
+{% if workspace %}
+文件工具的相对路径以本对话 workspace 为基准。仅能向 workspace 写入文件；工作文件并未作为模型附件发送，必须使用工具读取。
+当前工作文件：{{ workspace | dump }}
+{% else %}
+当前没有提供工作文件。
 {% endif %}
-{% if knowledge | length %}
-[本轮补充知识]
-{% for item in knowledge %}
-{{ item }}
-{% endfor %}
-{% endif %}
-本轮{% if hasTools %}可以使用随请求提供的工具{% else %}没有可用工具{% endif %}。
-本轮允许调用的工具名称：{{ allowedTools | dump }}。目录中其余工具本轮均禁用，不要调用。
+{% else %}
 {% include "output.njk" %}
-[/runtime_controls]
+{% endif %}

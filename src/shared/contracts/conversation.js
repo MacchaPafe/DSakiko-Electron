@@ -104,6 +104,8 @@
  * @property {{ connectionId: string | null, modelId: string, provider: string, protocol: string, endpoint: string }} origin 回传来源；地址仅保存摘要，不含凭据。
  * @property {Array<object>} content 按原顺序保存的 SDK text/reasoning/tool-call 块及允许的 providerOptions。
  * @property {Metadata} providerOptions 消息级协议材料，例如 Completions 的 reasoning_details。
+ * @property {Record<string, string>} [performanceControls] 随本步追加并可原样回放的配置项摘要。
+ * @property {string[]} [promptAdditions] 本次响应前追加的演出变更或格式修复提示，随有效协议历史原样回放。
  * @property {import('../server-web.js').ServerWebActivity} [serverWeb] 对话中展示的服务端网页工具与引用。
  * @property {string} projectionFingerprint 业务片段摘要；编辑台词或调用参数后不复用原始响应。
  * @property {string} contextFingerprint 本轮输入与此前历史摘要；用于检测编辑、压缩和来源变化。
@@ -138,10 +140,20 @@
 /** @typedef {UserMessage | AssistantMessage | ToolResultMessage | AbstractMessage} Message */
 
 /**
- * 只保存脱敏的实际执行材料用于诊断，不据此恢复旧执行或决定重生成配置。
+ * @typedef {object} RuntimeControlsSnapshot
+ * @property {string} text 该轮追加的配置和临时上下文原文，空串表示省略。
+ * @property {'full' | 'partial' | 'inherit'} [mode] 配置的发送方式，旧存档缺失。
+ * @property {string} [reason] 发送完整配置的原因。
+ * @property {Record<string, string>} [sent] 实际发送的持续配置项及其文本摘要。
+ * @property {'input' | 'separate'} placement 控制块是合并到用户输入还是紧跟输入单独发送。
+ */
+
+/**
+ * 保存本轮采用的配置和历史回传材料。重生成时重新解析当前配置。
  * @typedef {object} TurnMeta
  * @property {import('./presentation.js').Scene} [replayScene] 本轮姓名牌、模型与舞台快照，随对话保留资源引用。
- * @property {import('./characters.js').CharacterContext} [characterContext] 该轮全部人物资料快照；恢复历史和压缩后重建使用，不包含临时控制消息。
+ * @property {import('./characters.js').CharacterContext} [characterContext] 该轮人物资料快照，用于历史回放和压缩后重建。
+ * @property {RuntimeControlsSnapshot} [runtimeControls] 原样回放的历史控制块，旧存档可缺失。
  * @property {string | null} requestId 受理去重身份；导入的旧记录可为 null。
  * @property {import('./settings.js').GenerationOptions} generation 本次解析后的生成值，不保存凭据。
  * @property {import('./settings.js').SpeechOptions} speech 本轮固定的自动语音设置。

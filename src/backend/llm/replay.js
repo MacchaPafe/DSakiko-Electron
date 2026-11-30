@@ -104,17 +104,24 @@ export function semanticHistory(turns) {
   }))
 }
 
-/** 本轮输入与此前历史的摘要；临时控制消息另按协议处理，不存入历史。
+/** 本轮输入与此前历史的摘要；没有控制快照的旧轮次保留原散列结构。
  * @param {object[]} history 之前的历史。
  * @param {object|null} context 当时可用的人物资料，导入轮次可能缺失。
  * @param {object | null} user 本轮用户输入；小剧场为 null。
+ * @param {import('../../shared/contracts/conversation.js').RuntimeControlsSnapshot} [runtimeControls] 本轮冻结的控制块。
  * @returns {string} 编辑检测摘要。
  */
-export function turnFingerprint(history, context, user) {
-  return fingerprint([
-    ...semanticHistory(history),
-    ...semanticHistory([{ characterContext: context, messages: user ? [user] : [] }])
-  ])
+export function turnFingerprint(history, context, user, runtimeControls) {
+  const turns = [
+    ...history,
+    { characterContext: context, messages: user ? [user] : [], runtimeControls }
+  ]
+  return fingerprint(
+    semanticHistory(turns).map((turn, index) => {
+      const controls = turns[index].runtimeControls
+      return controls ? { ...turn, runtimeControls: controls } : turn
+    })
+  )
 }
 
 function origin(connection) {
@@ -238,7 +245,7 @@ export function restoreReplay(message, connection, contextFingerprint) {
     saved.contextFingerprint !== contextFingerprint
   )
     return null
-  // 每轮控制消息都被移除，因此官方前缀绑定模型的旧推理必然失效；只过滤发出的副本。
+  // 附件、系统模板与消息包装仍可能改变；无法证明前缀完全相同，只过滤发出的副本。
   const content = requiresStableThinkingPrefix(connection)
     ? saved.content.filter((part) => part.type !== 'reasoning')
     : saved.content

@@ -33,6 +33,7 @@ export const MAX_DIAGNOSTIC_EXPORT_BYTES = 16 * 1024 * 1024
  * @property {number | null} cacheReadTokens 命中缓存的输入 Token。
  * @property {number | null} cacheWriteTokens 新写入缓存的输入 Token。
  * @property {number | null} cacheHitRate 命中率（0–1），总输入无效或缓存读取字段未知时为 null。
+ * @property {{mode: string, fields: string[], reason?: string, performanceUpdate?: string[]}} [runtimeControls] 本轮初始配置及本步追加的演出配置，不含提示词正文。
  * @property {boolean} cacheReported 服务端是否明确返回了有效的缓存读取 Token 数。
  * @property {boolean} hasSnapshot 该步是否仍保留在内存中的完整快照。
  */
@@ -59,7 +60,7 @@ export const MAX_DIAGNOSTIC_EXPORT_BYTES = 16 * 1024 * 1024
  * @property {number} stepIndex 从 1 开始的模型调用序号。
  * @property {object} overview 组装概览（连接、模型、协议、思考参数、工具、世界书、预算与用量）。
  * @property {object} prompt 组装后的 Prompt（System Prompt、runtime_controls 与消息块）。
- * @property {object} outbound 出站请求（已裁剪、脱敏）及各次 HTTP 尝试与响应摘要。
+ * @property {object} outbound 各次 HTTP 尝试的最终请求、实际响应和 SDK 响应摘要（已裁剪、脱敏）。
  */
 
 /**

@@ -27,6 +27,16 @@ const ALLOWED_OUTBOUND_HEADERS = new Set([
   'anthropic-beta',
   'openai-beta'
 ])
+const ALLOWED_RESPONSE_HEADERS = new Set([
+  'content-type',
+  'content-length',
+  'date',
+  'request-id',
+  'x-request-id',
+  'x-ds-request-id',
+  'x-trace-id',
+  'retry-after'
+])
 
 /**
  * 脱敏 URL，移除用户信息、查询字符串和片段。
@@ -36,31 +46,34 @@ const ALLOWED_OUTBOUND_HEADERS = new Set([
 export function sanitizeUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return ''
   try {
-    const parsed = new URL(rawUrl)
-    const stripped = parsed.username || parsed.password || parsed.search || parsed.hash
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}${stripped ? ' [已省略查询与凭据参数]' : ''}`
+    const suffix = ' [已省略查询与凭据参数]'
+    // 传输采集和快照入库都会脱敏，保留同一端点的可比较形式。
+    const masked = rawUrl.endsWith(suffix)
+    const parsed = new URL(masked ? rawUrl.slice(0, -suffix.length) : rawUrl)
+    const stripped = masked || parsed.username || parsed.password || parsed.search || parsed.hash
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}${stripped ? suffix : ''}`
   } catch {
     return '[无效地址已省略]'
   }
 }
 
 /**
- * 过滤并仅保留允许名单内的安全 HTTP 请求头。
- * @param {Record<string, string> | Headers | [string, string][] | null | undefined} headers 原始请求头。
- * @returns {Record<string, string>} 安全请求头对象。
+ * 过滤并仅保留允许名单内的安全 HTTP 头。
+ * @param {Record<string, string> | Headers | [string, string][] | null | undefined} headers 原始 HTTP 头。
+ * @param {{ response?: boolean }} [options] 使用响应头允许名单。
+ * @returns {Record<string, string>} 安全 HTTP 头对象。
  */
-export function sanitizeHeaders(headers) {
+export function sanitizeHeaders(headers, { response = false } = {}) {
   const result = {}
   if (!headers) return result
-  const entries =
-    typeof headers.entries === 'function'
-      ? Array.from(headers.entries())
-      : Array.isArray(headers)
-        ? headers
-        : Object.entries(headers)
+  const entries = Array.isArray(headers)
+    ? headers
+    : typeof headers.entries === 'function'
+      ? headers.entries()
+      : Object.entries(headers)
   for (const [rawKey, rawValue] of entries) {
     const key = String(rawKey).toLowerCase()
-    if (!ALLOWED_OUTBOUND_HEADERS.has(key)) continue
+    if (!(response ? ALLOWED_RESPONSE_HEADERS : ALLOWED_OUTBOUND_HEADERS).has(key)) continue
     result[key] = typeof rawValue === 'string' ? rawValue.slice(0, 256) : String(rawValue)
   }
   return result
@@ -106,7 +119,7 @@ export function sanitizeString(value, secrets = [], maxChars = MAX_STRING_CHARS)
 /**
  * 递归脱敏并裁剪任意结构，生成可安全存储在诊断缓冲中的 JSON 数据。
  * @param {unknown} value 任意值。
- * @param {{ secrets?: string[], maxChars?: number }} [options] 脱敏选项。
+ * @param {{ secrets?: string[], maxChars?: number, maxDepth?: number }} [options] 脱敏选项。
  * @param {number} [depth] 当前递归深度。
  * @returns {unknown} 脱敏后的值。
  */
@@ -120,7 +133,7 @@ export function sanitizeValue(value, options = {}, depth = 0) {
   if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
     return `[已省略二进制数据，${value.byteLength} 字节]`
   }
-  if (depth >= MAX_DEPTH) return '[已省略：超过最大嵌套深度]'
+  if (depth >= (options.maxDepth ?? MAX_DEPTH)) return '[已省略：超过最大嵌套深度]'
 
   if (Array.isArray(value)) {
     const sliced = value
@@ -197,7 +210,8 @@ export function fitStepSnapshot(snapshot, secrets = []) {
     sanitized = {
       overview: sanitizeValue(snapshot.overview, { secrets, maxChars }),
       prompt: sanitizeValue(snapshot.prompt, { secrets, maxChars }),
-      outbound: sanitizeValue(snapshot.outbound, { secrets, maxChars })
+      // HTTP 正文嵌在尝试记录下，包装层不应消耗工具 Schema 和原始响应的数据深度。
+      outbound: sanitizeValue(snapshot.outbound, { secrets, maxChars, maxDepth: MAX_DEPTH + 6 })
     }
     byteSize = Buffer.byteLength(JSON.stringify(sanitized), 'utf8')
     if (byteSize <= MAX_STEP_SNAPSHOT_BYTES) {
@@ -215,7 +229,7 @@ export function fitStepSnapshot(snapshot, secrets = []) {
     },
     outbound: {
       truncated: true,
-      reason: `单步快照超过 ${MAX_STEP_SNAPSHOT_BYTES} 字节上限，出站请求正文已省略`
+      reason: `单步快照超过 ${MAX_STEP_SNAPSHOT_BYTES} 字节上限，请求与响应正文已省略`
     }
   }
   return {

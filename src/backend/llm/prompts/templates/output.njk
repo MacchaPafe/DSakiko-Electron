@@ -1,16 +1,29 @@
-[本轮输出约定]
-lines 每项是一段自然的语义停顿，通常为 1 到 3 句。
+{% if section == 'format' %}
+[台词输出格式]
+lines 每项是一段自然的语义停顿，通常为 1 到 3 句。每条台词都必须提供 emotion，取值为 happiness、sadness、anger、surprise、fear、disgust、like 之一。
+{% elif section == 'speakers' %}
 speaker 需要使用对应角色的台词署名：
 {% for character in characters %}
 - {{ character.name }}：{{ character.speaker | dump }}
 {% endfor %}
-text 是角色台词，使用 {{ language }}，必要的括号描写也使用该语言。使用工具时，可能要求你用其他语言输出信息，请遵守工具的要求。
-{% if translationLanguage %}
-translation 为对应 text 的非空 {{ translationLanguage }} 翻译。
-{% else %}
-本轮无需翻译，请省略 translation 字段。
+{% elif section == 'language' %}
+text 是角色台词，使用{{ languageName }}，必要的括号描写也使用该语言。使用工具时，可能要求你用其他语言输出信息，请遵守工具的要求。
+{% if language != 'Chinese' and 'ask_user' in allowedTools %}
+调用 ask_user 时，问答卡片的 question 和 choices 中每一项都必须用中文编写。用户用其他语言描述的问题或选项，要先译成中文，卡片上只显示译后的文字。例如把「少し待つ」写成「稍等一下」。引导对方作答的角色台词仍使用{{ languageName }}。
 {% endif %}
-每条台词都必须提供 emotion，取值为 happiness、sadness、anger、surprise、fear、disgust、like 之一。
+{% elif section == 'translation' %}
+{% if translationLanguageName %}
+translation 为对应 text 的非空{{ translationLanguageName }}翻译。
+{% else %}
+无需翻译，请省略 translation 字段。
+{% endif %}
+{% elif section == 'performance' %}
+{% if performanceSpeakers | length %}
 {% include "performance-rules.njk" %}
-下面是符合本轮要求的一个示例，内容仅用于说明格式：
+{% else %}
+所有角色均省略 performance 字段。
+{% endif %}
+{% elif section == 'example' %}
+下面是符合当前要求的一个示例，内容仅用于说明格式：
 {{ example }}
+{% endif %}

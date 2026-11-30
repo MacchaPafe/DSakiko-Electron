@@ -143,6 +143,18 @@ async function verifyQuickSetup(builtinDirectory) {
       const capabilities = await backend.characters.resolveCapabilities(id, { formId: form.id })
       expect(capabilities.modelVersion).toBe('v3')
       expect(capabilities.problems).toEqual([])
+      if (builtinDirectory) {
+        const annotations = JSON.parse(
+          await readFile(filename.replace(/\.json$/u, '.performance.json'), 'utf8')
+        )
+        for (const kind of ['motions', 'expressions']) {
+          const sent = Object.fromEntries(
+            capabilities.performances[kind].map(({ id, description }) => [id, description])
+          )
+          expect(Object.keys(sent).length).toBeGreaterThan(0)
+          expect(sent).toEqual(annotations[kind])
+        }
+      }
     }
   }
   await backend.onboarding.finish()

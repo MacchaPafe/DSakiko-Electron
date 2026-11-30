@@ -5,6 +5,7 @@ import path from 'node:path'
 import { extractDiagnosticUsage } from '../../src/backend/diagnostics/usage.js'
 import { DiagnosticsStore } from '../../src/backend/diagnostics/store.js'
 import { fitStepSnapshot, MAX_STEP_SNAPSHOT_BYTES } from '../../src/backend/diagnostics/sanitize.js'
+import { createDiagnosticTransport } from '../../src/backend/diagnostics/transport.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 
 const tempDirs = []
@@ -24,6 +25,69 @@ afterEach(async () => {
     const dir = tempDirs.pop()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+describe('adjacent outbound requests', () => {
+  it('locates changed reasoning and tools, preserves zero hits and stops at capture gaps', async () => {
+    const store = new DiagnosticsStore({
+      readEnabled: async () => true,
+      readShowUsage: async () => true
+    })
+    const chatId = 'prefix-test'
+    await store.setChatCapture(chatId, true)
+    const start = () => store.beginRun({ chatId, connectionId: 'same', modelId: 'model' })
+    async function record(run, reasoning, tools, cacheReadTokens) {
+      const collector = createDiagnosticTransport(async () => new Response(null), true)
+      await collector.fetch('https://example.test/v1/chat/completions?key=private', {
+        body: JSON.stringify({
+          messages: [
+            { role: 'system', content: 'shared' },
+            { role: 'assistant', reasoning_content: reasoning }
+          ],
+          tools
+        })
+      })
+      store.recordStep(run, {
+        phase: 'generation',
+        attempts: 1,
+        status: 'completed',
+        usage: { cacheReadTokens, cacheReported: cacheReadTokens !== null },
+        snapshot: { overview: {}, prompt: {}, outbound: { attempts: collector.attempts } }
+      })
+    }
+    const first = await start()
+    await record(first, 'old', [], 7040)
+    const second = await start()
+    await record(second, 'new', [{ type: 'deepseek_web_search' }], 0)
+    const snapshot = await store.getStepSnapshot(chatId, second.runId, 1)
+    expect(snapshot.outbound.attempts[0].comparison).toMatchObject({
+      previous: { runId: first.runId, stepIndex: 1, attemptIndex: 1 },
+      common: 1,
+      previousCount: 2,
+      currentCount: 2,
+      changedFields: ['tools'],
+      changedMessageFields: ['reasoning_content'],
+      currentCacheReadTokens: 0,
+      cacheReadDelta: -7040
+    })
+    const exported = await store.buildExportPreview(chatId, second.runId, { includeContent: true })
+    expect(JSON.parse(exported.content).run.steps[0].outbound.attempts[0].comparison).toEqual(
+      snapshot.outbound.attempts[0].comparison
+    )
+
+    await store.setChatCapture(chatId, false)
+    const gap = await start()
+    await record(gap, 'gap', [], 100)
+    await store.setChatCapture(chatId, true)
+    const afterGap = await start()
+    await record(afterGap, 'new', [], null)
+    const after = await store.getStepSnapshot(chatId, afterGap.runId, 1)
+    expect(after.outbound.attempts[0].comparison).toMatchObject({
+      previous: { runId: gap.runId },
+      reason: expect.stringContaining('未采集')
+    })
+    expect(after.outbound.attempts[0].comparison.common).toBeUndefined()
+  })
 })
 
 describe('diagnostics usage normalization', () => {
@@ -120,6 +184,109 @@ describe('diagnostics usage normalization', () => {
   })
 })
 
+describe('diagnostics HTTP transport', () => {
+  it('preserves SSE bytes for the SDK and exports safe wire events and request metadata', async () => {
+    const secret = 'sk-example-stream-secret'
+    const content = { content: `中文 ${secret}`, signature: 'opaque-fixture-signature' }
+    const usage = { prompt_tokens: 256, prompt_cache_hit_tokens: 128 }
+    const text = [content, { usage }, '[DONE]']
+      .map((event) => `data: ${event === '[DONE]' ? event : JSON.stringify(event)}\n\n`)
+      .join('')
+    const bytes = new TextEncoder().encode(text)
+    const source = new Response(
+      new ReadableStream({
+        start(controller) {
+          const split = text.indexOf('中文') + 1
+          controller.enqueue(bytes.subarray(0, split))
+          controller.enqueue(bytes.subarray(split))
+          controller.close()
+        }
+      }),
+      {
+        headers: {
+          'content-type': 'text/event-stream',
+          'set-cookie': 'private-cookie=1',
+          'x-request-id': 'stream-request'
+        }
+      }
+    )
+    const collector = createDiagnosticTransport(async () => source, true)
+    const requestBody = {
+      messages: [{ role: 'user', content: '测试' }],
+      tools: [
+        {
+          function: {
+            parameters: {
+              properties: { entries: { type: 'array', items: { type: 'string' } } }
+            }
+          }
+        }
+      ]
+    }
+    const response = await collector.fetch('https://example.test/v1?key=hidden', {
+      headers: { authorization: `Bearer ${secret}` },
+      body: JSON.stringify(requestBody)
+    })
+    expect(await response.text()).toBe(text)
+    collector.finish()
+    const { snapshot } = fitStepSnapshot(
+      { overview: {}, prompt: {}, outbound: { attempts: collector.attempts } },
+      [secret]
+    )
+    const attempt = snapshot.outbound.attempts[0]
+    expect(attempt.requestBody).toEqual(requestBody)
+    expect(attempt.requestMessageDigests).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)])
+    expect(attempt.requestFieldDigests.tools).toMatch(/^[0-9a-f]{64}$/)
+    expect(attempt.responseHeaders).toEqual({
+      'content-type': 'text/event-stream',
+      'x-request-id': 'stream-request'
+    })
+    expect(attempt.responseCapture).toEqual({
+      format: 'sse',
+      bytesRead: bytes.byteLength,
+      complete: true,
+      truncated: false
+    })
+    expect(attempt.responseBody).toEqual({
+      events: [
+        { data: { content: '中文 [已遮盖凭据]', signature: '[已排除敏感字段]' } },
+        { data: { usage } },
+        { data: '[DONE]' }
+      ],
+      omittedEvents: 0
+    })
+    const serialized = JSON.stringify(attempt)
+    expect(serialized).not.toMatch(/private-cookie|key=hidden|opaque-fixture-signature/)
+    expect(serialized).not.toContain(secret)
+  })
+
+  it('retains trailing SSE usage events after exceeding both stream capture limits', async () => {
+    const events = Array.from({ length: 300 }, (_, index) => ({
+      index,
+      text: '测试'.repeat(100)
+    }))
+    const usage = { prompt_tokens: 14400, prompt_cache_hit_tokens: 13952 }
+    const text = [...events, { usage }]
+      .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+      .join('')
+    const collector = createDiagnosticTransport(
+      async () =>
+        new Response(text, {
+          headers: { 'content-type': 'text/event-stream' }
+        }),
+      true
+    )
+    const response = await collector.fetch('https://example.test/v1')
+    expect(await response.text()).toBe(text)
+    collector.finish()
+    const [attempt] = collector.attempts
+    expect(attempt.responseCapture).toMatchObject({ complete: true, truncated: true })
+    expect(attempt.responseBody).toMatchObject({ omittedEvents: 181, headEventCount: 112 })
+    expect(attempt.responseBody.events.at(0).data).toEqual(events[0])
+    expect(attempt.responseBody.events.at(-1).data).toEqual({ usage })
+  })
+})
+
 describe('diagnostics store sanitization, isolation and generation guard', () => {
   it('sanitizes secrets, inline binary payloads, and enforces per-step byte cap', () => {
     const secret = 'sk-super-secret-value-123456'
@@ -135,7 +302,11 @@ describe('diagnostics store sanitization, isolation and generation guard', () =>
         prompt: {
           text: `leak check ${secret}`,
           huge,
-          image: { type: 'image', mediaType: 'image/png', data: 'data:image/png;base64,' + 'B'.repeat(2048) }
+          image: {
+            type: 'image',
+            mediaType: 'image/png',
+            data: 'data:image/png;base64,' + 'B'.repeat(2048)
+          }
         },
         outbound: { attempts: [] }
       },
@@ -391,8 +562,60 @@ describe('fake protocol server end-to-end format_repair verification', () => {
       const step3Snap = await backend.diagnostics.getStepSnapshot(chatId, run.runId, 3)
       expect(step3Snap).toBeTruthy()
       expect(step3Snap.outbound.attempts.length).toBeGreaterThanOrEqual(1)
+      const step1Snap = await backend.diagnostics.getStepSnapshot(chatId, run.runId, 1)
+      expect(
+        step1Snap.outbound.attempts.map(({ status, responseBody }) => [
+          status,
+          Boolean(responseBody)
+        ])
+      ).toEqual([
+        [500, true],
+        [200, true]
+      ])
 
-      // 4. 停止 Fake 服务后再次发送必须明确失败，不得回退到真实模型。
+      expect(step1Snap.outbound.attempts[1].comparison).toMatchObject({
+        previous: { runId: run.runId, stepIndex: 1, attemptIndex: 1 },
+        changedFields: [],
+        cacheReadDelta: null
+      })
+
+      // 4. 下一轮从存档回放上一轮控制块、工具和格式修复提示。
+      const { chat } = await backend.store.load(chatId)
+      const oldControls = chat.turns[0].meta.runtimeControls
+      expect(oldControls.mode).toBe('full')
+      expect(run.steps[0].runtimeControls.reason).toBe('首次生成')
+      await backend.diagnostics.setPendingFakeScenario(chatId, 'cache_sim')
+      const nextId = await backend.conversations.createTurn(
+        chatId,
+        { text: '继续诊断', attachments: [] },
+        { requestId: 'diag-turn-2' }
+      )
+      await state.active?.done
+      const nextRun = (await backend.diagnostics.listChatRuns(chatId)).runs.find(
+        (item) => item.turnId === nextId
+      )
+      const nextSnap = await backend.diagnostics.getStepSnapshot(chatId, nextRun.runId, 1)
+      const oldMessages = step3Snap.outbound.attempts[0].requestBody.messages
+      const nextMessages = nextSnap.outbound.attempts[0].requestBody.messages
+      expect(nextMessages.slice(0, oldMessages.length)).toEqual(oldMessages)
+      const oldDigests = step3Snap.outbound.attempts[0].requestMessageDigests
+      expect(
+        nextSnap.outbound.attempts[0].requestMessageDigests.slice(0, oldDigests.length)
+      ).toEqual(oldDigests)
+      expect(nextSnap.outbound.attempts[0].comparison).toMatchObject({
+        previous: { runId: run.runId, stepIndex: 3, attemptIndex: 1 },
+        previousCount: oldDigests.length,
+        common: oldDigests.length,
+        currentCount: nextMessages.length,
+        previousCacheReadTokens: run.steps[2].cacheReadTokens,
+        currentCacheReadTokens: null,
+        cacheReadDelta: null
+      })
+      expect(nextRun.steps[0].runtimeControls).toEqual(nextSnap.overview.runtimeControls)
+      expect(nextRun.steps[0].runtimeControls.mode).not.toBe('完整发送')
+      expect(nextMessages.at(-1).content).not.toContain('每条台词都必须提供 emotion')
+
+      // 5. 停止 Fake 服务后再次发送必须明确失败，不得回退到真实模型。
       await backend.diagnostics.stopFakeServer()
       await expect(
         backend.conversations.createTurn(

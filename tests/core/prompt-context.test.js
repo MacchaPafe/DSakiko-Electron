@@ -4,6 +4,7 @@ import { characterContext } from '../../src/backend/llm/context.js'
 import { Conversations } from '../../src/backend/conversation/interface.js'
 import { defaultSettings } from '../../src/backend/core/defaults.js'
 import { trimHistory } from '../../src/backend/llm/context-budget.js'
+import { questionTool } from '../../src/backend/tools/question.js'
 
 function request(version = 'v2', formId = 'black') {
   const forms = [
@@ -141,7 +142,7 @@ function example(messages) {
   )
 }
 
-test('固定 system；仅注入当前人格，同人格不重复资料，切换人格追加覆盖；控制消息仅本轮末尾出现', async () => {
+test('固定 system 与人格更新位置；旧存档缺失的控制块不会重建', async () => {
   const black = request()
   const first = await agent.messages(black)
   expect(contextMessages(first)).toHaveLength(1)
@@ -348,7 +349,10 @@ test('人物编辑追加完整更新，压缩和存档恢复后仍保留最新�
       },
       {
         id: 'b',
-        meta: { characterContext: characterContext(changed) },
+        meta: {
+          characterContext: characterContext(changed),
+          runtimeControls: { text: '被累计摘要覆盖的旧控制块', placement: 'separate' }
+        },
         messages: [{ id: 'summary', kind: 'abstract', text: '累计记忆' }]
       }
     ]
@@ -363,6 +367,7 @@ test('人物编辑追加完整更新，压缩和存档恢复后仍保留最新�
   expect(restored[0].content).toContain('更新后的白祥设定')
   expect(restored[0].content).not.toContain(replacementNotice)
   expect(JSON.stringify(restored)).not.toContain('之前')
+  expect(JSON.stringify(restored)).not.toContain('被累计摘要覆盖的旧控制块')
 })
 
 test('示例遵守实际翻译和 v2/v3 协议；角色名称映射到冻结的内部身份', async () => {
@@ -408,6 +413,32 @@ test('示例遵守实际翻译和 v2/v3 协议；角色名称映射到冻结的�
   })
 })
 
+test('日语台词的提示单独约束已启用的 ask_user 中文参数', () => {
+  const input = request()
+  const instruction = '问答卡片的 question 和 choices 中每一项都必须用中文编写'
+  expect(agent.runtimeControls(input).text).not.toContain(instruction)
+
+  const { definition } = questionTool()
+  const { question, choices } = definition.parametersSchema.properties
+  expect(question.description).toContain('必须用中文')
+  expect(choices.description).toContain('必须用中文')
+  expect(choices.items.description).toContain('必须用中文')
+
+  input.tools = [definition]
+  const controls = agent.runtimeControls(input).text
+  expect(controls).toContain(instruction)
+  expect(controls).toContain('text 是角色台词，使用日语')
+  expect(controls).toContain('引导对方作答的角色台词仍使用日语')
+  expect(controls).toContain('translation 为对应 text 的非空中文翻译')
+
+  input.options.language = 'Chinese'
+  input.options.translationLanguage = null
+  const chinese = agent.runtimeControls(input).text
+  expect(chinese).toContain('text 是角色台词，使用中文')
+  expect(chinese).toContain('无需翻译，请省略 translation 字段')
+  expect(chinese).not.toContain(instruction)
+})
+
 test('V3 分别将省略或留空的动作和表情处理为 auto', async () => {
   const input = request('v3')
   const messages = await agent.messages(input)
@@ -450,7 +481,7 @@ test('同场按人格自我介绍，重名时限定署名，输出能定位到�
   expect(contextMessages(messages)[0].content).toContain('### 祥子（白祥）')
   const controls = messages.at(-1).content
   expect(controls).toContain('ta 的自称：白祥。被问及自己的名字时，以「白祥」自然回答。')
-  const outputRules = controls.split('[本轮输出约定]')[1]
+  const outputRules = controls.split('[台词输出格式]')[1]
   expect(outputRules).toContain('- 祥子："祥子（白祥）"')
   expect(outputRules).toContain('- 另一位角色："另一位角色（白祥）"')
   expect(outputRules).toContain(
@@ -523,8 +554,8 @@ test('小剧场可以混用 v2/v3，逐角色决定输出字段，示例可通�
   expect(controls).toContain('约 15 条')
   expect(controls).toContain('放学后的练习室')
   expect(controls).toContain('简洁')
-  expect(controls.match(/\[本轮输出约定\]/g)).toHaveLength(1)
-  expect(controls.indexOf('motions：')).toBeLessThan(controls.indexOf('[本轮输出约定]'))
+  expect(controls.match(/\[台词输出格式\]/g)).toHaveLength(1)
+  expect(controls.indexOf('motions：')).toBeLessThan(controls.indexOf('[台词输出格式]'))
   expect(controls).toContain('每条台词都必须提供 emotion')
   expect(controls).toContain('当 speaker 名称为 ["爱音"] 时，可以填写 performance。')
   const output = example(messages)
@@ -551,7 +582,64 @@ test('小剧场可以混用 v2/v3，逐角色决定输出字段，示例可通�
   expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
 
   input.characters[0].modelVersion = 'v3'
-  const bothV3 = agent.controls(input)
+  const bothV3 = agent.runtimeControls(input).text
   expect(bothV3).toContain('当 speaker 名称为 ["祥子","爱音"] 时，可以填写 performance。')
   expect(bothV3.match(/可以填写 performance/g)).toHaveLength(1)
+})
+
+test('定时提醒沿用完整配置，仅追加提醒和本轮时间，清空设置时显式替换', async () => {
+  const input = request('v3')
+  input.deepseek = { native: [] }
+  input.tools = [{ name: 'get_weather' }, { name: 'create_reminder' }]
+  input.workspaceFiles = []
+  input.supplementalContext = ['当前时间 00:46:03']
+  const first = agent.runtimeControls(input)
+  const original = await agent.messages(input)
+  input.history = [{ ...turn(input, input.input.message.text), runtimeControls: first }]
+  input.input.message.text = '[scheduled_reminder] 出门前再看一眼天气'
+  input.supplementalContext = ['当前时间 00:46:23']
+  expect(agent.runtimeControls(input)).toMatchObject({ mode: 'inherit', sent: {} })
+  const messages = await agent.messages(input)
+  expect(messages.slice(0, original.length)).toEqual(original)
+  expect(messages.at(-1).content.map((part) => part.text)).toEqual([
+    input.input.message.text,
+    '[turn_context]\n当前时间 00:46:23\n[/turn_context]'
+  ])
+
+  input.tools = []
+  input.options.translationLanguage = null
+  const changed = agent.runtimeControls(input)
+  expect(Object.keys(changed.sent)).toEqual(['tools', 'translation', 'example'])
+  expect(changed.text).toContain('允许调用的工具名称：[]')
+  expect(changed.text).toContain('请省略 translation 字段')
+  expect(changed.text).not.toContain('motions：')
+  expect(changed.text).not.toContain('每条台词都必须提供 emotion')
+})
+
+test('按可见历史恢复配置，分叉、裁剪和旧存档均使用当前分支的设置', async () => {
+  const input = request('v3')
+  const full = { ...turn(input), runtimeControls: agent.runtimeControls(input) }
+  input.history = [full]
+  input.options.translationLanguage = null
+  const partial = { ...turn(input), runtimeControls: agent.runtimeControls(input) }
+  input.history = [full, partial]
+  expect(agent.runtimeControls(input)).toMatchObject({ text: '', mode: 'inherit' })
+  input.history = [full]
+  expect(agent.runtimeControls(input).sent).toEqual(partial.runtimeControls.sent)
+  input.history = [partial]
+  input.controlsHistoryTrimmed = true
+  const recovered = agent.runtimeControls(input)
+  expect(recovered).toMatchObject({ mode: 'full', reason: '历史裁剪后配置不全' })
+  expect(recovered.text).toContain('motions：')
+  input.history.push({ ...turn(input), runtimeControls: recovered })
+  expect(agent.runtimeControls(input).mode).toBe('inherit')
+  input.controlsHistoryTrimmed = false
+  input.history = [
+    { ...turn(input), runtimeControls: { placement: 'separate', text: '旧配置原文' } }
+  ]
+  const legacy = await agent.messages(input)
+  expect(legacy.map((item) => item.content)).toContain('旧配置原文')
+  expect(agent.runtimeControls(input)).toMatchObject({ mode: 'full', reason: '旧记录首次续聊' })
+  input.history = [{ ...turn(input), messages: [{ kind: 'abstract', text: '使用日语' }] }]
+  expect(agent.runtimeControls(input)).toMatchObject({ mode: 'full', reason: '历史摘要后配置不全' })
 })

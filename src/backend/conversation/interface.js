@@ -662,7 +662,7 @@ export class Conversations {
   /**
    * 从对话历史中提取供模型请求使用的上下文消息列表（若历史中存在压缩摘要，则自动从最后一条有效摘要处开始截取）。
    * @param {import('../../shared/contracts/conversation.js').Chat} chat 对话数据。
-   * @returns {import('../llm/interface.js').ProjectedTurn[]} 供模型读取的历史轮次列表。
+   * @returns {import('../llm/interface.js').ContextTurn[]} 供模型读取的历史轮次列表。
    */
   history(chat) {
     let result = []
@@ -718,18 +718,22 @@ export class Conversations {
             outcome: copy(message.outcome)
           })
       }
-      if (messages.length)
+      if (messages.length) {
+        const originalInputRetained = messages[0].kind !== 'abstract'
+        const runtimeControls = originalInputRetained ? turn.meta.runtimeControls : undefined
         result.push({
           turnId: turn.id,
           reminder: turn.meta.extensions?.deepseekReminder,
           ...(turn.input?.kind === 'scenario' &&
-          turn.meta.extensions?.deepseekReminder &&
-          !messages.some((message) => message.kind === 'abstract')
+          originalInputRetained &&
+          (runtimeControls || turn.meta.extensions?.deepseekReminder)
             ? { scenario: turn.meta.scenario ?? {} }
             : {}),
+          ...(runtimeControls && { runtimeControls: copy(runtimeControls) }),
           characterContext: copy(turn.meta.characterContext ?? null),
           messages
         })
+      }
     }
     return result
   }
@@ -954,13 +958,8 @@ export class Conversations {
         scenario: copy(chat.meta.settings.scenario),
         options: resolvedOptions,
         connection,
-        supplementalContext:
-          hasFileTools || workspaceFiles.length > 0
-            ? [
-                '文件工具的相对路径以本对话 workspace 为基准。仅能向 workspace 写入文件；工作文件并未作为模型附件发送，必须使用工具读取。',
-                '当前工作文件：' + JSON.stringify(workspaceFiles)
-              ]
-            : [],
+        workspaceFiles: hasFileTools || workspaceFiles.length ? workspaceFiles : null,
+        supplementalContext: [],
         tools,
         toolDefinitions: definitions.filter((definition) => !excluded.has(definition.name))
       }
@@ -1170,6 +1169,8 @@ export class Conversations {
       const turnId = uuid()
       fakeSession?.controller.signal.throwIfAborted()
       prepared.request.turnId = turnId
+      const runtimeControls = this.agent.runtimeControls?.(prepared.request)
+      if (runtimeControls) prepared.request.runtimeControls = runtimeControls
       this.diagnostics?.attachTurn(diagHandle, turnId)
       const storedGeneration = prepared.fakeBinding
         ? { ...copy(prepared.generation), connectionId: undefined, modelId: undefined }
@@ -1184,6 +1185,7 @@ export class Conversations {
           scenario: copy(candidate.meta.settings.scenario),
           characters: copy(candidate.meta.settings.characters),
           characterContext: characterContext(prepared.request),
+          ...(runtimeControls && { runtimeControls }),
           replayScene: { ...copy(prepared.scene), background: null },
           tools: prepared.request.tools.map((tool) => tool.name),
           worldbook: null,

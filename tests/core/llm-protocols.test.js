@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { configureDeepSeek } from '../../src/backend/llm/deepseek-chat.js'
 import { configureChatGPTSearch } from '../../src/backend/llm/chatgpt-responses.js'
@@ -53,7 +54,7 @@ test.each(['https://api.deepseek.com', 'https://api.deepseek.com/v1'])(
     )
     const transport = vi.fn(async () => json(completion({ content: answer })))
     const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch: transport })
-    const { turn, observer } = recorder(request)
+    const { turn, observer } = recorder(request, agent)
     await expect(agent.run(request, observer)).resolves.toMatchObject({ status: 'completed' })
     expect(transport).toHaveBeenCalledTimes(1)
     const [url, init] = transport.mock.calls[0]
@@ -122,11 +123,11 @@ test('禁用后工具报文不变，调用被拒绝且无副作用，并交付�
       )
     }
   })
-  const enabled = recorder(input)
+  const enabled = recorder(input, agent)
   await agent.run(input, enabled.observer)
   expect(execute).toHaveBeenCalledTimes(1)
   input.tools = []
-  const disabled = recorder(input)
+  const disabled = recorder(input, agent)
   await agent.run(input, disabled.observer)
   expect(execute).toHaveBeenCalledTimes(1)
   expect(requests[0].tools).toEqual(requests[2].tools)
@@ -159,7 +160,7 @@ test('工具结果令本轮超限时不发第二次请求，不重跑工具，�
   const initial = await agent.inspectContext(input)
   input.connection.capabilities.contextTokens =
     initial.estimatedInputTokens + initial.reservedOutputTokens + 300
-  const saved = recorder(input)
+  const saved = recorder(input, agent)
   await expect(agent.run(input, saved.observer)).rejects.toHaveProperty(
     'problem.code',
     'context_over_budget'
@@ -198,15 +199,29 @@ test('官方联网保留用户链接、日期和网页签名，下一轮无需�
     }
   ]
   const bodies = []
+  const snapshots = []
+  req.diagnostics = {
+    captureEnabled: true,
+    recordStep: ({ snapshot }) => snapshots.push(snapshot)
+  }
+  const wireResponse = completion({
+    content: answer,
+    title: '示例标题',
+    server_tool_calls: signature
+  })
+  let wireRequestDigest
   const agent = new Agent({
     credential: () => 'fixture',
     assets: {},
     fetch: async (_, init) => {
       bodies.push(JSON.parse(init.body))
-      return json(completion({ content: answer, title: '示例标题', server_tool_calls: signature }))
+      wireRequestDigest = createHash('sha256').update(init.body).digest('hex')
+      const response = json(wireResponse)
+      response.headers.set('x-ds-request-id', 'fixture-wire-id')
+      return response
     }
   })
-  const original = recorder(req)
+  const original = recorder(req, agent)
   const updates = []
   const onResponse = async (update) => {
     updates.push(update)
@@ -223,6 +238,13 @@ test('官方联网保留用户链接、日期和网页签名，下一轮无需�
     content: expect.stringContaining('https://example.org/article')
   })
   expect(bodies[0].title).toEqual({ enabled: true })
+  expect(snapshots[0].outbound.attempts[0]).toMatchObject({
+    requestBody: bodies[0],
+    requestBodySha256: wireRequestDigest,
+    responseHeaders: { 'x-ds-request-id': 'fixture-wire-id' },
+    responseCapture: { format: 'json', complete: true, truncated: false },
+    responseBody: wireResponse
+  })
   expect(updates[0].title).toBe('示例标题')
   expect(updates[0].protocol.providerOptions.deepseek.server_tool_calls).toEqual(signature)
   expect(updates[0].protocol.serverWeb.calls[0]).toMatchObject({
@@ -239,7 +261,7 @@ test('官方联网保留用户链接、日期和网页签名，下一轮无需�
   }))
   configureDeepSeek(req, chat)
   req.input.message = { ...req.input.message, text: '上一页是什么？' }
-  await agent.run(req, recorder(req).observer)
+  await agent.run(req, recorder(req, agent).observer)
   expect(bodies[1].title).toBeUndefined()
   expect(bodies[1].messages.find((m) => m.role === 'assistant').server_tool_calls).toEqual(
     signature
@@ -320,7 +342,7 @@ test.each([false, true])('ChatGPT 搜索与本地函数同轮协作（搜索单�
     return new Response(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''))
   })
   const agent = new Agent({ credential: () => async () => 'fixture', assets: {}, fetch: transport })
-  const { turn, observer } = recorder(request)
+  const { turn, observer } = recorder(request, agent)
   await expect(agent.run(request, observer)).resolves.toMatchObject({ status: 'completed' })
   expect(transport).toHaveBeenCalledTimes(split ? 3 : 2)
   const bodies = transport.mock.calls.map(([, options]) => JSON.parse(options.body))
@@ -395,11 +417,14 @@ test('ChatGPT 拒绝原生搜索时返回具体原因且不切换博查', async 
     Response.json({ error: { code: 'unsupported_value', param: 'tools[1].type' } }, { status: 400 })
   )
   const agent = new Agent({ credential: () => async () => 'fixture', assets: {}, fetch: transport })
-  await expect(agent.run(request, recorder(request).observer)).rejects.toHaveProperty('problem', {
-    code: 'web_search_unsupported',
-    message: '当前 ChatGPT 订阅模型不支持原生网页搜索。',
-    retryable: false
-  })
+  await expect(agent.run(request, recorder(request, agent).observer)).rejects.toHaveProperty(
+    'problem',
+    {
+      code: 'web_search_unsupported',
+      message: '当前 ChatGPT 订阅模型不支持原生网页搜索。',
+      retryable: false
+    }
+  )
   expect(transport).toHaveBeenCalledOnce()
   expect(localSearch).not.toHaveBeenCalled()
 })
@@ -419,8 +444,8 @@ test('ChatGPT 流未确认完成时不接受已经收到的原生搜索结果', 
         }) +
         '\n\n'
     )
-  const { turn, observer } = recorder(request)
   const agent = new Agent({ credential: () => async () => 'fixture', assets: {}, fetch: transport })
+  const { turn, observer } = recorder(request, agent)
   await expect(agent.run(request, observer)).rejects.toHaveProperty(
     'problem.code',
     'incomplete_response'
@@ -491,10 +516,11 @@ function requestFor(provider, protocol, modelId) {
   }
 }
 
-function recorder(request) {
+function recorder(request, agent) {
   const turn = {
     turnId: request.turnId,
     characterContext: characterContext(request),
+    runtimeControls: agent.runtimeControls(request),
     messages: [structuredClone(request.input.message)]
   }
   return {
@@ -535,6 +561,92 @@ function completion(message) {
     usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
   }
 }
+
+test('DeepSeek 原样回放旧控制块、工具链与追加提示，第三轮保持第二轮前缀', async () => {
+  const requests = []
+  const replies = [
+    {
+      content: '',
+      reasoning_content: '需要查询。',
+      tool_calls: [
+        { id: 'one', type: 'function', function: { name: 'echo', arguments: '{"value":"ok"}' } }
+      ]
+    },
+    { content: '需要修复的台词', reasoning_content: '已取到结果。' },
+    { content: answer, reasoning_content: '已修复。' },
+    ...Array(2).fill({
+      content: JSON.stringify({
+        lines: [{ speaker: '新人格', text: '叫我新人格。', emotion: 'happiness' }]
+      }),
+      reasoning_content: '本轮使用新自称。'
+    })
+  ]
+  const agent = new Agent({
+    credential: () => 'fixture',
+    assets: {},
+    fetch: async (_, init) => {
+      requests.push(JSON.parse(init.body))
+      return json(completion(replies[requests.length - 1]))
+    }
+  })
+  const first = requestFor('deepseek', 'chat-completions', 'deepseek-flash')
+  first.connection.baseUrl = 'https://api.deepseek.com/v1'
+  const chat = { mode: first.mode, turns: [], meta: { extensions: { manualTitle: true } } }
+  configureDeepSeek(first, chat)
+  const original = recorder(first, agent)
+  await agent.run(first, {
+    ...original.observer,
+    readPerformanceCapabilities: async () =>
+      requests.length === 1 ? [{ ...first.characters[0], modelVersion: 'v3' }] : []
+  })
+  const firstControl = original.turn.runtimeControls.text
+  expect(firstControl).not.toContain('历史轮次的控制块')
+  for (const { messages } of requests) expect(messages[2].content).toContain(firstControl)
+  expect(requests[1].messages.at(-1).content).toContain('[performance_update]')
+  expect(requests[2].messages.at(-1).content).toContain('上一响应的台词格式有误')
+
+  // 工具续写时已经回传的服装目录可以继承。切换连接后该追加提示不再回放，必须补发。
+  const afterChange = {
+    ...first,
+    history: [original.turn],
+    characters: [{ ...first.characters[0], modelVersion: 'v3' }]
+  }
+  expect(agent.runtimeControls(afterChange)).toMatchObject({ mode: 'inherit', sent: {} })
+  const otherConnection = {
+    ...afterChange,
+    connection: { ...first.connection, connectionId: 'other' }
+  }
+  expect(Object.keys(agent.runtimeControls(otherConnection).sent)).toContain('catalog:0')
+
+  const second = {
+    ...first,
+    turnId: 'turn-2',
+    history: JSON.parse(JSON.stringify([original.turn])),
+    input: { kind: 'message', message: { ...first.input.message, text: '现在叫什么？' } },
+    characters: [
+      { ...first.characters[0], formId: 'new', displayName: '新人格', selfNameMode: 'form' }
+    ]
+  }
+  const replay = recorder(second, agent)
+  await agent.run(second, replay.observer)
+  expect(requests[3].messages.slice(0, requests[2].messages.length)).toEqual(requests[2].messages)
+  expect(requests[3].messages.at(-1).content).toContain(replay.turn.runtimeControls.text)
+  expect(replay.turn.runtimeControls.mode).toBe('partial')
+  expect(replay.turn.runtimeControls.text).not.toContain('允许调用的工具名称')
+  expect(replay.turn.messages.at(-1).parts.at(-1).lines[0]).toMatchObject({
+    speakerLabel: '新人格',
+    text: '叫我新人格。'
+  })
+
+  const third = {
+    ...second,
+    turnId: 'turn-3',
+    history: JSON.parse(JSON.stringify([original.turn, replay.turn])),
+    input: { kind: 'message', message: { ...second.input.message, text: '再说一遍。' } }
+  }
+  await agent.run(third, recorder(third, agent).observer)
+  expect(requests[4].messages.slice(0, requests[3].messages.length)).toEqual(requests[3].messages)
+})
 
 const cases = [
   {
@@ -759,26 +871,28 @@ for (const scenario of cases)
       }
     })
     const request = requestFor(scenario.provider, scenario.protocol, scenario.model)
-    const { turn, observer } = recorder(request)
+    const { turn, observer } = recorder(request, agent)
     expect((await agent.run(request, observer)).status).toBe('completed')
     expect(requests).toHaveLength(2)
     scenario.verify(requests[1].body)
     expect(JSON.stringify(turn)).not.toContain('test-secret')
-    expect(JSON.stringify(turn)).not.toContain('[runtime_controls]')
+    expect(turn.runtimeControls.text).toMatch(/^\[runtime_controls\]/)
     const restored = JSON.parse(JSON.stringify(turn))
     const next = {
       ...request,
       history: [restored],
       input: { kind: 'message', message: { ...request.input.message, text: '下一轮' } }
     }
-    await agent.run(next, recorder(next).observer)
+    await agent.run(next, recorder(next, agent).observer)
     scenario.verify(requests[2].body)
     const nextMessages = await agent.messages(next)
-    expect(
-      nextMessages.filter(
+    const controls = nextMessages
+      .filter(
         (item) => typeof item.content === 'string' && item.content.startsWith('[runtime_controls]')
       )
-    ).toHaveLength(1)
+      .map((item) => item.content)
+    expect(controls).toEqual([turn.runtimeControls.text])
+    expect(agent.runtimeControls(next)).toMatchObject({ mode: 'inherit', text: '', sent: {} })
     const original = restored.messages.find((item) => item.kind === 'assistant')
     if (scenario.provider === 'anthropic-compatible') {
       next.connection = { ...next.connection, behavior: 'anthropic' }
@@ -865,7 +979,7 @@ test('格式修复保留上一响应，不重复执行工具；摘要不包含�
     }
   })
   const request = requestFor('openai-compatible', 'chat-completions', 'test')
-  const { turn, observer } = recorder(request)
+  const { turn, observer } = recorder(request, agent)
   await agent.run(request, observer)
   expect(requests[1].messages.at(-2).content[0].text).toBe('不是 JSON')
   await agent.compress({ ...request, history: [turn] })

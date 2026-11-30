@@ -3,6 +3,12 @@ import { characterContext, dialogueProjection, speakerNames } from './context.js
 import { fileURLToPath } from 'node:url'
 import nunjucks from 'nunjucks'
 import Ajv from 'ajv'
+import {
+  controlSections,
+  describeControls,
+  prepareRuntimeControls,
+  sentDigests
+} from './runtime-controls.js'
 import { nativeRequest } from './deepseek-chat.js'
 import { chatGPTWebActivity, chatGPTWebSearchTool } from './chatgpt-responses.js'
 import { deepSeekWebActivity } from '../../shared/server-web.js'
@@ -22,56 +28,7 @@ import {
 } from './replay.js'
 import { uuid, copy, requireValue, failure, problem, fingerprint } from '../core/support.js'
 import { extractDiagnosticUsage } from '../diagnostics/usage.js'
-import { sanitizeHeaders, sanitizeUrl } from '../diagnostics/sanitize.js'
-
-/**
- * 包装底层 fetch 传输以记录单 Step 内各次 HTTP attempt 的出站载荷、状态码与原始响应 JSON。
- * 仅在开发者诊断激活或需要解析原始 usage 时介入，不影响普通请求流。
- */
-function wrapDiagnosticTransport(baseTransport, collector) {
-  return async (url, init = {}) => {
-    const attemptIndex = collector.attempts.length + 1
-    const startedAt = Date.now()
-    let parsedRequestBody = null
-    if (typeof init.body === 'string') {
-      try {
-        parsedRequestBody = JSON.parse(init.body)
-      } catch {
-        parsedRequestBody = init.body
-      }
-    }
-    const record = {
-      attemptIndex,
-      method: init.method ?? 'POST',
-      url: sanitizeUrl(String(url)),
-      headers: sanitizeHeaders(init.headers),
-      requestBody: collector.captureBody ? parsedRequestBody : undefined,
-      status: null,
-      durationMs: 0,
-      error: null
-    }
-    collector.attempts.push(record)
-    try {
-      const response = await baseTransport(url, init)
-      record.status = response.status
-      record.durationMs = Date.now() - startedAt
-      const contentType = response.headers?.get?.('content-type') ?? ''
-      if (contentType.includes('json')) {
-        try {
-          const rawJson = await response.clone().json()
-          collector.lastRawBody = rawJson
-        } catch {
-          // 非标准 JSON 响应交由上层 SDK 自行处理，不影响主流程。
-        }
-      }
-      return response
-    } catch (error) {
-      record.durationMs = Date.now() - startedAt
-      record.error = error?.problem?.code ?? error?.name ?? 'network_error'
-      throw error
-    }
-  }
-}
+import { createDiagnosticTransport } from '../diagnostics/transport.js'
 
 class PromptTemplateLoader extends nunjucks.FileSystemLoader {
   getSource(name) {
@@ -116,6 +73,9 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
  * @typedef {object} ContextTurn
  * @property {string} turnId 轮次 ID。
  * @property {import('./context.js').CharacterContext | null} [characterContext] 该轮人物资料。
+ * @property {import('../../shared/contracts/conversation.js').RuntimeControlsSnapshot} [runtimeControls] 该轮原始控制块。
+ * @property {import('../../shared/contracts/settings.js').ScenarioSettings} [scenario] 无手动输入的情景。
+ * @property {string | null} [reminder] DeepSeek 用户元信息。
  * @property {ContextMessage[]} messages 该轮次内的有序消息列表。
  */
 
@@ -152,10 +112,12 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
  * @property {import('../../shared/contracts/settings.js').ScenarioSettings | null} scenario 小剧场情景设定。
  * @property {ResolvedGenerationOptions} options 本轮使用的生成参数配置。
  * @property {import('../../shared/contracts/models.js').ResolvedModelConnection} connection 本轮使用的模型连接与能力快照。
+ * @property {string[] | null} [workspaceFiles] 向模型说明的当前工作文件列表。
  * @property {string[]} supplementalContext 额外补充到本轮控制消息中的背景知识列表。
  * @property {import('../../shared/contracts/tools.js').AgentTool[]} tools 本轮允许模型调用的工具列表。
  * @property {import('../../shared/contracts/tools.js').ToolDefinition[]} [toolDefinitions] 固定能力目录；声明存在不代表本轮获准执行。
  * @property {boolean} [chatgptWebSearch] 本轮选择 ChatGPT 订阅的原生搜索。
+ * @property {import('../../shared/contracts/conversation.js').RuntimeControlsSnapshot} [runtimeControls] 受理时冻结的本轮控制块。
  */
 
 /**
@@ -316,77 +278,40 @@ export class Agent {
     return this.templates.render('system.njk', { mode })
   }
 
-  /** 生成控制消息，即向模型说明本轮该如何回复的消息。
-   * 控制消息只存在于请求尾部，只会在当前轮次中存在，不会写入历史中。 */
-  controls(request) {
-    const characters = speakerNames(request.characters)
-    const performanceSpeakers = characters
-      .filter(({ modelVersion }) => modelVersion === 'v3')
-      .map(({ speaker }) => speaker)
-    const { language, translationLanguage } = request.options
-    const examples = characters.map((character) => {
-      const greeting = { Japanese: 'また会えて嬉しい。', Chinese: '很高兴又见到你。' }
-      const line = {
-        speaker: character.speaker,
-        text: greeting[language] ?? greeting.Chinese,
-        ...(translationLanguage
-          ? { translation: greeting[translationLanguage] ?? greeting.Chinese }
-          : {}),
-        emotion: 'happiness'
-      }
-      if (character.modelVersion === 'v3') line.performance = { motion: 'auto', expression: 'auto' }
-      return line
-    })
-    return this.templates.render('runtime-controls.njk', {
-      mode: request.mode,
-      characters,
-      performanceSpeakers,
-      language,
-      translationLanguage,
-      scenario: request.scenario,
-      knowledge: request.supplementalContext,
-      hasTools: Boolean(
-        request.tools.length || request.deepseek?.native.length || request.chatgptWebSearch
-      ),
-      allowedTools: [
-        ...request.tools.map((tool) => tool.name),
-        ...(request.deepseek?.native ?? []),
-        ...(request.chatgptWebSearch ? ['web_search'] : [])
-      ].sort(),
-      example: JSON.stringify({ lines: examples })
-    })
+  /** 根据可见历史冻结配置差分及其协议位置。 */
+  runtimeControls(request) {
+    return prepareRuntimeControls(this.templates, request)
   }
 
-  /**
-   * 对已发送的请求只追加变更说明，并用该步骤发出的目录校验其最终台词。
-   * @param {GenerationRequest} request 当前轮次的内部请求副本。
-   * @param {import('ai').ModelMessage[]} messages 当前的消息序列。
-   * @param {AgentPerformance[]} latest 对话发布的最新服装能力。
-   * @returns {void}
-   */
-  refreshPerformance(request, messages, latest) {
+  /** 按轮初相同的配置项生成演出更新，使下一轮可以继承实际回放的目录和示例。 */
+  refreshPerformance(request, latest) {
     if (!latest.length) return
-    const changedIds = new Set()
-    request.characters = request.characters.map((character) => {
-      const update = latest.find(({ id }) => id === character.id)
-      if (
-        !update ||
-        (character.modelVersion === update.modelVersion &&
-          fingerprint(character.performances) === fingerprint(update.performances))
+    const changed = latest.filter((update) => {
+      const character = request.characters.find((item) => item.id === update.id)
+      return (
+        character &&
+        (character.modelVersion !== update.modelVersion ||
+          fingerprint(character.performances) !== fingerprint(update.performances))
       )
-        return character
-      changedIds.add(character.id)
-      return { ...character, ...update }
     })
-    if (!changedIds.size) return
-    const characters = speakerNames(request.characters).filter(({ id }) => changedIds.has(id))
-    const performanceSpeakers = characters
-      .filter(({ modelVersion }) => modelVersion === 'v3')
-      .map(({ speaker }) => speaker)
-    messages.push({
-      role: 'user',
-      content: this.templates.render('performance-update.njk', { characters, performanceSpeakers })
-    })
+    if (!changed.length) return
+    const before = sentDigests(controlSections(this.templates, request))
+    request.characters = request.characters.map((character) => ({
+      ...character,
+      ...changed.find((item) => item.id === character.id)
+    }))
+    const sections = controlSections(this.templates, request).filter(
+      ({ key, digest }) => before[key] !== digest
+    )
+    if (!sections.length) return
+    return {
+      text: this.templates
+        .render('performance-update.njk', {
+          sections: sections.map((item) => item.text).join('\n')
+        })
+        .trim(),
+      sent: sentDigests(sections)
+    }
   }
 
   /**
@@ -395,6 +320,15 @@ export class Agent {
   async messages(request, inspect = false, signal) {
     const messages = []
     const currentContext = characterContext(request)
+    const appendInput = (content, controls, reminder) => {
+      if (controls?.text && controls.placement === 'input')
+        content = Array.isArray(content)
+          ? [...content, { type: 'text', text: controls.text }]
+          : content + '\n\n' + controls.text
+      messages.push({ role: 'user', content, ...(reminder && { nativeMetadata: { reminder } }) })
+      if (controls?.text && controls.placement === 'separate')
+        messages.push({ role: 'user', content: controls.text })
+    }
     let previousContext = null
     function sameContext(left, right) {
       return JSON.stringify(left) === JSON.stringify(right)
@@ -428,29 +362,31 @@ export class Agent {
       const contextFingerprint = turnFingerprint(
         request.history.slice(0, turnIndex),
         context,
-        turn.messages.find((message) => message.kind === 'user') ?? null
+        turn.messages.find((message) => message.kind === 'user') ?? null,
+        turn.runtimeControls
       )
       if (turn.characterContext) appendContext(context)
-      if (request.deepseek && turn.scenario && turn.reminder)
-        messages.push({
-          role: 'user',
-          nativeMetadata: { reminder: turn.reminder },
-          content: await this.scenarioContent(turn.scenario, request, inspect, signal)
-        })
+      const reminder = request.deepseek ? turn.reminder : null
+      if (turn.scenario && (turn.runtimeControls || reminder))
+        appendInput(
+          await this.scenarioContent(turn.scenario, request, inspect, signal),
+          turn.runtimeControls,
+          reminder
+        )
       for (const message of turn.messages) {
         if (message.kind === 'abstract')
           messages.push({ role: 'user', content: '历史累计摘要：' + message.text })
         if (message.kind === 'user')
-          messages.push({
-            role: 'user',
-            ...(request.deepseek && turn.reminder
-              ? { nativeMetadata: { reminder: turn.reminder } }
-              : {}),
-            content: await this.userContent(message, request, inspect, signal)
-          })
+          appendInput(
+            await this.userContent(message, request, inspect, signal),
+            turn.runtimeControls,
+            reminder
+          )
         if (message.kind === 'assistant') {
           const replay = restoreReplay(message, request.connection, contextFingerprint)
           if (replay !== null) {
+            for (const content of message.protocol.promptAdditions ?? [])
+              messages.push({ role: 'user', content })
             if (replay.length)
               messages.push({
                 role: 'assistant',
@@ -510,24 +446,20 @@ export class Agent {
       }
     }
     appendContext(currentContext)
+    const controls = request.runtimeControls ?? this.runtimeControls(request)
     if (request.input?.kind === 'message')
-      messages.push({
-        role: 'user',
-        content: await this.userContent(request.input.message, request, inspect, signal)
-      })
-    if (request.input?.kind === 'scenario')
-      messages.push({
-        role: 'user',
-        content: await this.scenarioContent(request.scenario, request, inspect, signal)
-      })
-    if (request.deepseek && request.input && messages.at(-1)?.role === 'user') {
-      const last = messages.at(-1)
-      const controls = this.controls(request)
-      last.content = Array.isArray(last.content)
-        ? [...last.content, { type: 'text', text: controls }]
-        : last.content + '\n\n' + controls
-      if (request.deepseek.reminder) last.nativeMetadata = { reminder: request.deepseek.reminder }
-    } else messages.push({ role: 'user', content: this.controls(request) })
+      appendInput(
+        await this.userContent(request.input.message, request, inspect, signal),
+        controls,
+        request.deepseek?.reminder
+      )
+    else if (request.input?.kind === 'scenario')
+      appendInput(
+        await this.scenarioContent(request.scenario, request, inspect, signal),
+        controls,
+        request.deepseek?.reminder
+      )
+    else if (controls.text) messages.push({ role: 'user', content: controls.text })
     return messages
   }
 
@@ -688,6 +620,7 @@ export class Agent {
 
   /** 已冻结请求的执行过程；上传只在此阶段发生。 */
   async runPrepared(request, observer, signal) {
+    request.runtimeControls ??= this.runtimeControls(request)
     const inspection = await this.inspectContext(request)
     requireValue(inspection.fit !== 'over-budget', 'context_over_budget')
     const uploadSignals = [AbortSignal.timeout(request.options.timeoutMs)]
@@ -705,7 +638,8 @@ export class Agent {
     const contextFingerprint = turnFingerprint(
       request.history,
       characterContext(request),
-      request.input.kind === 'message' ? request.input.message : null
+      request.input.kind === 'message' ? request.input.message : null,
+      request.runtimeControls
     )
     const tools = Object.fromEntries(
       (request.toolDefinitions ?? request.tools).map((tool) => [
@@ -717,6 +651,11 @@ export class Agent {
     let repairs = 0
     let usage = null
     let nextPhase = 'generation'
+    let promptAdditions = []
+    const appendPromptAddition = (content) => {
+      messages.push({ role: 'user', content })
+      promptAdditions.push(content)
+    }
     const callIds = new Set()
     const normalizedConn = normalizeConnection(request.connection)
     const declaredToolNames = (request.toolDefinitions ?? request.tools).map((tool) => tool.name)
@@ -733,10 +672,15 @@ export class Agent {
     for (let step = 0; step < request.options.limits.maxSteps; step += 1) {
       signal?.throwIfAborted()
       const stepPhase = nextPhase
+      let performanceControls
       if (observer.readPerformanceCapabilities) {
         const latest = await observer.readPerformanceCapabilities()
         signal?.throwIfAborted()
-        this.refreshPerformance(request, messages, latest)
+        const update = this.refreshPerformance(request, latest)
+        if (update) {
+          appendPromptAddition(update.text)
+          performanceControls = update.sent
+        }
       }
       // 将新增工具结果及规则计入本次预算，保留已发送的历史前缀。
       const current = await this.inspectContext(request, messages)
@@ -746,19 +690,13 @@ export class Agent {
         '本轮新增工具结果或修复消息超出上下文预算，已执行记录已保留。'
       )
       const baseTransport = request.transport ?? this.transport ?? fetch
-      const wire = request.deepseek
-        ? nativeRequest(messages, request.deepseek, baseTransport)
-        : { messages }
       const diagCollector = request.diagnostics
-        ? {
-            attempts: [],
-            lastRawBody: null,
-            captureBody: Boolean(request.diagnostics.captureEnabled)
-          }
+        ? createDiagnosticTransport(baseTransport, Boolean(request.diagnostics.captureEnabled))
         : null
-      const stepTransport = diagCollector
-        ? wrapDiagnosticTransport(wire.transport ?? baseTransport, diagCollector)
-        : (wire.transport ?? request.transport ?? undefined)
+      const wire = request.deepseek
+        ? nativeRequest(messages, request.deepseek, diagCollector?.fetch ?? baseTransport)
+        : { messages }
+      const stepTransport = wire.transport ?? diagCollector?.fetch ?? request.transport ?? undefined
       const stepStartedAt = Date.now()
       const requestSecret =
         request.secretOverride ??
@@ -772,6 +710,8 @@ export class Agent {
             })()
           : null)
 
+      const runtimeControls =
+        request.diagnostics && describeControls(request.runtimeControls, performanceControls)
       let response
       try {
         const parameters = {
@@ -804,14 +744,15 @@ export class Agent {
           const isCancelled = Boolean(signal?.aborted) || error?.name === 'AbortError'
           const stepUsage = extractDiagnosticUsage({
             response: null,
-            rawBody: diagCollector?.lastRawBody ?? null,
+            rawBody: diagCollector?.finish() ?? null,
             protocol: normalizedConn.protocol,
             provider: normalizedConn.provider
           })
           request.diagnostics.recordStep({
             phase: stepPhase,
+            runtimeControls,
             status: isCancelled ? 'cancelled' : 'failed',
-            attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+            attempts: diagCollector?.attempts.length ?? 1,
             durationMs: Date.now() - stepStartedAt,
             usage: stepUsage,
             secrets: requestSecret ? [requestSecret] : [],
@@ -826,6 +767,7 @@ export class Agent {
                     declaredTools: declaredToolNames,
                     allowedTools: allowedToolNames,
                     worldbookHits: request.supplementalContext ?? [],
+                    runtimeControls,
                     contextInspection: {
                       estimatedInputTokens: current.estimatedInputTokens,
                       effectiveBudget: current.effectiveBudget,
@@ -854,7 +796,7 @@ export class Agent {
 
       const stepUsage = extractDiagnosticUsage({
         response,
-        rawBody: diagCollector?.lastRawBody ?? response.response?.body ?? null,
+        rawBody: diagCollector?.finish() ?? response.response?.body ?? null,
         protocol: normalizedConn.protocol,
         provider: normalizedConn.provider
       })
@@ -881,8 +823,9 @@ export class Agent {
       if (request.diagnostics?.recordStep) {
         request.diagnostics.recordStep({
           phase: stepPhase,
+          runtimeControls,
           status: 'completed',
-          attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+          attempts: diagCollector?.attempts.length ?? 1,
           durationMs: Date.now() - stepStartedAt,
           usage: stepUsage,
           secrets: requestSecret ? [requestSecret] : [],
@@ -897,6 +840,7 @@ export class Agent {
                   declaredTools: declaredToolNames,
                   allowedTools: allowedToolNames,
                   worldbookHits: request.supplementalContext ?? [],
+                  runtimeControls,
                   contextInspection: {
                     estimatedInputTokens: current.estimatedInputTokens,
                     effectiveBudget: current.effectiveBudget,
@@ -972,9 +916,12 @@ export class Agent {
         appendParts: parts,
         protocol: {
           ...saveReplay(request.connection, content, parts, contextFingerprint, messageOptions),
+          ...(promptAdditions.length && { promptAdditions }),
+          ...(performanceControls && { performanceControls }),
           ...(web.calls.length || web.citations.length ? { serverWeb: web } : {})
         }
       })
+      promptAdditions = []
       // 同一响应只回传一次；保留工具前的文字、空推理签名和原始块顺序。
       if (content.length)
         messages.push({
@@ -1039,11 +986,9 @@ export class Agent {
         // 之前的步骤中可能已经执行过具有副作用的工具调用，保留已有工具结果并仅要求模型修正 JSON 格式，可避免重复执行工具。
         repairs += 1
         nextPhase = 'format-repair'
-        messages.push({
-          role: 'user',
-          content:
-            '上一响应的台词格式有误。请按本轮 runtime_controls 和最新演出要求重新输出台词 JSON，不要重复执行工具。'
-        })
+        appendPromptAddition(
+          '上一响应的台词格式有误。请按当前有效的台词格式和最新演出要求重新输出台词 JSON，不要重复执行工具。'
+        )
         continue
       }
       if (request.chatgptWebSearch && web.calls.length) {
@@ -1178,15 +1123,9 @@ export class Agent {
     const normalizedConn = normalizeConnection(request.connection)
     const baseTransport = request.transport ?? this.transport ?? fetch
     const diagCollector = request.diagnostics
-      ? {
-          attempts: [],
-          lastRawBody: null,
-          captureBody: Boolean(request.diagnostics.captureEnabled)
-        }
+      ? createDiagnosticTransport(baseTransport, Boolean(request.diagnostics.captureEnabled))
       : null
-    const stepTransport = diagCollector
-      ? wrapDiagnosticTransport(baseTransport, diagCollector)
-      : (request.transport ?? undefined)
+    const stepTransport = diagCollector?.fetch ?? request.transport ?? undefined
     const startedAt = Date.now()
     const requestSecret =
       request.secretOverride ??
@@ -1211,14 +1150,14 @@ export class Agent {
         const isCancelled = Boolean(signal?.aborted) || error?.name === 'AbortError'
         const stepUsage = extractDiagnosticUsage({
           response: null,
-          rawBody: diagCollector?.lastRawBody ?? null,
+          rawBody: diagCollector?.finish() ?? null,
           protocol: normalizedConn.protocol,
           provider: normalizedConn.provider
         })
         request.diagnostics.recordStep({
           phase: 'summary',
           status: isCancelled ? 'cancelled' : 'failed',
-          attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+          attempts: diagCollector?.attempts.length ?? 1,
           durationMs: Date.now() - startedAt,
           usage: stepUsage,
           secrets: requestSecret ? [requestSecret] : [],
@@ -1247,7 +1186,7 @@ export class Agent {
     }
     const stepUsage = extractDiagnosticUsage({
       response,
-      rawBody: diagCollector?.lastRawBody ?? response.response?.body ?? null,
+      rawBody: diagCollector?.finish() ?? response.response?.body ?? null,
       protocol: normalizedConn.protocol,
       provider: normalizedConn.provider
     })
@@ -1255,7 +1194,7 @@ export class Agent {
       request.diagnostics.recordStep({
         phase: 'summary',
         status: 'completed',
-        attempts: Math.max(1, diagCollector?.attempts.length ?? 1),
+        attempts: diagCollector?.attempts.length ?? 1,
         durationMs: Date.now() - startedAt,
         usage: stepUsage,
         secrets: requestSecret ? [requestSecret] : [],

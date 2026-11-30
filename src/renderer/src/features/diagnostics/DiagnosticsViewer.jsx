@@ -10,6 +10,61 @@ import './diagnostics.css'
 
 const prefixSections = { system: '系统消息', tools: '工具声明', messages: '消息块' }
 
+function AdjacentComparison({ attempt, runId }) {
+  const data = attempt?.comparison
+  if (!data) return <p>此步骤没有可比较的出站请求。请在发送前开启本会话的完整快照采集。</p>
+  const ref = data.previous
+  const { common, previousCount, currentCount, changedFields, cacheReadDelta } = data
+  let messageChange = ''
+  if (common < Math.min(previousCount, currentCount)) {
+    messageChange = '首次变化在第 ' + (common + 1) + ' 条消息'
+    if (data.changedMessageFields?.length)
+      messageChange += '（' + data.changedMessageFields.join('、') + '）'
+  } else if (previousCount > currentCount)
+    messageChange = '末尾少了 ' + (previousCount - currentCount) + ' 条消息'
+  else if (currentCount > previousCount)
+    messageChange = '末尾新增 ' + (currentCount - previousCount) + ' 条消息'
+  let cacheChange = '至少一次请求未取得缓存用量'
+  if (cacheReadDelta === 0) cacheChange = '持平'
+  else if (Number.isFinite(cacheReadDelta)) {
+    cacheChange =
+      (cacheReadDelta < 0 ? '回退 ' : '增加 ') +
+      Math.abs(cacheReadDelta).toLocaleString() +
+      ' token'
+  }
+  return (
+    <div className="settings-stack">
+      {ref && (
+        <p>
+          对照请求来自{ref.runId === runId ? '本次运行' : '上一次运行'} · Step #{ref.stepIndex} ·
+          HTTP 尝试 {ref.attemptIndex}
+        </p>
+      )}
+      {data.reason && <p>{data.reason}</p>}
+      {common != null && (
+        <p>
+          上一请求的 {common} / {previousCount} 条消息在开头逐条相同
+          {messageChange && '，' + messageChange}。
+        </p>
+      )}
+      {common != null && !changedFields && <p>其他请求体字段的摘要不完整。</p>}
+      {changedFields && (
+        <p>
+          {changedFields.length
+            ? '其他请求体字段有变化：' + changedFields.join('、')
+            : '其他请求体字段均相同。'}
+        </p>
+      )}
+      {Object.hasOwn(data, 'cacheReadDelta') && (
+        <p>
+          服务端缓存命中 {data.previousCacheReadTokens?.toLocaleString() ?? '未知'} →{' '}
+          {data.currentCacheReadTokens?.toLocaleString() ?? '未知'} token（{cacheChange}）。
+        </p>
+      )}
+    </div>
+  )
+}
+
 function PrefixComparison({ comparison }) {
   if (!comparison) return <p role="status">正在比较两次首步快照…</p>
   const section = prefixSections[comparison.section]
@@ -74,9 +129,7 @@ export function ComposerDiagnosticsMenu({
             <span>采集本会话的请求快照</span>
             <Switch checked={captureEnabled} onCheckedChange={onToggleCapture} />
           </div>
-          <p className="diag-popover-hint">
-            采集结果只保存在内存，关闭开关或退出程序后将清空。
-          </p>
+          <p className="diag-popover-hint">采集结果只保存在内存，关闭开关或退出程序后将清空。</p>
           <Button size="sm" variant="outline" onClick={handleOpenViewer}>
             查看诊断与请求快照
           </Button>
@@ -499,6 +552,12 @@ export function DiagnosticsViewer({
                   ))}
                 </div>
 
+                <ControlSummary
+                  controls={
+                    selectedRun.steps.find((step) => step.stepIndex === targetStep)?.runtimeControls
+                  }
+                />
+
                 <div className="diag-tabs" role="group" aria-label="快照分段">
                   <Button
                     size="xs"
@@ -530,26 +589,33 @@ export function DiagnosticsViewer({
                   </Button>
                 </div>
 
+                {(tab === 'outbound' || tab === 'prefix') && attempts?.length > 1 && (
+                  <div className="diag-step-pills" role="group" aria-label="HTTP 尝试">
+                    {attempts.map((item) => (
+                      <Button
+                        key={item.attemptIndex}
+                        size="xs"
+                        variant={item === attempt ? 'secondary' : 'outline'}
+                        onClick={() => setAttemptIndex(item.attemptIndex)}
+                      >
+                        HTTP 尝试 {item.attemptIndex}
+                      </Button>
+                    ))}
+                  </div>
+                )}
                 {tab === 'prefix' ? (
-                  <PrefixComparison comparison={comparison} />
+                  <>
+                    <h3>相邻出站请求</h3>
+                    <AdjacentComparison attempt={attempt} runId={selectedRunId} />
+                    <h3>最近两次生成的首步</h3>
+                    <PrefixComparison comparison={comparison} />
+                  </>
                 ) : !snapshot ? (
                   <p className="diag-popover-hint">
                     该 Step 未采集或快照已被淘汰（轻量统计仍保留在上方表格中）。
                   </p>
                 ) : tab === 'outbound' && attempt ? (
                   <>
-                    <div className="diag-step-pills" role="group" aria-label="HTTP 尝试">
-                      {attempts.map((item) => (
-                        <Button
-                          key={item.attemptIndex}
-                          size="xs"
-                          variant={item === attempt ? 'secondary' : 'outline'}
-                          onClick={() => setAttemptIndex(item.attemptIndex)}
-                        >
-                          HTTP 尝试 {item.attemptIndex}
-                        </Button>
-                      ))}
-                    </div>
                     <pre className="diag-pre">
                       {JSON.stringify(
                         { attempt, responseSummary: snapshot.outbound.responseSummary },
@@ -581,6 +647,18 @@ export function DiagnosticsViewer({
           </section>
         </div>
       )}
+    </div>
+  )
+}
+
+function ControlSummary({ controls }) {
+  if (!controls) return null
+  return (
+    <div className="diag-popover-hint">
+      <strong>本轮持续配置 · {controls.mode}</strong>
+      {controls.reason && <span>（{controls.reason}）</span>}
+      {controls.fields.length > 0 && <div>发送项：{controls.fields.join('、')}</div>}
+      {controls.performanceUpdate && <div>本步追加：{controls.performanceUpdate.join('、')}</div>}
     </div>
   )
 }

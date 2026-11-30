@@ -99,7 +99,7 @@ Agent 向 AI SDK 传入独立的 system、messages 和 tools，SDK 再转换为�
 | messages 中的人物资料 user 消息            | character_context：参与角色的名称、全部形态的名称与描述、用户人格名称与描述。先按历史 Turn 的人物快照恢复；与上一次资料不同才插入更新，当前资料也会在本轮输入前核对并补入。             | 只保留必要的版本变化；仅切形态且完整人物资料没变时不重复插入。 |
 | messages 中的历史                          | 有效累计摘要，以及之后的完整 Turn；没有摘要时为全部历史。user 包括手动输入、提醒或异步结果；assistant 包括台词、工具调用和符合回传规则的推理／协议块；tool 包括调用身份与完整 outcome。 | 是，受摘要投影和协议有效性限制。                               |
 | messages 中的本轮输入                      | 手动输入文字与图片；或带 scheduled_reminder / async_tool_results 标签的内部输入；小剧场无手动文本时为“请按当前情景开始角色对话。”。                                                     | 受理后保存业务输入；小剧场启动提示在请求构建时生成。           |
-| messages 末尾的 runtime_controls user 消息 | 当前模式、参与角色当前形态、V3 动作／表情／组合目录、小剧场情境与风格、补充背景、语言与翻译、情绪枚举、JSON 字段及示例。                                                                | 不保存为历史消息；每轮重新生成。                               |
+| runtime_controls                           | 按项继承模式、角色与署名、演出目录、工具权限、工作文件、语言与输出格式。情景与当轮背景进入 turn_context。                                                                | 随本轮输入位置记录并按原文回放。                               |
 | tools                                      | 全部内置工具的名称、说明及 JSON 参数 Schema，独立于消息数组。工具执行函数不发送给模型。                                                                                                 | 每步发送本轮固定集合，不逐轮叠加旧定义。                       |
 | 请求参数                                   | 模型、输出上限、推理设置、采样参数、超时等；不是普通聊天消息。                                                                                                                          | 本轮固定。输出预留参与预算，超时等参数本身不作为文本计数。     |
 
@@ -110,16 +110,16 @@ system: 固定扮演与协议要求
 messages:
   user: character_context（摘要所在历史位置的人物快照）
   user: 历史累计摘要 S
-  [历史 Turn A: user → assistant(tool-call) → tool → assistant(dialogue)]
-  [历史 Turn B: user → assistant(dialogue)]
+  [历史 Turn A: user + runtime_controls → assistant(tool-call) → tool → assistant(dialogue)]
+  [历史 Turn B: user + runtime_controls → assistant(dialogue)]
   user: 本轮输入
-  user: runtime_controls
+  user: runtime_controls（全量或变更项，沿用时省略）和 turn_context（按需）
 tools: 固定完整工具定义（是否允许执行由 runtime_controls 指定）
 ```
 
-若历史或当前人物资料变化，会在对应位置追加完整 character_context；它不是每个 Turn 固定占一条消息，也不一定只出现一次。普通业务投影的历史台词带正文、翻译、情绪和非默认演出选择，不带音频、播放进度及模型文件内容；有效原始回传则保留允许的原始 assistant 内容。
+若历史或当前人物资料变化，会在对应位置追加完整 character_context；它不是每个 Turn 固定占一条消息，也不一定只出现一次。普通业务投影的历史台词带正文、翻译、情绪和非默认演出选择，不带音频、播放进度及模型文件内容；有效原始回传则保留允许的原始 assistant 内容。历史控制块缺失、被累计摘要覆盖或对应轮次被裁剪时，回放仍保留的历史内容，并在当前输入处补足完整配置。
 
-图片可以内联或使用远端引用，历史图片也会重新参与请求准备。非图片只提供工作文件名称／引用，文件内容通过工具结果进入上下文。runtime_controls 中“本轮补充知识”目前实际是 workspace 使用说明和当前工作文件名列表，世界书尚未接入。旧 Turn 被裁剪不等于 workspace 文件消失，当前文件列表仍会存在。
+图片可以内联或使用远端引用，历史图片也会重新参与请求准备。非图片只提供工作文件名称／引用，文件内容通过工具结果进入上下文。runtime_controls 的工作文件配置包含 workspace 使用说明和当前文件名列表，世界书尚未接入。旧 Turn 被裁剪不等于 workspace 文件消失，当前文件列表仍会存在。
 
 ### 摘要与本轮追加内容
 
