@@ -23,7 +23,7 @@ import { Recognition } from './recognition/interface.js'
 import { Speech } from './speech/interface.js'
 import { Performance } from './performance/interface.js'
 import { Conversations } from './conversation/interface.js'
-import { ToolCatalog, Interactions, ReminderWriter } from './tools/interface.js'
+import { ToolCatalog, Interactions } from './tools/interface.js'
 import { createBuiltinTools, interactionKinds } from './tools/builtins.js'
 import { failure, uuid } from './core/support.js'
 import { Backgrounds } from './backgrounds/interface.js'
@@ -266,10 +266,11 @@ export async function createCoreBackend({
   })
   const tools = new ToolCatalog({
     interactions,
-    reminders: (chatId) =>
-      new ReminderWriter((options, source) =>
-        conversations.createReminder(chatId, options, source)
-      ),
+    reminders: (chatId) => ({
+      create: (options, source) => conversations.createReminder(chatId, options, source),
+      list: (source) => conversations.listToolReminders(chatId, source),
+      cancel: (id, source) => conversations.cancelReminder(chatId, id, source)
+    }),
     entries: createBuiltinTools({
       settings,
       assets,

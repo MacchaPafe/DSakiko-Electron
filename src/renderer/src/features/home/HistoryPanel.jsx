@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   Check,
@@ -13,6 +13,8 @@ import {
 import { CharacterAvatar } from './CharacterAvatar.jsx'
 import { Button } from '../../components/ui/button.jsx'
 
+import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
+import { ReminderList } from './Reminders.jsx'
 import { HistoryTurn } from './HistoryTurn.jsx'
 import { formatFirstStepSummary } from '../diagnostics/format-usage.js'
 import { historyGroups } from './history.js'
@@ -142,7 +144,9 @@ function LotteryResultCard({ lottery }) {
         <div className="history-lottery-options">
           {lottery.options.map((option, index) => {
             const isWinner =
-              lottery.winnerIndex !== null ? index === lottery.winnerIndex : option === lottery.winner
+              lottery.winnerIndex !== null
+                ? index === lottery.winnerIndex
+                : option === lottery.winner
             return (
               <span
                 key={index}
@@ -278,6 +282,9 @@ function HistoryMessage({
  * @returns {import('react').ReactElement} 独立滚动的悬浮历史，离开底部时不抢占阅读位置。
  */
 export function HistoryPanel({
+  tab,
+  setTab,
+  reminders,
   showModelThinking,
   now,
   client,
@@ -353,9 +360,12 @@ export function HistoryPanel({
       }))
   )
   useEffect(() => {
-    if (following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-    else setUnread(true)
-  }, [contentKey, snapshot?.chat.id])
+    if (!following.current) setUnread(true)
+  }, [contentKey])
+  useLayoutEffect(() => {
+    if (tab === 'history' && following.current && scroll.current)
+      scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [contentKey, tab])
   function saveSize(value) {
     currentSize.current = value
     setPreferred(value)
@@ -418,6 +428,7 @@ export function HistoryPanel({
     rememberSize()
   }
   function handleScroll() {
+    if (tab !== 'history') return
     const element = scroll.current
     following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 36
     if (following.current) setUnread(false)
@@ -429,106 +440,130 @@ export function HistoryPanel({
   }
   const theatre = snapshot?.chat.mode === 'scripted-dialogue'
   return (
-    <aside className="history-panel" aria-label="聊天记录" ref={panel} style={size}>
-      <header>
-        <span>{theatre ? '小剧场记录' : '聊天记录'}</span>
-        <Button variant="ghost" size="icon" aria-label="收起聊天记录" onClick={onClose}>
-          <ChevronRight />
-        </Button>
-      </header>
-      {returnFromBranch && (
-        <div className="history-branch-notice" role="status">
-          <span className="history-branch-notice-label">
-            <GitBranch size={13} aria-hidden="true" />
-            已创建分支
-          </span>
+    <Tabs asChild value={tab} onValueChange={setTab}>
+      <aside
+        className="history-panel"
+        aria-label={tab === 'history' ? '聊天记录' : '本对话的提醒'}
+        ref={panel}
+        style={size}
+      >
+        <header>
+          <TabList aria-label="对话侧栏">
+            <Tab value="history">{theatre ? '小剧场记录' : '聊天记录'}</Tab>
+            <Tab value="reminders">提醒</Tab>
+          </TabList>
           <Button
-            size="xs"
             variant="ghost"
-            className="history-branch-return"
-            onClick={returnFromBranch}
+            size="icon"
+            aria-label={tab === 'history' ? '收起聊天记录' : '收起提醒'}
+            onClick={onClose}
           >
-            返回原对话
+            <ChevronRight />
           </Button>
-        </div>
-      )}
-      <div className="history-scroll" ref={scroll} onScroll={handleScroll}>
-        {!snapshot && <p className="home-empty">开始一段新的对话吧。</p>}
-        {snapshot?.participantIssue && (
-          <p className="home-inline-problem">
-            {snapshot.participantIssue.code === 'ambiguous-theater-characters'
-              ? '无法区分原小剧场的两位角色。你仍可阅读台词、播放已有语音。'
-              : '缺少对话角色。你仍可阅读记录、播放已有语音。'}
-          </p>
+        </header>
+        {tab === 'history' && returnFromBranch && (
+          <div className="history-branch-notice" role="status">
+            <span className="history-branch-notice-label">
+              <GitBranch size={13} aria-hidden="true" />
+              已创建分支
+            </span>
+            <Button
+              size="xs"
+              variant="ghost"
+              className="history-branch-return"
+              onClick={returnFromBranch}
+            >
+              返回原对话
+            </Button>
+          </div>
         )}
-        {warnings.some((warning) => warning.code === 'legacy_chat_model_unavailable') && (
-          <p className="home-inline-problem">原对话的部分模型文件已缺失，当前使用默认模型。</p>
+        <TabPanel
+          forceMount
+          value="history"
+          className="history-scroll"
+          ref={scroll}
+          onScroll={handleScroll}
+        >
+          {!snapshot && <p className="home-empty">开始一段新的对话吧。</p>}
+          {snapshot?.participantIssue && (
+            <p className="home-inline-problem">
+              {snapshot.participantIssue.code === 'ambiguous-theater-characters'
+                ? '无法区分原小剧场的两位角色。你仍可阅读台词、播放已有语音。'
+                : '缺少对话角色。你仍可阅读记录、播放已有语音。'}
+            </p>
+          )}
+          {warnings.some((warning) => warning.code === 'legacy_chat_model_unavailable') && (
+            <p className="home-inline-problem">原对话的部分模型文件已缺失，当前使用默认模型。</p>
+          )}
+          {warnings.some((warning) => warning.code === 'legacy_tool_order_unresolved') && (
+            <p className="home-inline-problem">部分旧工具调用的位置无法确认，已保留其原有顺序。</p>
+          )}
+          {snapshot?.chat.meta.workspaceFiles?.length > 0 && (
+            <details className="history-tools">
+              <summary>会话文件</summary>
+              <FileDownloads client={client} files={snapshot.chat.meta.workspaceFiles} />
+            </details>
+          )}
+          {groups.map(({ turn, rows }, index) => {
+            const matchedRun = diagnostics?.showSummary
+              ? (diagnostics.runs.findLast((item) => item.turnId === turn.id) ?? null)
+              : null
+            const summaryText = diagnostics?.showSummary ? formatFirstStepSummary(matchedRun) : null
+            return (
+              <HistoryTurn
+                key={turn.id}
+                client={client}
+                snapshot={snapshot}
+                turn={turn}
+                remaining={groups.length - index - 1}
+                rows={rows}
+                onBranch={onBranch}
+                diagnosticSummary={summaryText}
+                onInspectDiagnostics={diagnostics?.onInspect ?? null}
+                renderRow={(row, actions, editor) => (
+                  <HistoryMessage
+                    client={client}
+                    chat={snapshot?.chat}
+                    theatre={theatre}
+                    row={row}
+                    actions={actions}
+                    editor={editor}
+                    playback={playback}
+                    turnReplay={turnReplay}
+                    onPlay={playAudio}
+                    onReplayTurn={replayTurn}
+                  />
+                )}
+              />
+            )
+          })}
+          {snapshot?.problem && <p className="home-inline-problem">{snapshot.problem.message}</p>}
+        </TabPanel>
+        <TabPanel value="reminders" className="reminder-pane">
+          <ReminderList items={reminders} chatId={snapshot?.chat.id} client={client} />
+        </TabPanel>
+        {tab === 'history' && unread && (
+          <Button className="history-latest" size="sm" onClick={latest}>
+            <ArrowDown />
+            新消息
+          </Button>
         )}
-        {warnings.some((warning) => warning.code === 'legacy_tool_order_unresolved') && (
-          <p className="home-inline-problem">部分旧工具调用的位置无法确认，已保留其原有顺序。</p>
-        )}
-        {snapshot?.chat.meta.workspaceFiles?.length > 0 && (
-          <details className="history-tools">
-            <summary>会话文件</summary>
-            <FileDownloads client={client} files={snapshot.chat.meta.workspaceFiles} />
-          </details>
-        )}
-        {groups.map(({ turn, rows }, index) => {
-          const matchedRun = diagnostics?.showSummary
-            ? diagnostics.runs.findLast((item) => item.turnId === turn.id) ?? null
-            : null
-          const summaryText = diagnostics?.showSummary ? formatFirstStepSummary(matchedRun) : null
-          return (
-            <HistoryTurn
-              key={turn.id}
-              client={client}
-              snapshot={snapshot}
-              turn={turn}
-              remaining={groups.length - index - 1}
-              rows={rows}
-              onBranch={onBranch}
-              diagnosticSummary={summaryText}
-              onInspectDiagnostics={diagnostics?.onInspect ?? null}
-              renderRow={(row, actions, editor) => (
-                <HistoryMessage
-                  client={client}
-                  chat={snapshot?.chat}
-                  theatre={theatre}
-                  row={row}
-                  actions={actions}
-                  editor={editor}
-                  playback={playback}
-                  turnReplay={turnReplay}
-                  onPlay={playAudio}
-                  onReplayTurn={replayTurn}
-                />
-              )}
-            />
-          )
-        })}
-        {snapshot?.problem && <p className="home-inline-problem">{snapshot.problem.message}</p>}
-      </div>
-      {unread && (
-        <Button className="history-latest" size="sm" onClick={latest}>
-          <ArrowDown />
-          新消息
-        </Button>
-      )}
-      {['width', 'height', 'both'].map((axis) => (
-        <button
-          key={axis}
-          className={'history-resize history-resize-' + axis}
-          data-axis={axis}
-          aria-label={
-            { width: '调整记录框宽度', height: '调整记录框高度', both: '调整记录框大小' }[axis]
-          }
-          onPointerDown={beginResize}
-          onPointerMove={resize}
-          onPointerUp={finishResize}
-          onLostPointerCapture={finishResize}
-          onKeyDown={resizeWithKeyboard}
-        />
-      ))}
-    </aside>
+        {['width', 'height', 'both'].map((axis) => (
+          <button
+            key={axis}
+            className={'history-resize history-resize-' + axis}
+            data-axis={axis}
+            aria-label={
+              { width: '调整记录框宽度', height: '调整记录框高度', both: '调整记录框大小' }[axis]
+            }
+            onPointerDown={beginResize}
+            onPointerMove={resize}
+            onPointerUp={finishResize}
+            onLostPointerCapture={finishResize}
+            onKeyDown={resizeWithKeyboard}
+          />
+        ))}
+      </aside>
+    </Tabs>
   )
 }

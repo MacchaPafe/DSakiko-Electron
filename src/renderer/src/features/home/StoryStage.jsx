@@ -10,6 +10,7 @@ import {
   Square,
   X
 } from 'lucide-react'
+import { ReminderBell, ReminderList } from './Reminders.jsx'
 import { storyHistoryRows } from './history.js'
 import { MessageText, PlayingSubtitle, SubtitleText } from './DialogueMarkdown.jsx'
 import './story-stage.css'
@@ -66,6 +67,9 @@ function Glyph({ kind }) {
 
 /** @param {object} props 剧情舞台的播放状态与现有舞台操作。 @returns {import('react').ReactElement} 右侧收放工具栏。 */
 export function StoryRail({
+  reminders,
+  chatId,
+  client,
   expanded,
   onExpand,
   onExit,
@@ -80,6 +84,7 @@ export function StoryRail({
   onReplay,
   onSetup
 }) {
+  const popupId = useId()
   const stripId = useId()
   const toggleLabel = expanded ? '收起工具栏' : '展开工具栏'
   let replayLabel = '回放'
@@ -122,6 +127,12 @@ export function StoryRail({
             <span>剧场设定</span>
           </button>
         )}
+        {reminders.length > 0 && (
+          <button popoverTarget={popupId} aria-label={`查看提醒（${reminders.length}）`}>
+            <ReminderBell count={reminders.length} />
+            <span>提醒</span>
+          </button>
+        )}
         <button onClick={onLog} aria-label="剧情记录">
           <BookOpenText />
           <span>记录</span>
@@ -131,6 +142,21 @@ export function StoryRail({
           <span>退出</span>
         </button>
       </div>
+      <section
+        id={popupId}
+        className="story-reminders"
+        popover="auto"
+        role="dialog"
+        aria-label="本对话的提醒"
+      >
+        <header>
+          <strong>本对话的提醒</strong>
+          <button popoverTarget={popupId} popoverTargetAction="hide" aria-label="关闭提醒">
+            <X size={18} />
+          </button>
+        </header>
+        <ReminderList items={reminders} chatId={chatId} client={client} />
+      </section>
     </nav>
   )
 }

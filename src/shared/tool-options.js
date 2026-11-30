@@ -20,7 +20,7 @@ export const toolGroups = [
     '时间与提醒',
     [
       ['get_current_datetime', '获取日期与时间'],
-      ['create_reminder', '设置提醒']
+      ['create_reminder', '管理提醒']
     ]
   ],
   [

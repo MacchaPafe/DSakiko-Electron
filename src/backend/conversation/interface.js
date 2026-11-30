@@ -7,6 +7,7 @@ import { extractAssetReferences } from '../resources/references.js'
 import { reclaimableFileBytes, resourceUsage } from '../storage/disk-usage.js'
 import { configureDeepSeek } from '../llm/deepseek-chat.js'
 import { configureChatGPTSearch } from '../llm/chatgpt-responses.js'
+import { pendingReminders } from '../../shared/reminders.js'
 import { lotteryDurationMs, defaultToolNames } from '../../shared/tool-options.js'
 import { generationOptions, speechOptions, presentationOptions } from '../core/validation.js'
 import {
@@ -2107,7 +2108,7 @@ export class Conversations {
   /**
    * 为指定对话创建一条定时提醒并持久化保存。
    * @param {string} chatId 对话 ID。
-   * @param {{dueAt: string, instruction: string}} options 提醒的到期时间与提示内容。
+   * @param {{title: string, dueAt: string, instruction: string}} options 提醒的到期时间与提示内容。
    * @param {import('../../shared/contracts/tools.js').ToolExecutionContext} source 发起创建的工具调用上下文。
    * @returns {Promise<import('../../shared/contracts/conversation.js').Reminder>} 已保存的提醒记录。
    */
@@ -2129,6 +2130,7 @@ export class Conversations {
       if (existing) return copy(state.chat.meta.reminders.find((item) => item.id === existing))
       const reminder = {
         id: uuid(),
+        ...(options.title?.trim() && { title: options.title.trim() }),
         dueAt: new Date(options.dueAt).toISOString(),
         instruction: options.instruction,
         state: 'enabled'
@@ -3155,6 +3157,57 @@ export class Conversations {
         }))
       )
     return result
+  }
+
+  /** @param {string} chatId 工具绑定的对话。 @param {import('../../shared/contracts/tools.js').ToolExecutionContext} source 工具来源。 @returns {Promise<object>} 待提醒和本轮创建标记。 */
+  async listToolReminders(chatId, source) {
+    return this.queue.run(chatId, async () => {
+      await this.requireToolSource(chatId, source, 'list_reminders')
+      const { chat } = await this.state(chatId)
+      const created = this.remindersCreatedInTurn(chat, source.turnId)
+      return {
+        reminders: pendingReminders(chat.meta.reminders).map((item) => ({
+          ...copy(item),
+          createdThisTurn: created.has(item.id)
+        }))
+      }
+    })
+  }
+
+  /** 根据已有的创建调用账本识别本轮提醒，包括没有标题的旧记录。 */
+  remindersCreatedInTurn(chat, turnId) {
+    const entries = Object.entries(chat.meta.extensions.reminderCalls ?? {})
+    return new Set(entries.filter(([key]) => key.startsWith(turnId + ':')).map(([, id]) => id))
+  }
+
+  /**
+   * @param {string} chatId 当前对话。 @param {string} id 提醒 ID。
+   * @param {import('../../shared/contracts/tools.js').ToolExecutionContext} [source] 模型调用来源。
+   * @returns {Promise<object>} 实际状态，成功取消时附上事项与本轮创建标记。
+   */
+  async cancelReminder(chatId, id, source) {
+    return this.queue.run(chatId, async () => {
+      if (source) await this.requireToolSource(chatId, source, 'cancel_reminder')
+      const state = await this.state(chatId)
+      const item = state.chat.meta.reminders.find((reminder) => reminder.id === id)
+      if (!item) return { status: 'not_found' }
+      if (item.state !== 'enabled')
+        return { status: item.state === 'cancelled' ? 'already_cancelled' : item.state }
+      requireValue(state.persistence.state !== 'failed', 'save_failed')
+      // 与到期投递共用队列，写盘成功后再发布；保留记录供创建调用重试去重。
+      const candidate = copy(state.chat)
+      const cancelled = candidate.meta.reminders.find((reminder) => reminder.id === id)
+      cancelled.state = 'cancelled'
+      state.chat = await this.store.save(candidate)
+      this.publish(state)
+      return {
+        status: 'cancelled',
+        reminder: copy(cancelled),
+        ...(source && {
+          createdThisTurn: this.remindersCreatedInTurn(candidate, source.turnId).has(id)
+        })
+      }
+    })
   }
 
   /**

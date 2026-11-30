@@ -51,6 +51,8 @@ import { useActiveInteraction } from './use-active-interaction.js'
 import { useRevealClock } from './use-reveal-clock.js'
 import { AttachmentList, AddAttachments } from './AttachmentList.jsx'
 import { PlayingSubtitle, SubtitleText } from './DialogueMarkdown.jsx'
+import { pendingReminders } from '../../../../shared/reminders.js'
+import { ReminderBell } from './Reminders.jsx'
 import { HistoryPanel } from './HistoryPanel.jsx'
 import { NoticeStack } from './NoticeStack.jsx'
 import { DownloadCenter } from './DownloadCenter.jsx'
@@ -878,6 +880,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const previousStageCenter = useRef(null)
   const stagePress = useRef(null)
   const [toolAnchor, setToolAnchor] = useState(null)
+  const [historyTab, setHistoryTab] = useState('history')
+  const reminderRecords = state.snapshot?.chat.meta.reminders
+  const reminders = useMemo(() => pendingReminders(reminderRecords), [reminderRecords])
   const [historyOpen, setHistoryOpen] = useState(false)
   const [expandedRoleId, setExpandedRoleId] = useState(undefined)
   const [turnReplay, setTurnReplay] = useState(null)
@@ -1149,7 +1154,14 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     if (stage.current) stage.current.player.suppressScript = false
     void flow.generateTheatre()
   }
+  function showReminders() {
+    openHistoryPanel('reminders')
+  }
   function showHistory() {
+    openHistoryPanel('history')
+  }
+  function openHistoryPanel(tab) {
+    setHistoryTab(tab)
     if (story) {
       setToolsOpen(false)
       closeWardrobe()
@@ -1571,6 +1583,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     function shortcut(event) {
       if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
+        // 原生浮层先处理 Escape，用户可以继续留在剧情舞台。
+        if (document.querySelector('.story-reminders:popover-open')) return
         // 先关闭命令打开的换装或背景面板，再由下一次 Escape 退出剧情舞台。
         const commandPickerOpen =
           toolsOpen &&
@@ -2174,6 +2188,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           )}
           {story && (
             <StoryRail
+              key={state.target.chatId}
+              reminders={reminders}
+              chatId={state.target.chatId}
+              client={client}
               expanded={railOpen}
               onExpand={toggleRail}
               onExit={exitStory}
@@ -2375,6 +2393,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           {!story &&
             (historyOpen ? (
               <HistoryPanel
+                tab={historyTab}
+                setTab={setHistoryTab}
+                reminders={reminders}
                 showModelThinking={
                   !!state.settings?.display && state.settings.display.showModelThinking !== false
                 }
@@ -2400,14 +2421,27 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 }
               />
             ) : (
-              <Button
-                className="history-handle"
-                variant="ghost"
-                aria-label="展开聊天记录"
-                onClick={showHistory}
-              >
-                <ChevronLeft />
-              </Button>
+              <>
+                {reminders.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    className="history-handle reminder-handle"
+                    aria-label={`查看提醒（${reminders.length}）`}
+                    title="查看提醒"
+                    onClick={showReminders}
+                  >
+                    <ReminderBell count={reminders.length} />
+                  </Button>
+                )}
+                <Button
+                  className="history-handle"
+                  variant="ghost"
+                  aria-label="展开聊天记录"
+                  onClick={showHistory}
+                >
+                  <ChevronLeft />
+                </Button>
+              </>
             ))}
         </section>
         {deleting && (

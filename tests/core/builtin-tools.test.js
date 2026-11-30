@@ -29,14 +29,97 @@ test('对话工具开关只改变允许集合，目录和声明顺序始终一�
   for (const request of requests)
     expect(request.toolDefinitions).toEqual(requests[0].toolDefinitions)
   const names = requests[0].toolDefinitions.map((tool) => tool.name)
-  expect(names).toHaveLength(14)
+  expect(names).toHaveLength(16)
   expect(names).toContain('read_url')
   expect(names).toEqual([...names].sort())
   expect(requests[1].tools.map((tool) => tool.name)).toEqual([
+    'cancel_reminder',
     'create_reminder',
-    'get_current_datetime'
+    'get_current_datetime',
+    'list_reminders'
   ])
   expect(requests[3].tools).toEqual([])
+})
+
+test('按 ID 纠正本轮重复提醒，旧提醒返回告知所需的信息', async () => {
+  const input = { title: '带伞', instruction: '出门时提醒带伞', dueAt: new Date().toISOString() }
+  const results = {}
+  const { backend, chatId } = await fixture(async (request, observer, signal) => {
+    const call = (name, args, id) =>
+      invoke(request, observer, signal, name, args, id).then((outcome) => outcome.value)
+    if (!results.first) {
+      results.first = await call('create_reminder', input, 'first')
+      results.second = await call('create_reminder', input, 'second')
+      results.sameTurn = await call('list_reminders', {}, 'same-turn')
+      results.correction = await call(
+        'cancel_reminder',
+        { reminderId: results.second.id },
+        'correct'
+      )
+    } else {
+      results.nextTurn = await call('list_reminders', {}, 'next-turn')
+      results.old = await call('cancel_reminder', { reminderId: results.first.id }, 'cancel-old')
+    }
+    return { status: 'completed', usage: null }
+  })
+  await backend.conversations.setTools(chatId, { enabled: ['create_reminder'] })
+  async function turn(id) {
+    await backend.conversations.createTurn(chatId, { text: id, attachments: [] }, { requestId: id })
+    await idle(backend, chatId)
+  }
+  await turn('重复')
+  expect(results.first.id).not.toBe(results.second.id)
+  expect(results.sameTurn.reminders.map((item) => item.createdThisTurn)).toEqual([true, true])
+  expect(results.correction).toMatchObject({
+    status: 'cancelled',
+    createdThisTurn: true,
+    reminder: { id: results.second.id }
+  })
+  const other = await backend.conversations.createChat({
+    mode: 'single-character',
+    characterIds: ['actor']
+  })
+  expect(await backend.conversations.cancelReminder(other, results.first.id)).toEqual({
+    status: 'not_found'
+  })
+  await turn('取消原提醒')
+  expect(results.nextTurn.reminders).toEqual([{ ...results.first, createdThisTurn: false }])
+  expect(results.old).toMatchObject({
+    status: 'cancelled',
+    createdThisTurn: false,
+    reminder: input
+  })
+  expect((await backend.store.load(chatId)).chat.meta.reminders.map((item) => item.state)).toEqual([
+    'cancelled',
+    'cancelled'
+  ])
+})
+
+test('到期时按队列先后取消或投递，写盘失败的取消可以重试', async () => {
+  const { backend, chatId } = await fixture()
+  const chats = backend.conversations
+  const dueAt = new Date(Date.now() - 1000).toISOString()
+  await chats.update(chatId, (chat) => {
+    chat.meta.reminders = ['cancel-first', 'deliver-first'].map((id) => ({
+      id,
+      dueAt,
+      instruction: '旧提醒',
+      state: 'enabled'
+    }))
+  })
+  const cancel = (id) => chats.cancelReminder(chatId, id)
+  const deliver = (id) => chats.deliverReminder(chatId, id, id)
+  vi.spyOn(backend.store, 'save').mockRejectedValueOnce(Error('磁盘写入失败'))
+  await expect(cancel('cancel-first')).rejects.toThrow('磁盘写入失败')
+  expect((await chats.getReminder('cancel-first')).state).toBe('enabled')
+  const [cancelled, skipped] = await Promise.all([cancel('cancel-first'), deliver('cancel-first')])
+  expect(cancelled.status).toBe('cancelled')
+  expect(skipped).toBeNull()
+  expect((await cancel('cancel-first')).status).toBe('already_cancelled')
+  const [turnId, late] = await Promise.all([deliver('deliver-first'), cancel('deliver-first')])
+  expect(turnId).toBeTruthy()
+  expect(late.status).toBe('delivered')
+  await idle(backend, chatId)
 })
 
 test('自动摘要失败后照常受理，整轮裁剪投影而不删除历史存档', async () => {
@@ -464,7 +547,7 @@ test('工具选择按轮固定并自动加入依赖，停止后的抽签不可�
     return { status: 'completed', usage: null }
   })
   const definitions = await backend.tools.list()
-  expect(definitions).toHaveLength(14)
+  expect(definitions).toHaveLength(16)
   expect(
     (await backend.conversations.getSnapshot(chatId)).chat.meta.settings.tools.enabled
   ).toHaveLength(14)

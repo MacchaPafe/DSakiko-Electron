@@ -5,7 +5,7 @@ import { fileTools } from './files.js'
 import { weatherTool } from './weather.js'
 import { webSearchTool } from './web-search.js'
 import { questionTool, questionKind } from './question.js'
-import { reminderTool } from './reminder.js'
+import { reminderTool, reminderManagementTools } from './reminder.js'
 import { live2dTools } from './live2d.js'
 import { lotteryTool } from './lottery.js'
 
@@ -28,6 +28,7 @@ export function createBuiltinTools({
   return [
     questionTool(),
     reminderTool(),
+    ...reminderManagementTools(),
     datetimeTool(),
     webReaderTool(),
     systemTool(hardware),

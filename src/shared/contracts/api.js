@@ -97,6 +97,7 @@ export const API_METHODS = {
     patchSettings: true,
     setSpeechOptions: true,
     setPresentation: true,
+    cancelReminder: true,
     removeReminder: true,
     deleteChat: true,
     previewChatCleanup: false,

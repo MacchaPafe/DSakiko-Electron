@@ -177,8 +177,9 @@
  * @typedef {object} Reminder
  * @property {string} id 全应用唯一的稳定 UUID；分支或导入复制提醒时分配新 ID。
  * @property {string} dueAt ISO 8601 到期时间。
+ * @property {string} [title] 向用户展示的短标题，旧存档可能缺省。
  * @property {string} instruction 内部输入。
- * @property {'enabled' | 'disabled' | 'delivered' | 'expired'} state 到期后忙碌延后，超过到期 12 小时仍未投递则过期。
+ * @property {'enabled' | 'disabled' | 'delivered' | 'expired' | 'cancelled'} state 到期后忙碌延后，超过到期 12 小时仍未投递则过期。
  */
 
 /**

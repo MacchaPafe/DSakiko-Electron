@@ -5,11 +5,20 @@ import { copy, requireValue, fingerprint, SerialQueue, SnapshotBus } from '../co
 /** @typedef {import('../../shared/contracts/tools.js').InteractionCompletion} InteractionCompletion */
 /** @typedef {import('../conversation/interface.js').InteractionRegistration} InteractionRegistration */
 
+/** @typedef {import('../../shared/contracts/tools.js').ToolExecutionContext} ToolSource */
+/** @typedef {import('../../shared/contracts/conversation.js').Reminder} Reminder */
+/**
+ * @typedef {object} BoundReminders 工具只能操作绑定的对话。
+ * @property {(input: {title: string, dueAt: string, instruction: string}, source: ToolSource) => Promise<Reminder>} create 创建提醒。
+ * @property {(source: ToolSource) => Promise<object>} list 查询待提醒。
+ * @property {(id: string, source: ToolSource) => Promise<object>} cancel 取消待提醒。
+ */
+
 /**
  * @typedef {object} ToolEntry
  * @property {import('../../shared/contracts/tools.js').ToolDefinition} definition 工具的公开声明信息。
  * @property {boolean} [frontend] 是否依赖前端用户交互（依赖前端交互的工具必须采用 async 模式）。
- * @property {(access: {chatId: string, interactions: Interactions, reminders?: ReminderWriter}) => import('../../shared/contracts/tools.js').AgentTool['execute']} bind 为指定对话生成工具执行函数的工厂函数。
+ * @property {(access: {chatId: string, interactions: Interactions, reminders?: BoundReminders}) => import('../../shared/contracts/tools.js').AgentTool['execute']} bind 为指定对话生成工具执行函数的工厂函数。
  */
 
 /**
@@ -31,7 +40,7 @@ export class ToolCatalog {
    * @param {object} options 创建选项。
    * @param {ToolEntry[]} [options.entries] 注册的工具条目列表（包含工具声明与执行绑定函数）。
    * @param {Interactions} options.interactions 前端交互管理器，供需要用户交互的工具发起请求。
-   * @param {(chatId: string) => ReminderWriter} options.reminders 为指定对话创建提醒写入器的工厂函数。
+   * @param {(chatId: string) => BoundReminders} options.reminders 为指定对话创建提醒写入器的工厂函数。
    */
   constructor({ entries = [], interactions, reminders }) {
     this.entries = new Map(entries.map((entry) => [entry.definition.name, entry]))
@@ -146,29 +155,6 @@ export class ToolCatalog {
       if (left.name > right.name) return 1
       return 0
     })
-  }
-}
-
-/**
- * 绑定到特定对话的提醒写入器，仅供工具在对话过程中创建定时提醒。
- */
-export class ReminderWriter {
-  /**
-   * 创建一个提醒写入器。
-   * @param {(options: {dueAt: string, instruction: string}, source: import('../../shared/contracts/tools.js').ToolExecutionContext) => Promise<import('../../shared/contracts/conversation.js').Reminder>} write 实际执行提醒创建与持久化的回调函数。
-   */
-  constructor(write) {
-    this.write = write
-  }
-
-  /**
-   * 为当前绑定的对话创建一条到期后触发角色主动回复的提醒。
-   * @param {{ dueAt: string, instruction: string }} options 提醒的到期时间（ISO 字符串）与提示指令。
-   * @param {import('../../shared/contracts/tools.js').ToolExecutionContext} source 触发创建的工具调用上下文。
-   * @returns {Promise<import('../../shared/contracts/conversation.js').Reminder>} 创建并保存成功的提醒对象。
-   */
-  async create(options, source) {
-    return this.write(options, source)
   }
 }
 

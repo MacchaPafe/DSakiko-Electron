@@ -2537,3 +2537,82 @@ section.home-subtitle::before {
     opacity: 1;
   }
 }
+
+.history-handle.reminder-handle {
+  top: calc(34% - 43px);
+  height: 32px;
+  padding: 0;
+  overflow: visible;
+}
+.reminder-bell {
+  position: relative;
+  display: inline-flex;
+}
+.reminder-bell b {
+  position: absolute;
+  bottom: 65%;
+  left: 62%;
+  min-width: 15px;
+  padding: 0 3px;
+  border-radius: 20px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.history-scroll[data-state='inactive'] {
+  display: none;
+}
+.reminder-pane {
+  min-height: 0;
+  overflow: auto;
+}
+.reminder-list {
+  padding: 0 16px;
+}
+.reminder-row {
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.reminder-row + .reminder-row {
+  border-top: 1px solid var(--border);
+}
+.reminder-row time,
+.reminder-instruction {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.reminder-heading,
+.reminder-instruction,
+.reminder-confirm {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.reminder-heading {
+  justify-content: space-between;
+}
+.reminder-heading strong {
+  white-space: pre-wrap;
+}
+.reminder-instruction p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reminder-instruction p[data-expanded='true'] {
+  white-space: pre-wrap;
+}
+.reminder-instruction button {
+  color: var(--primary);
+  flex: none;
+}
+.reminder-confirm {
+  justify-content: flex-end;
+  margin-top: 8px;
+}

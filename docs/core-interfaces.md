@@ -25,7 +25,7 @@ Performance 已拆为[后端计划调度](../src/backend/performance/interface.j
 | 模块                                        | 接口文件                                                                                 | 职责                                                                     |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Settings                                    | [settings/interface.js](../src/backend/settings/interface.js)                            | 类型化设置、连接、能力来源与受控凭据写入                                 |
-| ToolCatalog / Interactions / ReminderWriter | [tools/interface.js](../src/backend/tools/interface.js)                                  | 依赖与授权、可靠交互、仅工具可用的提醒创建                               |
+| ToolCatalog / Interactions / BoundReminders | [tools/interface.js](../src/backend/tools/interface.js)                                  | 依赖与授权、可靠交互、对话内的提醒工具                               |
 | Worldbook                                   | [worldbook/interface.js](../src/backend/worldbook/interface.js)                          | 固定知识范围、受限查询与独立诊断，本次不实际检索                         |
 | Conversation 内部查询绑定                   | [worldbook-query-interface.js](../src/backend/conversation/worldbook-query-interface.js) | 直接上下文与工具共用查询，统一关联来源、校验资格和接收诊断，不公开到 IPC |
 | PythonChatImporter                          | [python-import-interface.js](../src/backend/storage/python-import-interface.js)          | 旧 Python 一次性有损转换                                                 |
@@ -315,7 +315,7 @@ Interactions 在可靠登记时绑定请求与发起 Turn/call/组。async 的 a
 
 手动输入和显式重生成开新组，旧组未消费及尚未返回请求失效；自动轮正常开始/结束不失效本组。组内任一 Turn 终止作废全组；原地编辑/删除/回溯作废 Chat 全部未消费结果。校验失败、忙碌拒绝、草稿编辑、背景或音频修改不改变资格。受理/消费/停止串行，同一结果至多进入一个 Turn；无有效结果不创建空轮。本阶段不加跨轮累计续聊限制。
 
-ReminderWriter 仅供绑定 Chat 的工具创建提醒，公共管理只列出/查看/删除。提醒持久保存，不因 async 组失效而删除；忙碌延迟，保留到期后 12 小时补发及 expired，投递与 Turn 受理去重。重启只恢复已保存历史并结算未完成协议调用，不续跑模型、工具、交互、演出，不恢复组和请求资格。提醒按自身规则处理，无有效组时另开组；不保证恢复未落盘内容或撤销外部副作用。
+BoundReminders 向本轮模型提供绑定当前对话的创建、查询和取消工具。用户与模型通过 `cancelReminder(chatId, id)` 取消待提醒，成功后记录状态为 `cancelled`。提醒持久保存，不因 async 组失效而删除；忙碌延迟，保留到期后 12 小时补发及 expired，投递与 Turn 受理去重。重启只恢复已保存历史并结算未完成协议调用，不续跑模型、工具、交互、演出，不恢复组和请求资格。提醒按自身规则处理，无有效组时另开组；不保证恢复未落盘内容或撤销外部副作用。
 
 提醒继续保存在所属 `Chat.meta.reminders`，`Reminder.id` 是全应用唯一 UUID。`listReminders(options?)` 默认列出全部对话的提醒，可用 `options.chatId` 过滤；查询结果 `ReminderEntry` 补充所属 chatId，不把它重复写入嵌套记录。`getReminder(reminderId)` 与 `removeReminder(reminderId)` 只接收提醒 ID，由 Conversations 定位所属 Chat。删除与该 Chat 的投递受理和保存串行协调；不存在时无副作用，已经受理的提醒 Turn 不随提醒记录删除而终止。
 

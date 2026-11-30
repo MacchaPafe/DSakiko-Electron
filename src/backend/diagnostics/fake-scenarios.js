@@ -97,6 +97,7 @@ function stepFor(messages, state, responses) {
         return {
           calls: [
             tool('create_reminder', {
+              title: '诊断计时结束',
               dueAt: new Date(timestamp + 10000).toISOString(),
               instruction: '提醒我诊断计时已结束。'
             })

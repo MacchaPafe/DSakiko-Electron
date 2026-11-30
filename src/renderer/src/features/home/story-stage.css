@@ -450,3 +450,30 @@
   border-radius: 24px;
   padding-inline: 16px;
 }
+
+.story-reminders {
+  position: fixed;
+  inset: calc(var(--story-rail-top) + var(--story-rail-width))
+    calc(var(--story-rail-right) + var(--story-rail-width) + 8px) auto auto;
+  margin: 0;
+  padding: 0;
+  width: min(340px, calc(100vw - var(--story-rail-width) - 48px));
+  max-height: min(420px, calc(100dvh - var(--window-titlebar-height, 0px) - 92px));
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--glass-composer);
+  color: var(--foreground);
+  box-shadow: 0 8px 28px #181a3540;
+  backdrop-filter: blur(12px);
+}
+.story-reminders header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.story-reminders header button {
+  padding: 4px;
+}
