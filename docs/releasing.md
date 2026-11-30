@@ -25,3 +25,24 @@ Sparkle 公钥为工具 `generate_keys` 输出，私钥为 `generate_keys -x` �
 4. 触发「发布已验收候选」并输入候选编号。工作流重新核对文件哈希、将同一份产物发布到 GitHub，随后更新两个托管端的索引。如果一部分已经发布，重新运行相同候选，直至完成。需要重做候选产物时提升版本号，保证归档和 blockmap 的历史 URL 对应固定字节。
 
 角色音色、Whisper 模型和 ASR/GSV 运行环境统一从 ModelScope 下载。GPT-SoVITS 基础权重可在应用设置中选择 ModelScope 或 Hugging Face。
+
+## 更新源回退与 R2 回收
+
+客户端以用户选择的镜像为首选。R2 检查或准备更新失败时，通过 GitHub 检查同一发布渠道一次。R2 已识别新版时，GitHub 需要提供同版或更高版。验收候选沿用指定索引。两个同渠道索引都返回 404 时，界面显示「当前渠道暂无可用更新」。
+
+构建 `0.1.0-beta.4` 时勾选 `reset_beta_history`，从完整包开启新的 beta 差分链。发布后回收任务核对双源索引及当前包，再清理旧三版在 R2 的完整包与 macOS 差分。GitHub 历史附件和已发布的 Windows blockmap 继续保留。
+
+R2 保留两个在线渠道目标的 ZIP、DMG、EXE 和 blockmap。完整包退出最后一个渠道后留 7 天，macOS 历史 ZIP 在 GitHub 附件哈希一致时可迁移链接并重签索引，R2 继续提供窗口内的差分。普通候选从记录写入起留 7 天，发布账本标记为 `pending` 时等待恢复。回收只操作桌面发布对象，版本摘要记录保留用于校验不可变 URL。
+
+发版成功后以及每天 03:17（北京时间）自动运行回收。任务与候选上传、发布共用并发队列。回收失败只影响该次清理，发布账本保持已提交状态。每个拟删的已发布附件都要有摘要一致的 GitHub 副本，无法核对账本、线上索引或有效候选时中止清理。
+
+本地预览需配置 `R2_ENDPOINT`、`R2_BUCKET`、`DSAKIKO_UPDATE_CDN_URL`、`GITHUB_REPOSITORY` 和 R2 读取凭据。有 `gh` 登录即可从终端触发 Actions 预览或实际清理。
+
+```sh
+node scripts/release/cleanup.mjs
+node scripts/release/cleanup.mjs --dispatch
+node scripts/release/cleanup.mjs --dispatch --apply
+node scripts/release/cleanup.mjs --dispatch --apply --abandon 123456789-1
+```
+
+`--abandon` 提前作废一个未开始发布的候选。只传 `--dispatch --abandon` 可以先看影响范围，执行时仍会保护线上或其他候选共用的对象。

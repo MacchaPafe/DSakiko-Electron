@@ -1,6 +1,7 @@
 import { createPublicKey, verify } from 'node:crypto'
 import updaterPackage from 'electron-updater'
-import { requireValue } from '../../backend/core/support.js'
+import { failure, requireValue } from '../../backend/core/support.js'
+import { compareVersion } from '../../shared/contracts/update-versions.js'
 
 const { NsisUpdater, Provider } = updaterPackage
 const limit = 1024 * 1024
@@ -65,6 +66,10 @@ class SignedProvider extends Provider {
       redirect: 'error',
       signal: AbortSignal.timeout(20000)
     })
+    if (response.status === 404) {
+      await response.body?.cancel()
+      throw failure('update_feed_missing', '无法读取更新清单（HTTP 404）。')
+    }
     requireValue(
       response.ok && response.body,
       'update_fetch_failed',
@@ -77,10 +82,17 @@ class SignedProvider extends Provider {
       requireValue(size <= limit, 'update_manifest_invalid', '更新清单超出大小限制。')
       parts.push(bytes)
     }
-    return verifyWindowsUpdate(
+    const update = verifyWindowsUpdate(
       JSON.parse(Buffer.concat(parts).toString('utf8')),
       this.options.publicKey
     )
+    const floor = this.options.minimumVersion
+    requireValue(
+      !floor || compareVersion(update.version, floor) >= 0,
+      'update_mirror_behind',
+      `GitHub 暂未提供 ${floor} 或更高版本。`
+    )
+    return update
   }
 
   resolveFiles(info) {
@@ -88,13 +100,14 @@ class SignedProvider extends Provider {
   }
 }
 
-/** @param {string} url 签名清单地址。 @param {string} publicKey 内置 Windows 更新公钥。 @returns {import('electron-updater').NsisUpdater} 当前来源的更新器。 */
-export function createWindowsUpdater(url, publicKey) {
+/** @param {string} url 签名清单地址。 @param {string} publicKey 内置 Windows 更新公钥。 @param {string} [minimumVersion] 镜像必须提供的最低版本。 @returns {import('electron-updater').NsisUpdater} 当前来源的更新器。 */
+export function createWindowsUpdater(url, publicKey, minimumVersion) {
   const updater = new NsisUpdater({
     provider: 'custom',
     updateProvider: SignedProvider,
     url,
-    publicKey
+    publicKey,
+    minimumVersion
   })
   updater.autoInstallOnAppQuit = false
   updater.autoDownload = true

@@ -10,6 +10,7 @@ const statusLabels = {
   downloading: '正在下载更新',
   preparing: '正在验证和准备更新',
   ready: '更新已就绪',
+  empty: '当前渠道暂无可用更新',
   current: '当前已是最新版本。'
 }
 

@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: publish-desktop-updates
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
@@ -21,6 +21,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       CANDIDATE_ID: ${{ inputs.candidate }}
+      DSAKIKO_UPDATE_CDN_URL: ${{ vars.DSAKIKO_UPDATE_CDN_URL }}
       R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
       R2_BUCKET: ${{ vars.R2_BUCKET }}
       AWS_DEFAULT_REGION: auto
@@ -28,7 +29,13 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: node scripts/release/publish.mjs "$CANDIDATE_ID"
+      - name: 回收已到期的 CDN 文件
+        continue-on-error: true
+        run: node scripts/release/cleanup.mjs --apply

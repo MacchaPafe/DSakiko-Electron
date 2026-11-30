@@ -1,0 +1,50 @@
+name: 回收桌面发布资源
+
+on:
+  schedule:
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 实际执行删除
+        type: boolean
+        default: false
+      abandon:
+        description: 提前作废的未发布候选编号
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-desktop-updates
+  queue: max
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DSAKIKO_UPDATE_CDN_URL: ${{ vars.DSAKIKO_UPDATE_CDN_URL }}
+      R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      AWS_DEFAULT_REGION: auto
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+      ABANDON: ${{ inputs.abandon }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - shell: bash
+        run: |
+          args=()
+          if [[ "$APPLY" == "true" ]]; then args+=(--apply); fi
+          if [[ -n "$ABANDON" ]]; then args+=(--abandon "$ABANDON"); fi
+          node scripts/release/cleanup.mjs "${args[@]}"

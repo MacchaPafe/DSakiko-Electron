@@ -1,6 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto'
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import {
@@ -12,6 +22,12 @@ import {
   releaseVersion,
   required
 } from './storage.mjs'
+import {
+  githubArchives,
+  readExistingChannels,
+  relocateHistoricalZips,
+  reserveAsset
+} from './retention.mjs'
 
 const version = releaseVersion(process.argv[2])
 const build = required('DSAKIKO_MAC_BUILD_NUMBER')
@@ -27,7 +43,9 @@ const files = resolve(process.argv[3])
 const stamp = await mkdtemp(join(tmpdir(), 'dsakiko-release-'))
 const beta = version.includes('-')
 const channels = beta ? ['beta'] : ['beta', 'stable']
+const resetBetaHistory = process.env.DSAKIKO_RESET_BETA_HISTORY === 'true'
 const ghAssets = (value) => `https://github.com/${repository}/releases/download/desktop-v${value}/`
+const archive = githubArchives(repository)
 
 function sparkle(args) {
   const [command, ...parameters] = args
@@ -57,6 +75,8 @@ async function windowsManifest(file, url, key) {
 }
 
 try {
+  if (resetBetaHistory && version !== '0.1.0-beta.4')
+    throw new Error('测试期历史重置仅适用于 0.1.0-beta.4。')
   if (
     !/^\d+$/.test(build) ||
     !/^\d+-\d+$/.test(candidateId) ||
@@ -73,6 +93,9 @@ try {
       Number(build) <= Number(previous.latest.build))
   )
     throw new Error('候选版本与 macOS 构建号必须高于已发布版本。')
+  const previousChannels = previous.channels ?? (await readExistingChannels(stamp))
+  const active = new Set([version])
+  if (beta && previousChannels.stable) active.add(previousChannels.stable.version)
 
   const macDir = join(stamp, 'mac')
   await mkdir(macDir)
@@ -82,7 +105,7 @@ try {
   const windowsPrefix = 'assets/windows-x64/'
   const macPrefix = `assets/macos-arm64/${version}/`
   await copyFile(join(files, macZip), join(macDir, macZip))
-  if (previous.latest) {
+  if (previous.latest && !resetBetaHistory) {
     const key = previous.latest.zip
     if (!(await getObject(key, join(macDir, basename(key)))))
       throw new Error(`缺少上一版 macOS 归档 ${key}。`)
@@ -110,6 +133,7 @@ try {
   async function stageAsset(file, directory) {
     const name = basename(file)
     const key = directory + name
+    await reserveAsset(stamp, key, file)
     await putObject(key, file)
     assets.push({ name, key, sha256: await digest(file) })
   }
@@ -148,7 +172,7 @@ try {
     const historyEntry = join(history, '00')
     await mkdir(historyEntry, { recursive: true })
     const oldFeed = join(historyEntry, 'appcast.xml')
-    if (await getObject(`${channel}/macos-arm64/appcast.xml`, oldFeed))
+    if (!resetBetaHistory && (await getObject(`${channel}/macos-arm64/appcast.xml`, oldFeed)))
       sparkle(['sign_update', '--verify', oldFeed])
     const appcast = join(stamp, `appcast-${channel}.xml`)
     await writeFile(appcast, newestAppcast)
@@ -157,7 +181,13 @@ try {
       [historyTool, 'merge', appcast, '--history-dir', history, '--history', '6'],
       { stdio: 'inherit' }
     )
-    const source = await readFile(appcast, 'utf8')
+    const source = await relocateHistoricalZips(
+      await readFile(appcast, 'utf8'),
+      cdn,
+      active,
+      ghAssets,
+      archive
+    )
     const prefix = new URL('assets/macos-arm64/', cdn).href
     for (const mirror of ['cdn', 'github']) {
       const macKey = `${channel}/macos-arm64/appcast.xml`
@@ -201,6 +231,7 @@ try {
         build,
         revision,
         beta,
+        resetBetaHistory,
         assets,
         indices,
         expected: previous.latest?.version ?? null,

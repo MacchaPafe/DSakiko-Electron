@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { digest, getObject, json, putObject, releaseVersion, required } from './storage.mjs'
+import { digest, getObject, head, json, putObject, releaseVersion, required } from './storage.mjs'
+import { commitRelease, graceMs, readExistingChannels } from './retention.mjs'
 
 const candidate = process.argv[2]
 if (!/^\d+-\d+$/.test(candidate ?? '')) throw new Error('候选编号应形如运行编号-尝试次数。')
@@ -111,6 +112,8 @@ try {
     throw new Error('找不到候选记录。')
   const record = await json(recordPath)
   releaseVersion(record.version)
+  if (record.resetBetaHistory && record.version !== '0.1.0-beta.4')
+    throw new Error('测试期历史重置仅适用于 0.1.0-beta.4。')
   if (!/^[a-f0-9]{40}$/.test(record.revision)) throw new Error('候选源提交编号有误。')
   for (const entry of record.indices) {
     if (
@@ -126,8 +129,12 @@ try {
     console.log(`候选 ${candidate} 已发布。`)
     process.exitCode = 0
   } else {
+    if (head(`candidates/${candidate}/abandoned.json`)) throw new Error('该候选已作废。')
     if (ledger.pending && ledger.pending !== candidate)
       throw new Error(`请先重试未完成的候选 ${ledger.pending}。`)
+    const written = Date.parse(head(`candidates/${candidate}/candidate.json`)?.LastModified)
+    if (!ledger.pending && (!Number.isFinite(written) || Date.now() - written >= graceMs))
+      throw new Error('候选已到期，请构建新的发布候选。')
     if ((ledger.latest?.version ?? null) !== record.expected)
       throw new Error('候选使用的上一版已变化，请重新构建候选。')
     const artifacts = []
@@ -142,7 +149,9 @@ try {
       feeds.push({ metadata, file })
     }
 
-    // 先记录正在提升的候选，部分发布失败后只需重试同一份候选。
+    ledger.channels ??= await readExistingChannels(work)
+    const published = commitRelease(ledger, record, candidate, null)
+    // 先记录发布前的渠道目标，部分发布失败后可沿用同一份基线。
     await writeFile(ledgerPath, JSON.stringify({ ...ledger, pending: candidate }))
     await putObject('published.json', ledgerPath, false)
     await publishGithub(
@@ -152,14 +161,10 @@ try {
     )
     for (const { metadata, file } of feeds.filter(({ metadata }) => metadata.mirror === 'cdn'))
       await putObject(metadata.path, file, false)
-    const latest = {
-      candidate,
-      version: record.version,
-      build: record.build,
-      zip: record.zip,
-      zipHash: record.zipHash
-    }
-    await writeFile(ledgerPath, JSON.stringify({ latest }))
+    const publishedAt = Date.now()
+    for (const [version, at] of Object.entries(published.retired))
+      if (at === null) published.retired[version] = publishedAt
+    await writeFile(ledgerPath, JSON.stringify(published))
     await putObject('published.json', ledgerPath, false)
     console.log(`已发布 ${record.version}。`)
   }

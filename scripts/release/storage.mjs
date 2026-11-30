@@ -12,25 +12,7 @@ export function required(key) {
   return value
 }
 
-/** @param {string} version 可发布的正式版或预发布版本号。 @returns {string} 校验后的版本号。 */
-export function releaseVersion(version) {
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/.test(version ?? ''))
-    throw new Error('版本号应形如 0.1.0 或 0.1.0-beta.1。')
-  return version
-}
-
-/** @param {string} left 待比较版本。 @param {string} right 基准版本。 @returns {number} 版本顺序。 */
-export function compareVersion(left, right) {
-  const parts = (value) => releaseVersion(value).split(/[-.]/)
-  const a = parts(left)
-  const b = parts(right)
-  for (let i = 0; i < 3; i += 1) {
-    const result = Math.sign(Number(a[i]) - Number(b[i]))
-    if (result) return result
-  }
-  if (a.length !== b.length) return b.length - a.length
-  return a.length === 3 ? 0 : Math.sign(Number(a[4]) - Number(b[4]))
-}
+export { compareVersion, releaseVersion } from '../../src/shared/contracts/update-versions.js'
 
 /** @param {string} file 文件路径。 @param {string} algorithm 哈希算法。 @param {'hex'|'base64'} encoding 输出格式。 @returns {Promise<string>} 文件校验值。 */
 export async function digest(file, algorithm = 'sha256', encoding = 'hex') {
@@ -58,11 +40,10 @@ function s3(command, key, args = []) {
       required('R2_ENDPOINT'),
       '--bucket',
       required('R2_BUCKET'),
-      '--key',
-      key,
+      ...(key === null ? [] : ['--key', key]),
       ...args
     ],
-    { encoding: 'utf8' }
+    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }
   )
 }
 
@@ -120,4 +101,14 @@ export async function putObject(key, file, immutable = true) {
 /** @param {string} file JSON 文件。 @returns {Promise<object>} 解析结果。 */
 export async function json(file) {
   return JSON.parse(await readFile(file, 'utf8'))
+}
+
+/** @param {string} prefix 受管对象前缀。 @returns {object[]} 分页合并后的对象列表。 */
+export function listObjects(prefix) {
+  return JSON.parse(s3('list-objects-v2', null, ['--prefix', prefix])).Contents ?? []
+}
+
+/** @param {string} key 已通过回收计划核对的对象键。 */
+export function deleteObject(key) {
+  s3('delete-object', key)
 }
