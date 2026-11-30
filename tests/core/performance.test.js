@@ -477,7 +477,7 @@ test('隐藏时保持最新演出锚点但不播放，恢复跳到当前时间�
   playback.close()
 })
 
-test('V3 等待首句就绪时维持思考，首句开演后即使后续仍在生成也自然待机', async () => {
+test('首句前允许思考，首句后跨生成、合成及换句停顿保持姿态，重连可读同一状态', async () => {
   vi.useFakeTimers()
   const solo = structuredClone(scene)
   solo.slots[0].presentation = { model: { id: 'solo-v3' } }
@@ -491,17 +491,38 @@ test('V3 等待首句就绪时维持思考，首句开演后即使后续仍在�
   })
   try {
     const id = await planner.createSequence(solo, { timedDialogue: true })
-    await planner.setActivity(id, 'thinking')
+    planner.setDialogueTurnActive(id, true)
     const [first] = await planner.appendGuides(id, [{ ...guide, ready: false }])
     expect((await planner.getProgress(id)).activity).toBe('thinking')
     await planner.resolveGuide(first, { audio: null })
     const started = await planner.getProgress(id)
     expect(started.current.guideId).toBe(first)
+    expect(started.holdDialoguePose).toBe(true)
     expect(started.activity).toBe('idle')
     await vi.advanceTimersByTimeAsync(started.current.durationMs + 16000)
     const gap = await planner.getProgress(id)
     expect(gap.current).toBeNull()
-    expect(gap.defaultPerformances[0].resolvedPerformance.thinkingMotions).toBeUndefined()
+    expect(gap.holdDialoguePose).toBe(true)
+    const reconnected = vi.fn()
+    const disconnect = planner.observe(id, reconnected)
+    expect(reconnected.mock.lastCall[0].snapshot.holdDialoguePose).toBe(true)
+    await planner.setActivity(id, 'idle')
+    const [second] = await planner.appendGuides(id, [{ ...guide, ready: false }])
+    expect((await planner.getProgress(id)).holdDialoguePose).toBe(true)
+    await planner.resolveGuide(second, { audio: null })
+    await planner.appendGuides(id, [{ ...guide, pauseBeforeMs: 300 }])
+    const secondDuration = (await planner.getProgress(id)).current.durationMs
+    await vi.advanceTimersByTimeAsync(secondDuration + 299)
+    expect(await planner.getProgress(id)).toMatchObject({ current: null, holdDialoguePose: true })
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await planner.getProgress(id)).current).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(secondDuration)
+    planner.setDialogueTurnActive(id, false)
+    expect(reconnected.mock.lastCall[0].snapshot).toMatchObject({
+      current: null,
+      holdDialoguePose: false
+    })
+    disconnect()
   } finally {
     await planner.close()
   }

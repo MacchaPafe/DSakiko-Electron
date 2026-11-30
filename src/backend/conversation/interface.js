@@ -1297,7 +1297,7 @@ export class Conversations {
     const signal = run.controller.signal
     let performanceSettings = run.prepared.performanceSettings
     try {
-      await this.performance.setActivity(state.sequenceId, 'thinking')
+      this.performance.setDialogueTurnActive(state.sequenceId, true)
       // 在对话串行队列之外等待耗时的模型生成，仅在收到增量响应或工具结果回调时进入队列更新状态，防止长任务占住队列导致 stopTurn 无法执行。
       const result = await abortable(
         this.agent.run(
@@ -1399,7 +1399,7 @@ export class Conversations {
           this.assets.reportMaintenance(error)
         }
         await this.performance.stopTransitionGuide(state.sequenceId)
-        await this.performance.setActivity(state.sequenceId, 'idle')
+        this.performance.setDialogueTurnActive(state.sequenceId, false)
         this.publish(state)
       })
       await this.assets.releaseWhenPossible(run.prepared.resourceOwner)

@@ -172,6 +172,7 @@
  * @property {Scene} scene 当前场景。
  * @property {PerformanceSelection} defaultPresentation 空闲展示选择。
  * @property {'idle' | 'thinking' | 'voice-input'} activity 当前宿主活动。
+ * @property {boolean} holdDialoguePose 首句已开始且本轮尚未结束，演员跨句延续姿态。
  * @property {Array<{slotId: string, resolvedPerformance: ResolvedPerformance}>} defaultPerformances 各演员的自动展示资源。
  * @property {'empty' | 'waiting' | 'playing' | 'closed'} state 仅描述演出状态。
  * @property {GuideProgress | null} current 当前普通 guide；等待材料时为 null。

@@ -86,6 +86,7 @@ function dialogueStage() {
   }
   stage.actors[0].surface = {
     model: {},
+    fit() {},
     motionGroups: { dialogue: [{ File: 'talk.motion3.json' }, { File: 'next.motion3.json' }] },
     adapter,
     destroy() {}
@@ -117,6 +118,7 @@ test('回放正在展示的台词时，从头播放同一动作和表情', async
     report({ current: { guideId: 'live', guide, elapsedMs: 500, durationMs: 800 } })
     await vi.advanceTimersByTimeAsync(0)
     expect(adapter.startMotion).toHaveBeenCalledOnce()
+    adapter.isPlayingMotion = (group, index) => group === 'dialogue' && index === 0
     await stage.replayLine('chat')
     await vi.advanceTimersByTimeAsync(0)
     expect(stage.state).toMatchObject({ text: guide.text, replayingLine: true })
@@ -177,7 +179,7 @@ test('离开后回到小剧场保持静音，主动回放时新朝向从下一�
   }
 })
 
-test('舞台按 Guide 相对时标启动补播，跳过过期动作且换句立即清理', async () => {
+test('舞台跳过过期动作，新句接管后旧请求失效，已开始的手势自然收尾', async () => {
   vi.useFakeTimers()
   const { stage, report, adapter } = dialogueStage()
   let now = 0
@@ -214,10 +216,47 @@ test('舞台按 Guide 相对时标启动补播，跳过过期动作且换句立�
     expect(current()).toBe(true)
     report({ current: null })
     expect(current()).toBe(false)
-    expect(adapter.stopMotions).toHaveBeenCalledTimes(2)
+    expect(adapter.stopMotions).not.toHaveBeenCalled()
     report({ current: { guideId: 'ended', guide, elapsedMs: 13000, durationMs: 13000 } })
     await vi.advanceTimersByTimeAsync(0)
     expect(motionIndices()).toEqual([1])
+  } finally {
+    stage.dispose()
+  }
+})
+
+test('单人相邻台词选中仍在播放的相同动作时延续手势并更新表情', async () => {
+  vi.useFakeTimers()
+  const { stage, report, adapter } = dialogueStage()
+  const motion = { member: 'talk.motion3.json' }
+  const show = (id, expression) =>
+    report({
+      current: {
+        guideId: id,
+        elapsedMs: 0,
+        durationMs: 1000,
+        guide: {
+          slotId: 'role',
+          text: '你好',
+          resolvedPerformance: {
+            motion,
+            motionCues: [{ atMs: 0, durationMs: 1000, motion }],
+            expression: { id: expression }
+          }
+        }
+      }
+    })
+  try {
+    show('first', 'serious')
+    await vi.advanceTimersByTimeAsync(0)
+    report({ current: null, holdDialoguePose: true })
+    await vi.advanceTimersByTimeAsync(300)
+    adapter.isPlayingMotion = () => true
+    show('second', 'smile')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(adapter.stopMotions).not.toHaveBeenCalled()
+    expect(adapter.startMotion).toHaveBeenCalledOnce()
+    expect(adapter.setExpression).toHaveBeenLastCalledWith('smile', expect.any(Function))
   } finally {
     stage.dispose()
   }
@@ -286,6 +325,95 @@ test('停止旧播放后可立刻回放，新播放不受旧动作的迟到结�
   expect(vi.getTimerCount()).toBe(0)
 })
 
+test.each(['v2', 'v3'])(
+  '%s 在台词及空档阻止 SDK 自动待机和迟到的待机预约，整轮结束后恢复',
+  (version) => {
+    let allowed = true
+    const state = {
+      shouldRequestIdleMotion: () => true,
+      start: vi.fn((motion) => Boolean(motion))
+    }
+    const sdkStart = state.start
+    createRuntimeAdapter({ internalModel: { motionManager: { state } } }, version, () => allowed)
+    expect(state.shouldRequestIdleMotion()).toBe(true)
+    allowed = false
+    expect(state.shouldRequestIdleMotion()).toBe(false)
+    expect(state.start({}, 'idle', 0, 1)).toBe(false)
+    expect(sdkStart).toHaveBeenCalledWith(null, 'idle', 0, 1)
+    expect(state.start({}, 'talk', 0, 3)).toBe(true)
+    allowed = true
+    expect(state.shouldRequestIdleMotion()).toBe(true)
+    expect(state.start({}, 'idle', 0, 1)).toBe(true)
+  }
+)
+
+test('小剧场实时换人和自动、手动回放的句间均保留演员表情和手势', async () => {
+  vi.useFakeTimers()
+  const { stage, report, adapter } = dialogueStage()
+  const first = stage.actors[0]
+  const second = stage.createActor()
+  const other = {
+    ...adapter,
+    startMotion: vi.fn().mockResolvedValue(true),
+    setExpression: vi.fn().mockResolvedValue(true)
+  }
+  second.surface = { ...first.surface, adapter: other }
+  second.state.shownOutfitKey = first.state.shownOutfitKey
+  stage.dual = true
+  stage.actors.push(second)
+  const slots = ['role', 'other'].map((id) => ({ id, presentation: { model: { id: 'model' } } }))
+  const scene = { slots }
+  const talk = { motion: { member: 'talk.motion3.json' }, expression: { id: 'worried' } }
+  const idle = { motion: { member: 'next.motion3.json' }, expression: { id: 'neutral' } }
+  const guides = slots.map(({ id }) => ({
+    slotId: id,
+    text: '好',
+    resolvedPerformance: talk,
+    subtitleDurationMs: 100,
+    pauseBeforeMs: 300
+  }))
+  const defaultPerformances = slots.map(({ id }) => ({ slotId: id, resolvedPerformance: idle }))
+  const materials = { scene, defaultPerformances, guides }
+  const line = (index) => ({
+    guideId: String(index),
+    guide: guides[index],
+    elapsedMs: 0,
+    durationMs: 100
+  })
+  try {
+    report({ scene, defaultPerformances, current: line(0), holdDialoguePose: true })
+    await vi.advanceTimersByTimeAsync(0)
+    report({ scene, defaultPerformances, current: null, holdDialoguePose: true })
+    await vi.advanceTimersByTimeAsync(300)
+    report({ scene, defaultPerformances, current: line(1), holdDialoguePose: true })
+    await vi.advanceTimersByTimeAsync(0)
+    for (const actor of [first, second]) expect(actor.surface.holdDialoguePose).toBe(true)
+    for (const performer of [adapter, other]) {
+      expect(performer.startMotion).toHaveBeenCalledTimes(1)
+      expect(performer.setExpression.mock.calls.map(([id]) => id)).toEqual(['worried'])
+    }
+    report({ scene, defaultPerformances, current: null, holdDialoguePose: false })
+    await vi.advanceTimersByTimeAsync(0)
+    for (const performer of [adapter, other])
+      expect(performer.setExpression).toHaveBeenLastCalledWith('neutral', expect.any(Function))
+    for (const automatic of [true, false]) {
+      stage.player.setReplayAuto(automatic)
+      stage.player.replay(materials)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(first.surface.holdDialoguePose).toBe(true)
+      expect(adapter.setExpression).toHaveBeenLastCalledWith('worried', expect.any(Function))
+      if (!automatic) stage.player.advanceReplay()
+      await vi.advanceTimersByTimeAsync(automatic ? 300 : 0)
+      expect(adapter.setExpression).toHaveBeenLastCalledWith('worried', expect.any(Function))
+      expect(other.setExpression).toHaveBeenLastCalledWith('worried', expect.any(Function))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(first.surface.holdDialoguePose).toBe(false)
+    }
+  } finally {
+    stage.dispose()
+  }
+})
+
 test('V3 适配器切换不同动作时保留旧条目交叉淡出并对齐时长，同动作实例重放先去重', () => {
   const queue = {
     _motions: [],
@@ -328,7 +456,7 @@ test('V3 适配器切换不同动作时保留旧条目交叉淡出并对齐时�
     })
   })
 
-  const idleMotion = makeMotion(2.0, 2.0)
+  const idleMotion = makeMotion(0.15, 0.15)
   const turnMotion = makeMotion(0.8, 0.8)
 
   const idleEntry = motionManager._startMotion(idleMotion)

@@ -1,15 +1,28 @@
 /** 复制自旧 WebUI 的 SDK 差异适配；每个实例只拥有一个模型。 */
 export class Live2DRuntimeAdapter {
-  constructor(model, version) {
+  constructor(model, version, allowIdleMotion = null) {
     this.model = model
     this.version = version
     this.mouthOpen = 0
     this.eyeOpenOverride = null
     this.beforeModelUpdate = () => this.applyParameterOverrides()
     this.model.internalModel?.on?.('beforeModelUpdate', this.beforeModelUpdate)
+    if (allowIdleMotion) this.guardAutomaticIdle(allowIdleMotion)
     if (version === 'v3') {
       this.enableParameterOnlyAutoBreath()
       this.enableSmoothCrossFade()
+    }
+  }
+
+  guardAutomaticIdle(allowed) {
+    const state = this.model.internalModel.motionManager.state
+    const shouldRequest = state.shouldRequestIdleMotion.bind(state)
+    state.shouldRequestIdleMotion = () => allowed() && shouldRequest()
+    // 待机可能已在异步加载。提交空动作会按 SDK 的规则释放待机预约，保留现有动作。
+    const start = state.start.bind(state)
+    state.start = (motion, group, index, priority) => {
+      if (priority === 1 && !allowed()) motion = null
+      return start(motion, group, index, priority)
     }
   }
 
@@ -34,13 +47,8 @@ export class Live2DRuntimeAdapter {
       const incomingFade = motion?.getFadeInTime?.()
       if (Number.isFinite(incomingFade) && incomingFade > 0) {
         for (const entry of existing) {
-          const currentFade = entry._motion?.getFadeOutTime?.()
-          const targetFade =
-            Number.isFinite(currentFade) && currentFade > 0
-              ? Math.min(currentFade, incomingFade)
-              : incomingFade
-          entry.setFadeOut?.(targetFade)
-          entry._motion?.setFadeOutTime?.(targetFade)
+          entry.setFadeOut?.(incomingFade)
+          entry._motion?.setFadeOutTime?.(incomingFade)
         }
       }
       return handle
@@ -206,11 +214,12 @@ export class Live2DRuntimeAdapter {
  * 为两代 SDK 提供共同的参数和动作操作。
  * @param {object} model Pixi Live2D 模型实例。
  * @param {'v2'|'v3'} version 已读取模型 JSON 的版本。
+ * @param {(() => boolean) | null} [allowIdleMotion] 正式舞台允许 SDK 自动请求待机的时机。
  * @returns {Live2DRuntimeAdapter} 独占该模型的适配器。
  */
-export function createRuntimeAdapter(model, version) {
+export function createRuntimeAdapter(model, version, allowIdleMotion = null) {
   if (version !== 'v2' && version !== 'v3') {
     throw new Error(`不支持的 Live2D 版本：${version}`)
   }
-  return new Live2DRuntimeAdapter(model, version)
+  return new Live2DRuntimeAdapter(model, version, allowIdleMotion)
 }

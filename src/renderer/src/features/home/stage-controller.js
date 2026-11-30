@@ -370,6 +370,7 @@ export class StageController {
       progress?.scene.slots.find((item) => item.id === this.history?.line.speakerId) ??
       progress?.scene.slots[0]
     if (!progress) {
+      for (const actor of this.actors) actor.surface.holdDialoguePose = false
       this.actors.forEach((actor) => actor.clearThinkingMotion())
       this.actors.forEach((actor) => actor.clearTimedMotion())
       for (const actor of this.actors) actor.desiredPlanKey = null
@@ -377,6 +378,8 @@ export class StageController {
       return
     }
     this.slots = progress.scene.slots
+    const holdDialoguePose =
+      snapshot.mode === 'replay' || Boolean(progress.current) || Boolean(progress.holdDialoguePose)
     for (const [index, actor] of this.actors.entries()) {
       const target = this.dual ? this.slots[index] : slot
       const speaking = Boolean(!snapshot.waiting && current && target?.id === current.guide.slotId)
@@ -392,9 +395,13 @@ export class StageController {
         actor.surface.adapter?.setSpeechActive(false)
       }
       actor.speaking = speaking
+      actor.surface.holdDialoguePose = holdDialoguePose
+      let plan = idle
+      if (speaking) plan = current.guide.resolvedPerformance
+      else if (holdDialoguePose) plan = null
       actor.present(
         target,
-        speaking ? current.guide.resolvedPerformance : idle,
+        plan,
         speaking ? current.guideId : null,
         snapshot.mode === 'replay' && this.replayRequest?.kind === 'line' && speaking,
         idle
@@ -455,9 +462,12 @@ export class StageController {
     this.mouth = (this.mouth ?? 0) + (target - (this.mouth ?? 0)) * 0.35
     const snapshot = this.player.getSnapshot()
     for (const actor of this.actors) {
-      if (!actor.awaitingModel && (actor.speaking || !this.dual)) {
-        actor.surface.adapter?.setSpeechActive(true)
-        actor.surface.adapter?.setMouthOpen(this.mouth)
+      if (!actor.awaitingModel) {
+        const voicing = Boolean(
+          actor.speaking && this.audio && !this.audio.paused && !this.audio.ended
+        )
+        actor.surface.adapter?.setSpeechActive(voicing)
+        actor.surface.adapter?.setMouthOpen(voicing ? this.mouth : 0)
       }
       actor.advanceTimedMotion(snapshot.elapsedMs)
       actor.advanceThinkingMotion()

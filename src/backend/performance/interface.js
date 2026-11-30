@@ -49,6 +49,7 @@ const followUpDelayMs = 3000
  * @property {Map<string, object>} mappings 各演员位置的模型动作与状态映射配置。
  * @property {import('../../shared/contracts/presentation.js').PerformanceSelection} defaultPresentation 空闲时的默认动作与表情选择。
  * @property {'idle' | 'thinking' | 'voice-input'} activity 当前宿主活动，用于动作组自动选择。
+ * @property {'inactive' | 'before-first-line' | 'playing'} dialoguePhase 本轮首句开播后保持姿态，直到宿主确认整轮结束。
  */
 
 /**
@@ -169,6 +170,7 @@ export class Performance {
       modelStates: new Map(),
       mappings,
       activity: 'idle',
+      dialoguePhase: 'inactive',
       defaultPresentation: { motion: 'auto', expression: 'auto' }
     })
     return id
@@ -560,6 +562,14 @@ export class Performance {
     this.publish(sequence)
   }
 
+  /** 生成中的队列可以暂时为空；由对话宿主划定整轮边界。 */
+  setDialogueTurnActive(sequenceId, active) {
+    const sequence = this.sequence(sequenceId)
+    sequence.dialoguePhase = active ? 'before-first-line' : 'inactive'
+    sequence.activity = active ? 'thinking' : 'idle'
+    this.publish(sequence)
+  }
+
   /** 将资源路径作为包内 member 输出，绝对磁盘路径不进入演出协议。 */
   resolvedGuide(scene, mappings, guide, target = null) {
     const slot = scene.slots.find((item) => item.id === guide.slotId)
@@ -718,6 +728,7 @@ export class Performance {
         break
       }
       this.clearTransitions(sequence)
+      if (sequence.dialoguePhase === 'before-first-line') sequence.dialoguePhase = 'playing'
       if (sequence.timedDialogue) {
         // 流式回复可能在首句已经开始演出后继续生成；句间不再切回思考动作。
         if (
@@ -808,6 +819,7 @@ export class Performance {
       waitingFor: state === 'waiting' ? sequence.queue[0] : null,
       defaultPresentation: copy(sequence.defaultPresentation),
       activity: sequence.activity,
+      holdDialoguePose: !sequence.closed && sequence.dialoguePhase === 'playing',
       defaultPerformances:
         this.guides.get(sequence.current)?.listenerPlans ??
         this.defaultPlans(

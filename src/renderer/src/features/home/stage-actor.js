@@ -196,8 +196,8 @@ export class StageActor {
     const epoch = this.epoch
     const planKey = JSON.stringify([guideId, plan, slot?.presentation, direction])
     if (this.thinkingMotion && this.thinkingMotion.key !== planKey)
-      this.clearThinkingMotion(!plan?.motion)
-    if (this.timedMotion?.key !== planKey) this.clearTimedMotion()
+      this.clearThinkingMotion(!plan?.motion && !this.surface.holdDialoguePose)
+    if (this.timedMotion?.key !== planKey) this.clearTimedMotion(false)
     this.desiredPlanKey = planKey
     void this.showModel(slot?.presentation ?? null).then((shown) => {
       if (
@@ -223,6 +223,7 @@ export class StageActor {
           plan,
           epoch,
           key: planKey,
+          restartMotion,
           adapter: this.surface.adapter,
           index: -1,
           cue: null,
@@ -267,10 +268,10 @@ export class StageActor {
     )
   }
 
-  clearTimedMotion() {
+  clearTimedMotion(stop = true) {
     const timed = this.timedMotion
     this.timedMotion = null
-    if (timed?.cue) timed.adapter?.stopMotions()
+    if (stop && timed?.cue) timed.adapter?.stopMotions()
   }
 
   advanceTimedMotion(elapsedMs) {
@@ -287,7 +288,7 @@ export class StageActor {
       timed.cue = null
     } else if (timed.applied) return
     const cue = timed.cue
-    if (previous && !cue) timed.adapter?.stopMotions()
+    // 时间表只约束何时还能启动动作。已启动的动作可以跨过句间空档自然收尾。
     timed.applied = true
     // 恢复窗口时只消费当前有效区间；异步加载完的旧动作也不能越过计划终点启动。
     const current = () =>
@@ -298,7 +299,7 @@ export class StageActor {
       { ...timed.plan, motion: cue?.motion ?? null },
       timed.epoch,
       timed.key,
-      Boolean(cue),
+      timed.restartMotion,
       current
     )
   }
@@ -330,9 +331,11 @@ export class StageActor {
         for (const [group, entries] of Object.entries(this.surface.motionGroups ?? {})) {
           const index = entries.findIndex((entry) => (entry.File ?? entry.file) === file)
           if (index < 0) continue
-          // 同一个动作还在播放时，SDK 会拒绝重新申请该组和编号。
-          if (restartMotion || (onStarted && adapter.isPlayingMotion(group, index)))
+          // 普通交接延续相同手势，表情仍独立更新；显式重播才重新申请该动作。
+          if (adapter.isPlayingMotion(group, index)) {
+            if (!restartMotion && !onStarted) break
             adapter.stopMotions()
+          }
           const started = await adapter.startMotion(group, index, 3, fadeInMs, true, current)
           if (started && current()) onStarted?.(adapter)
           break

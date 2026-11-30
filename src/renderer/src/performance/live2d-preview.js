@@ -228,10 +228,14 @@ export class Live2DPreview {
         if (!model.destroyed) model.destroy({ texture: true, baseTexture: true })
         return false
       }
-      adapter = createRuntimeAdapter(model, version)
+      adapter = createRuntimeAdapter(
+        model,
+        version,
+        this.stage ? () => !this.holdDialoguePose : null
+      )
       adapter.setSpeechActive(false)
       // 待机动作可选；动作文件损坏时仍应能显示模型的默认姿态。
-      if (available[initialIdle]?.length)
+      if (!this.holdDialoguePose && available[initialIdle]?.length)
         await Promise.race([model.motion(initialIdle, 0, 1).catch(() => false), interrupted])
       if (!current() || this.destroyed) {
         adapter.destroy()

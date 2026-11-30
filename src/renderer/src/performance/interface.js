@@ -15,7 +15,7 @@ import { uiPreferences } from '../host/ui-preferences.js'
  * @property {() => void} [close] 释放全部输出资源。
  */
 /** @typedef {Pick<GuideProgress, 'guideId' | 'guide' | 'durationMs' | 'elapsedMs' | 'recurring'>} LocalGuideProgress 本地回放无需伪造后端时标和运行身份。 */
-/** @typedef {{scene: SequenceSnapshot['scene'], current: LocalGuideProgress | null, transition: LocalGuideProgress | null}} LocalProgress 实时或回放的共同展示材料。 */
+/** @typedef {{scene: SequenceSnapshot['scene'], current: LocalGuideProgress | null, transition: LocalGuideProgress | null, holdDialoguePose?: boolean}} LocalProgress 实时或回放的共同展示材料。 */
 /** @typedef {{progress: LocalProgress, receivedAt: number, frozenAt?: number}} PlaybackAnchor 记录收到快照时的本地单调时标，不要求两台机器时钟同步。 */
 /**
  * @typedef {object} PlaybackSnapshot
@@ -152,7 +152,7 @@ export class Performance {
         this.suppressScript &&
         progress.scene?.slots?.some((slot) => slot.supportsInward !== undefined)
       )
-        progress = { ...progress, current: null, transition: null }
+        progress = { ...progress, current: null, transition: null, holdDialoguePose: false }
       this.latest = { progress, receivedAt: this.now() }
       if (this.mode === 'live') this.adopt(this.latest)
       else this.publish()
