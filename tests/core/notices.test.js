@@ -238,7 +238,8 @@ async function voiceBackend() {
   vi.spyOn(backend.characters, 'list').mockResolvedValue([{ id: role.id }])
   vi.spyOn(backend.setup, 'componentReady').mockResolvedValue(false)
   let ready = false
-  vi.spyOn(backend.setup, 'speechReady').mockImplementation(async () => ready)
+  vi.spyOn(backend.setup, 'gsvReady').mockResolvedValue(true)
+  vi.spyOn(backend.setup, 'speechMaterialsReady').mockImplementation(async () => ready)
   vi.spyOn(backend.setup, 'installComponent').mockImplementation(async (job, item) => {
     ready = true
     await writeJson(path.join(backend.setup.directory, 'installations.json'), {

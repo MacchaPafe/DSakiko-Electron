@@ -1543,6 +1543,8 @@ app.on('window-all-closed', () => app.quit())`
       expect(jobRequests).toEqual([])
       const readCatalog = backend.setup.getCatalog.bind(backend.setup)
       backend.setup.getCatalog = (options) => readCatalog({ ...options, refresh: false })
+      // 舞台模型可在启动封面退场前就绪，主页到退场后才接收设置快捷键。
+      await page.locator('.setup-loading[data-covering-home]').waitFor({ state: 'detached' })
       await page.keyboard.press('ControlOrMeta+,')
       const settings = page.getByRole('dialog', { name: '设置' })
       await settings.getByRole('heading', { name: '已配置的连接' }).waitFor()
@@ -1626,11 +1628,12 @@ app.on('window-all-closed', () => app.quit())`
         true
       )
       await settings.getByRole('button', { name: '关闭设置' }).click()
+      // 后续工具栏和斜杠命令共用已安装的合成引擎；识别夹具只用于本次录音。
+      vi.spyOn(backend.setup, 'gsvReady').mockResolvedValue(true)
       const actualFeatureState = backend.setup.getFeatureState.bind(backend.setup)
       backend.setup.getFeatureState = async () => ({
         ...(await actualFeatureState()),
-        asrReady: true,
-        gsvReady: true
+        asrReady: true
       })
       const transcribe = vi
         .spyOn(backend.recognition, 'transcribe')
