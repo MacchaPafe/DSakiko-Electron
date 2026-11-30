@@ -315,7 +315,7 @@ export function HistoryTurn({
 
   const turnItems = [
     {
-      label: '从本轮结束处分叉',
+      label: '分支到新聊天',
       icon: <GitBranch size={14} aria-hidden="true" />,
       onSelect: () => submit('fork')
     }

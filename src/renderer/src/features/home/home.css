@@ -978,6 +978,41 @@ section.home-subtitle::before {
   border-bottom: 1px solid var(--border);
   font-size: 16px;
 }
+.history-panel > header[data-has-tabs='true'] {
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: 32px 1fr 32px;
+  align-items: center;
+}
+.history-panel-tabs {
+  grid-column: 2;
+  justify-self: center;
+}
+.history-panel-close {
+  grid-column: 3;
+  justify-self: end;
+}
+.history-panel-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.history-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
 .history-scroll {
   flex: 1;
   min-height: 0;

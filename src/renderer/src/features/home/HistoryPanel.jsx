@@ -439,29 +439,46 @@ export function HistoryPanel({
     setUnread(false)
   }
   const theatre = snapshot?.chat.mode === 'scripted-dialogue'
+  const historyTitle = theatre ? '小剧场记录' : '聊天记录'
+  const hasReminders = reminders.length > 0
+  const activeTab = hasReminders ? tab : 'history'
+
+  // 当最后一条待触发提醒被删除或触发后，自动切回聊天记录，避免停留在已隐藏的提醒页签。
+  useEffect(() => {
+    if (!hasReminders && tab === 'reminders') setTab('history')
+  }, [hasReminders, tab, setTab])
+
   return (
-    <Tabs asChild value={tab} onValueChange={setTab}>
+    <Tabs asChild value={activeTab} onValueChange={setTab}>
       <aside
         className="history-panel"
-        aria-label={tab === 'history' ? '聊天记录' : '本对话的提醒'}
+        aria-label={activeTab === 'history' ? historyTitle : '本对话的提醒'}
         ref={panel}
         style={size}
       >
-        <header>
-          <TabList aria-label="对话侧栏">
-            <Tab value="history">{theatre ? '小剧场记录' : '聊天记录'}</Tab>
-            <Tab value="reminders">提醒</Tab>
-          </TabList>
+        <header data-has-tabs={hasReminders ? 'true' : undefined}>
+          {hasReminders ? (
+            <TabList aria-label="对话侧栏" className="history-panel-tabs">
+              <Tab value="history">{historyTitle}</Tab>
+              <Tab value="reminders">
+                <span>提醒</span>
+                <span className="history-tab-count">{reminders.length}</span>
+              </Tab>
+            </TabList>
+          ) : (
+            <h2 className="history-panel-title">{historyTitle}</h2>
+          )}
           <Button
             variant="ghost"
             size="icon"
-            aria-label={tab === 'history' ? '收起聊天记录' : '收起提醒'}
+            className="history-panel-close"
+            aria-label={activeTab === 'history' ? '收起聊天记录' : '收起提醒'}
             onClick={onClose}
           >
             <ChevronRight />
           </Button>
         </header>
-        {tab === 'history' && returnFromBranch && (
+        {activeTab === 'history' && returnFromBranch && (
           <div className="history-branch-notice" role="status">
             <span className="history-branch-notice-label">
               <GitBranch size={13} aria-hidden="true" />
@@ -539,10 +556,12 @@ export function HistoryPanel({
           })}
           {snapshot?.problem && <p className="home-inline-problem">{snapshot.problem.message}</p>}
         </TabPanel>
-        <TabPanel value="reminders" className="reminder-pane">
-          <ReminderList items={reminders} chatId={snapshot?.chat.id} client={client} />
-        </TabPanel>
-        {tab === 'history' && unread && (
+        {hasReminders && (
+          <TabPanel value="reminders" className="reminder-pane">
+            <ReminderList items={reminders} chatId={snapshot?.chat.id} client={client} />
+          </TabPanel>
+        )}
+        {activeTab === 'history' && unread && (
           <Button className="history-latest" size="sm" onClick={latest}>
             <ArrowDown />
             新消息

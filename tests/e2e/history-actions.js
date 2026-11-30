@@ -58,7 +58,7 @@ export async function verifyHistoryActions(page, backend, chatId) {
   const first = history.locator('.history-turn').first()
   const before = new Set((await backend.conversations.listChats()).map((item) => item.id))
   await first.getByRole('button', { name: '本轮操作' }).click()
-  await page.getByRole('menuitem', { name: '从本轮结束处分叉' }).click()
+  await page.getByRole('menuitem', { name: '分支到新聊天' }).click()
   await history.getByRole('button', { name: '返回原对话' }).click()
   const copies = await backend.conversations.listChats()
   const branch = copies.find((item) => !before.has(item.id))

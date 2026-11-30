@@ -71,7 +71,7 @@ test('普通侧栏和剧情浮窗管理同一份提醒，删空后面板仍然�
     await page.locator('.home-chat-row > button:first-child').click()
     await button('查看提醒（2）').click()
     const historyTab = page.getByRole('tab', { name: '聊天记录' })
-    const reminderTab = page.getByRole('tab', { name: '提醒', exact: true })
+    const reminderTab = page.getByRole('tab', { name: /^提醒/ })
     await historyTab.click()
     const historyScroll = page.locator('.history-scroll')
     await historyScroll.evaluate((el) => {
@@ -111,8 +111,8 @@ test('普通侧栏和剧情浮窗管理同一份提醒，删空后面板仍然�
     await button('关闭提醒').click()
     await button('退出').click()
     await button('展开聊天记录').click()
-    await page.getByRole('tab', { name: '提醒', exact: true }).click()
-    await page.getByText('当前对话没有待提醒').waitFor()
+    await page.getByRole('heading', { name: '聊天记录', exact: true }).waitFor()
+    expect(await page.getByRole('tab', { name: /^提醒/ }).count()).toBe(0)
   } finally {
     await app?.close()
     await backend?.close()

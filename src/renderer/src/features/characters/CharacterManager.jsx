@@ -55,7 +55,6 @@ export function CharacterManager({
 }) {
   const nameInputId = useId()
   const selfNameSwitchId = useId()
-  const originalFormNameInputId = useId()
   const formNameInputId = useId()
   const promptInputId = useId()
   const themeInputId = useId()
@@ -574,12 +573,13 @@ export function CharacterManager({
       }
       await client.assets.collectUnused({}).catch(() => null)
       await onRefresh()
+      const targetLabel = latest.forms.length > 1 ? '当前人格' : '该角色'
       if (removedPackage) {
-        feedback = '已删除当前人格的语音模型并释放磁盘空间。'
+        feedback = `已删除${targetLabel}的语音模型并释放磁盘空间。`
       } else if (previousPackageId) {
-        feedback = '已清空当前人格的语音配置；原语音包仍被其他角色使用，模型文件已保留。'
+        feedback = `已清空${targetLabel}的语音配置；原语音包仍被其他角色使用，模型文件已保留。`
       } else {
-        feedback = '已删除当前人格的语音模型并清理未使用的文件。'
+        feedback = `已删除${targetLabel}的语音模型并清理未使用的文件。`
       }
     })
     return feedback
@@ -680,6 +680,30 @@ export function CharacterManager({
       profileSummary = edited.bangDreamId
     } else {
       profileSummary = '其他角色 · 可导入本地 Live2D 模型'
+    }
+  }
+
+  const hasMultipleForms = Boolean(edited && edited.forms.length > 1)
+  const settingHeading = hasMultipleForms ? '人格设定' : '角色设定'
+  let settingDescription = ''
+  if (hasMultipleForms) {
+    settingDescription = '切换下方人格以分别编辑名称、提示词、头像、服装与语音。'
+  } else if (!isNew) {
+    settingDescription = '编辑角色的提示词、头像、外观与语音。'
+  }
+  const promptPlaceholder = hasMultipleForms
+    ? '请输入该人格的设定（如不同时期的性格、经历或说话风格），也可以点击右上角从 .txt 导入'
+    : '请输入角色设定（性格、背景、说话风格等），也可以直接粘贴萌娘百科或人物简介'
+  let live2dDescription = ''
+  if (form) {
+    if (hasMultipleForms) {
+      live2dDescription = form.models.length
+        ? `当前人格已安装 ${form.models.length} 套服装。`
+        : '当前人格尚未添加 Live2D 服装。'
+    } else {
+      live2dDescription = form.models.length
+        ? `已安装 ${form.models.length} 套服装。`
+        : '尚未添加 Live2D 服装。'
     }
   }
 
@@ -840,12 +864,13 @@ export function CharacterManager({
 
                 <section className="role-card">
                   <div className="role-card-header">
-                    <h3>角色信息</h3>
+                    <h3>{showSelfNameSwitch ? '角色信息' : '角色名称'}</h3>
                   </div>
                   <div className="role-field">
                     <Input
                       id={nameInputId}
                       aria-label="角色名称"
+                      placeholder="请输入角色名称，例如：丰川祥子"
                       value={edited.name}
                       onChange={updateName}
                     />
@@ -929,17 +954,27 @@ export function CharacterManager({
                 >
                   <div className="role-persona-header">
                     <div className="role-card-header">
-                      <h3>人格设定</h3>
-                      <p className="role-section-desc">
-                        {edited.forms.length > 1
-                          ? '切换下方人格以分别编辑名称、提示词、头像、服装与语音。'
-                          : '可为同一角色添加不同时期或形态的人格设定。'}
-                      </p>
+                      <h3>{settingHeading}</h3>
+                      {settingDescription && (
+                        <p className="role-section-desc">{settingDescription}</p>
+                      )}
                     </div>
-                    <Button type="button" variant="outline" size="sm" onClick={addForm}>
-                      <Plus size={14} aria-hidden="true" />
-                      添加人格
-                    </Button>
+                    {!isNew && (
+                      <Button
+                        type="button"
+                        variant={hasMultipleForms ? 'outline' : 'ghost'}
+                        size="sm"
+                        title={
+                          hasMultipleForms
+                            ? undefined
+                            : '为同一角色添加不同时期或形态的独立设定、外观与语音'
+                        }
+                        onClick={addForm}
+                      >
+                        <Plus size={14} aria-hidden="true" />
+                        {hasMultipleForms ? '添加人格' : '添加其他人格'}
+                      </Button>
+                    )}
                   </div>
 
                   {edited.forms.length > 1 && (
@@ -1070,22 +1105,6 @@ export function CharacterManager({
                         </div>
                       )}
 
-                      {base.forms.length === 1 &&
-                        edited.forms.length === 2 &&
-                        !base.forms.some((item) => item.id === formId) && (
-                          <div className="role-field">
-                            <label className="role-field-label" htmlFor={originalFormNameInputId}>
-                              原人格名称
-                            </label>
-                            <Input
-                              id={originalFormNameInputId}
-                              name={base.forms[0].id}
-                              value={edited.forms[0].displayName}
-                              onChange={editFormName}
-                            />
-                          </div>
-                        )}
-
                       {(edited.forms.length > 1 || edited.selfNameMode === 'form') && (
                         <div className="role-field">
                           <label className="role-field-label" htmlFor={formNameInputId}>
@@ -1094,6 +1113,7 @@ export function CharacterManager({
                           <Input
                             id={formNameInputId}
                             name={formId}
+                            placeholder="例如：黑祥 / 学生时期"
                             value={form.displayName}
                             onChange={editFormName}
                           />
@@ -1103,7 +1123,7 @@ export function CharacterManager({
                       {!isNew && (
                         <div className="role-field">
                           <label className="role-field-label" htmlFor={themeInputId}>
-                            人格主题色
+                            {hasMultipleForms ? '人格主题色' : '主题色'}
                           </label>
                           <div className="role-theme-row">
                             <div className="role-color-picker">
@@ -1164,6 +1184,7 @@ export function CharacterManager({
                         </div>
                         <Textarea
                           id={promptInputId}
+                          placeholder={promptPlaceholder}
                           value={form.description}
                           onChange={updateDescription}
                           rows={5}
@@ -1176,11 +1197,7 @@ export function CharacterManager({
                         <section className="role-card role-row">
                           <div className="role-card-header">
                             <h3>Live2D</h3>
-                            <p className="role-section-desc">
-                              {form.models.length
-                                ? `当前人格已安装 ${form.models.length} 套服装。`
-                                : '当前人格尚未添加 Live2D 服装。'}
-                            </p>
+                            <p className="role-section-desc">{live2dDescription}</p>
                           </div>
                           <Button type="button" variant="outline" size="sm" onClick={openWardrobe}>
                             <Shirt />
