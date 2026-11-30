@@ -2,11 +2,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from 'vitest'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { comparePromptPrefix } from '../../src/backend/diagnostics/prefix.js'
+import { builtinCharacterFixtures } from '../helpers/builtin-characters.js'
 
 async function withBackend(operation) {
   const directory = await mkdtemp(join(tmpdir(), 'sakiko-diagnostics-suite-'))
@@ -16,9 +16,7 @@ async function withBackend(operation) {
       appDataRoot: join(directory, 'app'),
       cacheRoot: join(directory, 'cache'),
       resourceLibraryRoot: join(directory, 'library'),
-      builtinDirectory: fileURLToPath(
-        new URL('../../resources/builtin-characters', import.meta.url)
-      ),
+      builtinDirectory: await builtinCharacterFixtures(directory),
       scanReminders: false,
       fetch: async () => {
         throw new Error('诊断夹具不得访问外网')

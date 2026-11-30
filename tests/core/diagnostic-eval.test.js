@@ -11,7 +11,7 @@ const exec = promisify(execFile)
 const script = fileURLToPath(new URL('../../scripts/manual/eval-tools.mjs', import.meta.url))
 
 test('真实模型 CLI 要求显式启用，并在模型 HTTP 传输层执行总请求上限', async () => {
-  await expect(exec(process.execPath, [script])).rejects.toMatchObject({
+  await expect(exec(process.execPath, [script], { timeout: 15000 })).rejects.toMatchObject({
     code: 1,
     stderr: expect.stringContaining('live_authorization_required')
   })
@@ -69,6 +69,7 @@ test('真实模型 CLI 要求显式启用，并在模型 HTTP 传输层执行总
       server.once('error', reject)
       server.listen(0, '127.0.0.1', resolve)
     })
+    const reportPath = join(directory, 'report.json')
     const args = [
       script,
       '--run-live',
@@ -79,25 +80,31 @@ test('真实模型 CLI 要求显式启用，并在模型 HTTP 传输层执行总
       '--base-url',
       'http://127.0.0.1:' + server.address().port + '/v1',
       '--max-requests',
-      '1'
+      '2',
+      '--case',
+      'disabled-tool,cache-health',
+      '--json',
+      reportPath
     ]
-    const options = { env: { ...process.env, DSAKIKO_EVAL_API_KEY: 'fixture-key' } }
-    const passed = join(directory, 'completed.json')
-    await exec(process.execPath, [...args, '--case', 'disabled-tool', '--json', passed], options)
-    const result = JSON.parse(await readFile(passed, 'utf8'))
-    expect(result.results[0]).toMatchObject({ passed: true, steps: [{ cacheHitRate: 0.2 }] })
-    expect(requests).toBe(1)
-
-    const capped = join(directory, 'capped.json')
-    await expect(
-      exec(process.execPath, [...args, '--case', 'cache-health', '--json', capped], options)
-    ).rejects.toMatchObject({ code: 1 })
-    const limited = JSON.parse(await readFile(capped, 'utf8'))
-    expect(limited).toMatchObject({ requests: 1, stopped: 'model_request_budget' })
+    const options = {
+      env: { ...process.env, DSAKIKO_EVAL_API_KEY: 'fixture-key' },
+      timeout: 60000
+    }
+    // 一次启动即可检查跨剧本共享请求上限，也只需导入一次发布模型。
+    await expect(exec(process.execPath, args, options)).rejects.toMatchObject({ code: 1 })
+    const result = JSON.parse(await readFile(reportPath, 'utf8'))
+    expect(result).toMatchObject({
+      requests: 2,
+      stopped: 'model_request_budget',
+      results: [
+        { id: 'disabled-tool', passed: true, requests: 1, steps: [{ cacheHitRate: 0.2 }] },
+        { id: 'cache-health', passed: false, requests: 1, error: 'model_request_budget' }
+      ]
+    })
     expect(requests).toBe(2)
   } finally {
     server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
     await rm(directory, { recursive: true, force: true })
   }
-}, 30000)
+}, 90000)
