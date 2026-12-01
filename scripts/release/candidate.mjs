@@ -99,9 +99,9 @@ try {
 
   const macDir = join(stamp, 'mac')
   await mkdir(macDir)
-  const macZip = `dsakiko-${version}-macos-arm64.zip`
-  const macDmg = `dsakiko-${version}-macos-arm64.dmg`
-  const windowsExe = `dsakiko-${version}-windows-x64-setup.exe`
+  const macZip = `dsakiko-next-${version}-macos-arm64.zip`
+  const macDmg = `dsakiko-next-${version}-macos-arm64.dmg`
+  const windowsExe = `dsakiko-next-${version}-windows-x64-setup.exe`
   const windowsPrefix = 'assets/windows-x64/'
   const macPrefix = `assets/macos-arm64/${version}/`
   await copyFile(join(files, macZip), join(macDir, macZip))

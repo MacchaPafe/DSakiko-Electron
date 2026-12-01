@@ -28,7 +28,7 @@ win:
   target:
     - nsis
 nsis:
-  artifactName: dsakiko-${version}-windows-${arch}-setup.${ext}
+  artifactName: dsakiko-next-${version}-windows-${arch}-setup.${ext}
   shortcutName: 数字小祥
   oneClick: false
   include: build/installer.nsh
@@ -50,4 +50,4 @@ mac:
     - dmg
 dmg:
   icon: build/macos-icon/Icon.icns
-  artifactName: dsakiko-${version}-macos-${arch}.${ext}
+  artifactName: dsakiko-next-${version}-macos-${arch}.${ext}

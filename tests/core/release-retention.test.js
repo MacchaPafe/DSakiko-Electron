@@ -17,10 +17,10 @@ import {
 
 const sha = 'a'.repeat(64)
 const now = Date.UTC(2026, 10, 30)
-const archiveKey = (version, extension = 'zip') =>
-  `assets/macos-arm64/${version}/dsakiko-${version}-macos-arm64.${extension}`
-const installerKey = (version, extension = 'exe') =>
-  `assets/windows-x64/dsakiko-${version}-windows-x64-setup.${extension}`
+const archiveKey = (version, extension = 'zip', prefix = 'dsakiko') =>
+  `assets/macos-arm64/${version}/${prefix}-${version}-macos-arm64.${extension}`
+const installerKey = (version, extension = 'exe', prefix = 'dsakiko') =>
+  `assets/windows-x64/${prefix}-${version}-windows-x64-setup.${extension}`
 
 function candidate(version, resetBetaHistory = false) {
   const beta = version.includes('-')
@@ -150,14 +150,16 @@ async function cleanupFixture(run) {
     const repository = 'example/desktop'
     const base = 'https://cdn.example/'
     const githubBase = `https://raw.githubusercontent.com/${repository}/refs/heads/update-index/`
-    const latest = '0.1.0-beta.4'
+    const latest = '0.1.0-beta.5'
     const old = '0.1.0-beta.3'
     const missingMirror = archiveKey(old, 'dmg')
+    const nextZip = archiveKey(latest, 'zip', 'dsakiko-next')
+    const nextInstaller = installerKey(latest, 'exe', 'dsakiko-next')
     const latestKeys = [
-      archiveKey(latest),
-      archiveKey(latest, 'dmg'),
-      installerKey(latest),
-      installerKey(latest, 'exe.blockmap')
+      nextZip,
+      nextZip.replace(/\.zip$/, '.dmg'),
+      nextInstaller,
+      nextInstaller + '.blockmap'
     ]
     const oldKeys = [
       archiveKey(old),
@@ -170,9 +172,9 @@ async function cleanupFixture(run) {
     const current = new Set(latestKeys)
     const publicIndices = new Map()
     const ledger = {
-      latest: { version: latest, candidate: '9-1', zip: archiveKey(latest), zipHash: sha },
+      latest: { version: latest, candidate: '9-1', zip: nextZip, zipHash: sha },
       channels: { stable: null, beta: { version: latest } },
-      betaReset: '9-1',
+      betaReset: '8-1',
       retired: { [old]: now }
     }
     for (const [origin, assetBase, keyOf] of [
@@ -184,9 +186,9 @@ async function cleanupFixture(run) {
       ]
     ]) {
       const url = (key) => assetBase + (origin === base ? key : releaseAsset(key).name)
-      const mac = `<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><sparkle:shortVersionString>${latest}</sparkle:shortVersionString><enclosure url="${url(archiveKey(latest))}"/></item></channel></rss>`
+      const mac = `<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><sparkle:shortVersionString>${latest}</sparkle:shortVersionString><enclosure url="${url(nextZip)}"/></item></channel></rss>`
       const payload = Buffer.from(
-        JSON.stringify({ version: latest, files: [{ url: url(installerKey(latest)) }] })
+        JSON.stringify({ version: latest, files: [{ url: url(nextInstaller) }] })
       ).toString('base64')
       const win = JSON.stringify({ payload, signature: 'test' })
       ledger.channels.beta[keyOf] = [checksum(mac), checksum(win)]
@@ -251,7 +253,7 @@ async function cleanupFixture(run) {
   }
 }
 
-test('回收执行核验双镜像并清理已归档的旧 beta，保留校验失败的副本', async () => {
+test('回收核验新版包的双镜像，并按原文件名处理已归档的旧 beta', async () => {
   await cleanupFixture(async ({ options, store, report, oldKeys }) => {
     await cleanup(options)
     expect(store.deleteObject).not.toHaveBeenCalled()
@@ -283,7 +285,7 @@ test('在线索引在执行前变化时，整次回收保留对象', async () =>
 
 test('手动作废未发布候选会清除对象并保留其他候选共用的文件', async () => {
   await cleanupFixture(async ({ options, store, jsonObjects, keys }) => {
-    const version = '0.1.0-beta.5'
+    const version = '0.1.0-beta.6'
     const solo = archiveKey(version).replace('.zip', '-from-7.delta')
     keys.add(solo)
     const prefix = 'candidates/10-1/'

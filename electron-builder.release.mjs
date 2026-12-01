@@ -48,7 +48,7 @@ export default {
       signIgnore: '\\.(?:asar|bin|car|dat|gz|icns|nib|pak|pickle|png|strings)$',
       target: ['dmg', 'zip'],
       publish: null,
-      artifactName: 'dsakiko-${version}-macos-${arch}.${ext}',
+      artifactName: 'dsakiko-next-${version}-macos-${arch}.${ext}',
       ...(process.env.DSAKIKO_MAC_BUILD_NUMBER && {
         bundleVersion: process.env.DSAKIKO_MAC_BUILD_NUMBER
       }),

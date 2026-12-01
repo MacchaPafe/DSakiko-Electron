@@ -60,33 +60,36 @@ test('已打包的应用启动和手动检查时都读取下载设置并选择�
   }
 })
 
-test('Windows 仅接受可信签名绑定的安装地址和摘要', () => {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-  const encodedKey = publicKey.export({ format: 'der', type: 'spki' }).toString('base64')
-  const info = {
-    version: '0.1.0-beta.3',
-    files: [
-      {
-        url: 'https://updates.example.org/dsakiko-0.1.0-beta.3-windows-x64-setup.exe',
-        size: 1,
-        sha512: createHash('sha512').update('a').digest('base64')
-      }
-    ]
+test.each(['dsakiko', 'dsakiko-next'])(
+  'Windows 仅接受可信签名绑定的 %s 安装地址和摘要',
+  (prefix) => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const encodedKey = publicKey.export({ format: 'der', type: 'spki' }).toString('base64')
+    const info = {
+      version: '0.1.0-beta.3',
+      files: [
+        {
+          url: `https://updates.example.org/${prefix}-0.1.0-beta.3-windows-x64-setup.exe`,
+          size: 1,
+          sha512: createHash('sha512').update('a').digest('base64')
+        }
+      ]
+    }
+    const payload = Buffer.from(JSON.stringify(info))
+    const envelope = {
+      payload: payload.toString('base64'),
+      signature: sign(null, payload, privateKey).toString('base64')
+    }
+    expect(windowsUpdates.verifyWindowsUpdate(envelope, encodedKey)).toEqual(info)
+    info.files[0].url = 'https://example.org/replaced.exe'
+    expect(() =>
+      windowsUpdates.verifyWindowsUpdate(
+        { ...envelope, payload: Buffer.from(JSON.stringify(info)).toString('base64') },
+        encodedKey
+      )
+    ).toThrow('更新清单签名无效')
   }
-  const payload = Buffer.from(JSON.stringify(info))
-  const envelope = {
-    payload: payload.toString('base64'),
-    signature: sign(null, payload, privateKey).toString('base64')
-  }
-  expect(windowsUpdates.verifyWindowsUpdate(envelope, encodedKey)).toEqual(info)
-  info.files[0].url = 'https://example.org/replaced.exe'
-  expect(() =>
-    windowsUpdates.verifyWindowsUpdate(
-      { ...envelope, payload: Buffer.from(JSON.stringify(info)).toString('base64') },
-      encodedKey
-    )
-  ).toThrow('更新清单签名无效')
-})
+)
 
 test('混合镜像保留三项独立设置，已保存的预发布选择优先于版本默认值', () => {
   expect(domesticDownloadState(domesticDownloads)).toBe(true)

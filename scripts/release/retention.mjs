@@ -8,13 +8,13 @@ export const channels = ['stable', 'beta']
 export const graceMs = 7 * 24 * 60 * 60 * 1000
 const releaseNumber = '(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)'
 const macAsset = new RegExp(
-  `^assets/macos-arm64/${releaseNumber}/dsakiko-\\1-macos-arm64\\.(zip|dmg)$`
+  `^assets/macos-arm64/${releaseNumber}/dsakiko-(?:next-)?\\1-macos-arm64\\.(zip|dmg)$`
 )
 const deltaAsset = new RegExp(
   `^assets/macos-arm64/${releaseNumber}/dsakiko-\\1-macos-arm64-from-\\d+\\.(delta)$`
 )
 const windowsAsset = new RegExp(
-  `^assets/windows-x64/dsakiko-${releaseNumber}-windows-x64-setup\\.(exe(?:\\.blockmap)?)$`
+  `^assets/windows-x64/dsakiko-(?:next-)?${releaseNumber}-windows-x64-setup\\.(exe(?:\\.blockmap)?)$`
 )
 const legacyBetaVersions = new Set(['0.1.0-beta.1', '0.1.0-beta.2', '0.1.0-beta.3'])
 
