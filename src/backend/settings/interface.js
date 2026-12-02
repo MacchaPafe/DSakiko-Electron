@@ -25,6 +25,7 @@ import {
 } from '../core/config.js'
 import { settingsDefinition, createDefaultSettings } from './definition.js'
 import { providerPresets } from '../../shared/contracts/llm-providers.js'
+import { internationalDownloads } from '../../shared/contracts/downloads.js'
 import { ReasoningCatalog } from './reasoning-catalog.js'
 import { normalizeConnection } from '../llm/connections.js'
 
@@ -138,6 +139,14 @@ export class Settings {
       revision: revisionItem.parse(revision, 'settings.revision'),
       ...parseConfig(settingsDefinition, values, { defaults: true })
     }
+    // 旧版总开关以三个下载来源共同记录，保留已选国际源的用户偏好。
+    if (
+      values.downloads?.backgrounds === undefined &&
+      Object.entries(internationalDownloads).every(
+        ([key, value]) => key === 'backgrounds' || state.settings.downloads[key] === value
+      )
+    )
+      state.settings.downloads.backgrounds = internationalDownloads.backgrounds
     return state
   }
 

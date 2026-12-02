@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -10,8 +11,10 @@ import {
 } from 'react'
 import {
   ArrowUp,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CircleArrowUp,
   Download,
   Pencil,
@@ -728,6 +731,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [toolsOpen, setToolsOpen] = useState(false)
   const [auto, setAuto] = useState(true)
   const [writing, setWriting] = useState(false)
+  const pendingStoryReply = useRef(null)
   /** @type {ReturnType<typeof useDialogNavigation<HomeDialogPage>>} */
   const { frames, open, push, replace, dismiss } = useDialogNavigation()
   const [diagState, setDiagState] = useState(null)
@@ -1547,6 +1551,40 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const liveAuto = !replaying && Boolean(state.sending || state.snapshot?.activeTurnId)
   const stageLocked = story && replaying
   const editorVisible = writing || (!stageState.text && !state.snapshot?.activeTurnId)
+  const storyWritable = Boolean(
+    story && !isTheatre && state.target.characterId && !state.snapshot?.participantIssue
+  )
+  // 仅当输入框可在展开与收起间切换时显示底部光条；空白新对话没有台词可退回，不显示收起入口。
+  const storyInputHandleVisible =
+    storyWritable &&
+    !activeInteraction.item &&
+    (!editorVisible || Boolean(stageState.text || state.snapshot?.activeTurnId))
+  const finishStoryReply = useEffectEvent((turnId) => {
+    const finished = state.snapshot?.executions.some(
+      (run) => run.turnId === turnId && run.state === 'finished'
+    )
+    if (!finished || replaying) return
+    setWriting(true)
+    // 展开后允许直接接话，同时保留用户在工具栏、记录或浮层中的键盘焦点。
+    const frame = requestAnimationFrame(() => {
+      const focus = document.activeElement
+      if (
+        document.hasFocus() &&
+        (focus === document.body || focus === stageElement.current) &&
+        !document.querySelector('dialog[open], :popover-open')
+      )
+        messageInput()?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  })
+  useLayoutEffect(() => {
+    const previous = pendingStoryReply.current
+    pendingStoryReply.current =
+      storyWritable && activeTurnId ? { chatId: activeChatId, turnId: activeTurnId } : null
+    // 回放和恢复旧存档都不会激活新轮次。只在亲历的这一轮演出正常结束时展开一次。
+    if (storyWritable && !activeTurnId && previous && previous.chatId === activeChatId)
+      return finishStoryReply(previous.turnId)
+  }, [storyWritable, activeChatId, activeTurnId])
   useLayoutEffect(() => {
     stage.current?.player.setStoryCaptions(story)
     const previous = previousStageCenter.current
@@ -1598,6 +1636,12 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
         if (commandPickerOpen || event.target.closest?.('[data-chat-command-escape]')) return
         event.preventDefault()
         event.stopImmediatePropagation()
+        // 输入框展开且有台词可退回时，先按 Escape 收起输入框，再按一次才退出剧情舞台。
+        if (storyInputHandleVisible && editorVisible && !historyOpen && !rootDialog) {
+          setWriting(false)
+          stageElement.current?.focus({ preventScroll: true })
+          return
+        }
         exitStory()
       } else if (
         event.code === 'Space' &&
@@ -1732,7 +1776,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       <div className="diag-composer-scenario">
         <FakeScenarioSelect
           compact
-          value={usingFakeConnection ? (state.snapshot.diagnosticScenarioId ?? 'format_repair') : ''}
+          value={
+            usingFakeConnection ? (state.snapshot.diagnosticScenarioId ?? 'format_repair') : ''
+          }
           disabled={savingFakeScenario || state.sending || !state.snapshot.admission.canGenerate}
           onChange={chooseFakeScenario}
         />
@@ -1896,6 +1942,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             initial={page.target}
             client={client}
             jobs={downloads.backgrounds}
+            backgroundMirror={state.settings?.downloads?.backgrounds}
             outfitJobs={downloads.outfits}
             onClose={onDismiss}
             onDownloads={showStageDownloads}
@@ -2248,15 +2295,6 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 chat={subtitleChat}
                 manual={replayingTurn && !auto}
                 advance={advanceStory}
-                writable={
-                  !isTheatre &&
-                  Boolean(
-                    state.target.characterId && !state.snapshot?.participantIssue && stageState.text
-                  )
-                }
-                editing={editorVisible}
-                toggleEditor={toggleEditor}
-                draft={state.draft}
               />
             ) : (
               <Subtitle
@@ -2307,81 +2345,100 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 <InteractionCards active={activeInteraction} client={client} now={now} />
               ) : (
                 <Composer
-                onRecordingChange={onRecordingChange}
-                compact={story && !editorVisible}
-                onFocus={story ? () => setWriting(true) : undefined}
-                identityControl={<IdentityButton state={state} flow={flow} onOpen={openIdentity} />}
-                diagnosticsControl={
-                  diagState?.enabled && activeChatId ? (
-                    <ComposerDiagnosticsMenu
-                      captureEnabled={chatDiag.captureEnabled}
-                      disabled={state.sending}
-                      onToggleCapture={handleToggleChatCapture}
-                      onOpenViewer={() => openDiagnosticsViewer(null)}
-                    />
-                  ) : null
-                }
-                fakeConnection={fakeConnection}
-                savingFakeScenario={savingFakeScenario}
-                fakeScenarioControl={fakeScenarioControl}
-                state={state}
-                flow={flow}
-                asrReady={Boolean(setupState.features?.asrReady)}
-                onVoiceInstall={openAsrInstall}
-                onConfigure={() => openSettings()}
-                onSend={sendMessage}
-                replyVoice={replyVoice}
-                commandOptions={commandOptions}
-                diagnosticOptions={diagnosticOptions}
-                scenarioProgress={
-                  currentPlan &&
-                  (currentPlan.scenario.steps.length > 1 ||
-                    currentPlan.scenario.workspaceFiles?.length > 0) ? (
-                    <div className="diag-popover-row" role="group" aria-label="诊断剧本进度">
-                      <span>
-                        {currentPlan.scenario.title}
-                        {currentPlan.scenario.steps.length > 1
-                          ? ` · 步骤 ${currentPlan.stepIndex + 1} / ${currentPlan.scenario.steps.length}`
-                          : ''}
-                      </span>
-                      <div className="diag-viewer-actions">
-                        {currentPlan.scenario.workspaceFiles?.length > 0 && activeChatId && (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={fillingScenario || state.sending}
-                            onClick={() =>
-                              void client.diagnostics
-                                .prepareScenario(activeChatId, currentPlan.scenario.id)
-                                .catch((error) => flow.update({ problem: error.message }))
-                            }
-                          >
-                            准备测试文件
-                          </Button>
-                        )}
-                        {currentPlan.stepIndex + 1 < currentPlan.scenario.steps.length && (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={
-                              !activeChatId ||
-                              !currentPlan.sent ||
-                              fillingScenario ||
-                              state.sending ||
-                              !state.snapshot?.admission.canGenerate
-                            }
-                            onClick={fillNextScenarioStep}
-                          >
-                            填入下一步
-                          </Button>
-                        )}
+                  onRecordingChange={onRecordingChange}
+                  compact={story && !editorVisible}
+                  onFocus={story ? () => setWriting(true) : undefined}
+                  identityControl={
+                    <IdentityButton state={state} flow={flow} onOpen={openIdentity} />
+                  }
+                  diagnosticsControl={
+                    diagState?.enabled && activeChatId ? (
+                      <ComposerDiagnosticsMenu
+                        captureEnabled={chatDiag.captureEnabled}
+                        disabled={state.sending}
+                        onToggleCapture={handleToggleChatCapture}
+                        onOpenViewer={() => openDiagnosticsViewer(null)}
+                      />
+                    ) : null
+                  }
+                  fakeConnection={fakeConnection}
+                  savingFakeScenario={savingFakeScenario}
+                  fakeScenarioControl={fakeScenarioControl}
+                  state={state}
+                  flow={flow}
+                  asrReady={Boolean(setupState.features?.asrReady)}
+                  onVoiceInstall={openAsrInstall}
+                  onConfigure={() => openSettings()}
+                  onSend={sendMessage}
+                  replyVoice={replyVoice}
+                  commandOptions={commandOptions}
+                  diagnosticOptions={diagnosticOptions}
+                  scenarioProgress={
+                    currentPlan &&
+                    (currentPlan.scenario.steps.length > 1 ||
+                      currentPlan.scenario.workspaceFiles?.length > 0) ? (
+                      <div className="diag-popover-row" role="group" aria-label="诊断剧本进度">
+                        <span>
+                          {currentPlan.scenario.title}
+                          {currentPlan.scenario.steps.length > 1
+                            ? ` · 步骤 ${currentPlan.stepIndex + 1} / ${currentPlan.scenario.steps.length}`
+                            : ''}
+                        </span>
+                        <div className="diag-viewer-actions">
+                          {currentPlan.scenario.workspaceFiles?.length > 0 && activeChatId && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={fillingScenario || state.sending}
+                              onClick={() =>
+                                void client.diagnostics
+                                  .prepareScenario(activeChatId, currentPlan.scenario.id)
+                                  .catch((error) => flow.update({ problem: error.message }))
+                              }
+                            >
+                              准备测试文件
+                            </Button>
+                          )}
+                          {currentPlan.stepIndex + 1 < currentPlan.scenario.steps.length && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={
+                                !activeChatId ||
+                                !currentPlan.sent ||
+                                fillingScenario ||
+                                state.sending ||
+                                !state.snapshot?.admission.canGenerate
+                              }
+                              onClick={fillNextScenarioStep}
+                            >
+                              填入下一步
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ) : null
-                }
-              />
+                    ) : null
+                  }
+                />
               ))}
           </div>
+          {storyInputHandleVisible && (
+            <button
+              type="button"
+              className="story-input-handle"
+              data-open={editorVisible || undefined}
+              data-draft={Boolean(!editorVisible && state.draft) || undefined}
+              aria-label={editorVisible ? '收起输入框' : '展开输入框'}
+              aria-expanded={editorVisible}
+              title={editorVisible ? '收起输入框' : state.draft ? '继续编辑' : '展开输入框'}
+              onClick={toggleEditor}
+            >
+              <span className="story-input-bar" aria-hidden="true" />
+              <span className="story-input-cue" aria-hidden="true">
+                {editorVisible ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
+              </span>
+            </button>
+          )}
           {story && historyOpen && (
             <StoryLog
               snapshot={state.snapshot}

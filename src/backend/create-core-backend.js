@@ -186,7 +186,13 @@ export async function createCoreBackend({
         releaseResources: async () => {}
       })
     : () => setup.acquireRuntime('asr')
-  const backgrounds = new Backgrounds({ appDataRoot, cacheRoot, assets, fetch: transport })
+  const backgrounds = new Backgrounds({
+    appDataRoot,
+    cacheRoot,
+    assets,
+    settings,
+    fetch: transport
+  })
   await assets.initialize()
   await backgrounds.initialize()
   await setup.initialize()

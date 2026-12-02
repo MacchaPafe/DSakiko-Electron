@@ -24,6 +24,7 @@ import {
 } from '../core/support.js'
 import { chatSettings } from '../core/defaults.js'
 import { randomInt } from 'node:crypto'
+import { conversationDelta } from './snapshot-delta.js'
 import { isReplayableDialogue, lastDialogue } from '../../shared/chat-history.js'
 
 const REPLY_LINE_PAUSE_MS = 300
@@ -205,6 +206,7 @@ export class Conversations {
     this.loading = new Map()
     this.queue = new SerialQueue()
     this.bus = new SnapshotBus()
+    this.updates = new SnapshotBus()
     this.runtimeId = uuid()
     this.closed = false
     this.pendingCompletions = new Map()
@@ -559,8 +561,16 @@ export class Conversations {
   publish(state) {
     state.revision += 1
     // 缓存最近一次完整发布的快照，避免外部 getSnapshot 在某次异步修改中途读到尚未修改完毕的内部状态。
+    const previous = state.published
     state.published = this.snapshot(state)
     this.bus.emit(state.chat.id, state.published)
+    // 同一版本只比较一次历史，所有在线客户端共享计算结果。
+    if (this.updates.hasSubscribers(state.chat.id)) {
+      const update = previous
+        ? conversationDelta(previous, state.published)
+        : { kind: 'snapshot', snapshot: state.published }
+      this.updates.emit(state.chat.id, update)
+    }
   }
 
   /**
@@ -2169,6 +2179,7 @@ export class Conversations {
       await this.assets.releaseWhenPossible(state.resourceOwner)
     this.closed = true
     this.bus.clear()
+    this.updates.clear()
   }
 
   /**
@@ -3467,6 +3478,18 @@ export class Conversations {
   async observe(chatId, listener) {
     const state = await this.state(chatId)
     return this.bus.subscribe(chatId, listener, state.published ?? this.snapshot(state))
+  }
+
+  /**
+   * 为网络订阅建立独立基线，重连时重新交付当前完整聊天。
+   * @param {string} chatId 对话编号。
+   * @param {Function} listener 接收完整快照或相邻版本的变更。
+   * @returns {Promise<() => void>} 取消订阅。
+   */
+  async observeUpdates(chatId, listener) {
+    const state = await this.state(chatId)
+    state.published ??= this.snapshot(state)
+    return this.updates.subscribe(chatId, listener, { kind: 'snapshot', snapshot: state.published })
   }
 
   /**

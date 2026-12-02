@@ -116,7 +116,7 @@ export async function verifySlashCommands(page, backend, chatId) {
   await expect.poll(() => focused(wardrobeTrigger)).toBe(true)
 
   await expand.click()
-  if (!(await input.isVisible())) await page.locator('.story-pen').click()
+  if (!(await input.isVisible())) await page.getByRole('button', { name: '展开输入框' }).click()
   await input.fill('/background')
   await palette.waitFor()
   await input.press('Escape')
@@ -137,6 +137,9 @@ export async function verifySlashCommands(page, backend, chatId) {
   await page.keyboard.press('Escape')
   await bgPicker.waitFor({ state: 'hidden' })
   await expect.poll(() => focused(input)).toBe(true)
+  expect(await expand.isVisible()).toBe(false)
+  await page.keyboard.press('Escape')
+  await input.waitFor({ state: 'hidden' })
   expect(await expand.isVisible()).toBe(false)
   await page.keyboard.press('Escape')
   await expand.waitFor()

@@ -275,6 +275,31 @@ test('HTTP 上传按已校验用途路由，图片和音频统一授权读取', 
   ).rejects.toThrow()
 })
 
+test('附件表单保留原始字节，并按请求身份和文件内容去重', async () => {
+  const { assets } = await fixture()
+  const server = await startHttpServer({ assets })
+  cleanups.push(() => server.close())
+  const client = createBackendClient(server)
+  cleanups.push(() => client.close())
+  const { draftId } = await client.assets.createDraft()
+  const metadata = {
+    draftId,
+    name: '附件.bin',
+    mediaType: 'application/octet-stream',
+    purpose: 'attachment'
+  }
+  const options = { requestId: 'same-upload' }
+  const bytes = Uint8Array.of(0, 1, 255)
+  const upload = () => client.assets.uploadFile(new Blob([bytes]), metadata, options)
+  const [first, retry] = await Promise.all([upload(), upload()])
+  expect(first).toEqual(retry)
+  const access = await client.assets.access(first.asset)
+  expect(new Uint8Array(await (await fetch(access.url)).arrayBuffer())).toEqual(bytes)
+  await expect(
+    client.assets.uploadFile(new Blob(['changed']), metadata, options)
+  ).rejects.toHaveProperty('code', 'request_conflict')
+})
+
 test('系统默认目录与三个独立覆盖值，安装包和重叠路径被拒绝', async () => {
   const { directory, roots } = await fixture()
   const mac = resolveDataDirectories({ platform: 'darwin', home: '/Users/example', env: {} })

@@ -463,6 +463,62 @@ test('重生成请求重试及删除历史后的旧请求均不重跑', async ()
   expect((await backend.conversations.getSnapshot(chatId)).chat.turns).toHaveLength(0)
   expect(agent.run).toHaveBeenCalledTimes(2)
 })
+test('增量订阅与全量订阅一致，保留未编辑轮次，回溯和重连后都能恢复', async () => {
+  const { backend, chatId } = await fixture()
+  const server = await startHttpServer(backend)
+  cleanups.push(() => server.close())
+  const sockets = []
+  class CapturedSocket extends WebSocket {
+    constructor(url) {
+      super(url)
+      sockets.push(this)
+    }
+  }
+  const client = createBackendClient({ ...server, WebSocket: CapturedSocket })
+  cleanups.push(() => client.close())
+  let latest, full
+  client.conversations.observe(
+    chatId,
+    (s) => {
+      latest = s
+    },
+    { historyDeltas: true }
+  )
+  client.conversations.observe(chatId, (s) => {
+    full = s
+  })
+  async function verify() {
+    const expected = await client.conversations.getSnapshot(chatId)
+    await until(
+      () => latest?.revision === expected.revision && full?.revision === expected.revision
+    )
+    expect(latest).toEqual(expected)
+    expect(full).toEqual(expected)
+  }
+  await verify()
+  for (const text of ['第一轮', '第二轮']) {
+    await client.conversations.createTurn(chatId, { text, attachments: [] }, { requestId: text })
+    await until(async () => !(await backend.conversations.getSnapshot(chatId)).activeTurnId)
+  }
+  await verify()
+  const [first, second] = latest.chat.turns
+  await client.conversations.editHistory(chatId, {
+    kind: 'user',
+    turnId: first.id,
+    messageId: first.messages[0].id,
+    content: { text: '改写第一轮', attachments: [] }
+  })
+  await verify()
+  expect(latest.chat.turns[1]).toBe(second)
+  expect(first.messages[0].content.text).toBe('第一轮')
+  await client.conversations.rollback(chatId, first.id)
+  await verify()
+  sockets[0].close()
+  await client.conversations.rollback(chatId, null)
+  await until(() => sockets.length >= 2 && latest.chat.turns.length === 0)
+  await verify()
+})
+
 test('WebSocket 断线重连读取最新快照，不停止后端任务', async () => {
   const { backend, chatId } = await fixture()
   const server = await startHttpServer(backend)

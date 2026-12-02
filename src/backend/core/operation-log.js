@@ -25,12 +25,20 @@ export function logFault(error, options = {}) {
   })
 }
 
-/** 为异步操作及其派生任务关联同一编号；只记录白名单路由或固定阶段名称。 */
+/**
+ * 为异步操作及其派生任务关联同一编号；只记录白名单路由或固定阶段名称。
+ * @template T
+ * @param {string} source 操作来源。
+ * @param {string} operation 固定的操作名称。
+ * @param {() => T | Promise<T>} run 要执行的操作。
+ * @param {{trace?: boolean, notify?: boolean, failureLevel?: 'WARN' | 'ERROR'}} [options] 是否记录起止、发布反馈卡，以及异常日志级别。
+ * @returns {Promise<T>} 操作结果。
+ */
 export async function loggedOperation(
   source,
   operation,
   run,
-  { trace = true, notify = true } = {}
+  { trace = true, notify = true, failureLevel } = {}
 ) {
   if (!sink) return run()
   const operationId = context.getStore()?.operationId ?? randomUUID()
@@ -54,7 +62,7 @@ export async function loggedOperation(
       if (error?.name === 'AbortError' || error?.problem?.code === 'cancelled') {
         if (trace) logEvent(source, 'cancelled', { durationMs: Date.now() - start })
       } else {
-        logFault(error, { notify, durationMs: Date.now() - start })
+        logFault(error, { notify, level: failureLevel, durationMs: Date.now() - start })
       }
       throw error
     }

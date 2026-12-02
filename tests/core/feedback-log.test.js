@@ -7,7 +7,7 @@ import { startHttpServer } from '../../src/server/http-server.js'
 import { DAY, FeedbackLog, RollingLog } from '../../src/main/feedback-log.js'
 import { exportFeedback } from '../../src/main/feedback-export.js'
 import { loggedOperation, setOperationLog } from '../../src/backend/core/operation-log.js'
-import { problem } from '../../src/backend/core/support.js'
+import { failure, problem } from '../../src/backend/core/support.js'
 
 let directory
 let general
@@ -99,6 +99,39 @@ test('未知业务异常通过真实 HTTP 返回相同编号，重放原请求�
     const text = await readFile(general.active, 'utf8')
     expect(text).toContain(first.problem.errorId)
     expect(text).not.toMatch(/PRIVATE_BACKEND_ERROR|PRIVATE_API_KEY/)
+  } finally {
+    await server.close()
+  }
+})
+
+test('在线背景缩略图请求失败时返回问题并记录警告，不发布反馈卡', async () => {
+  setOperationLog(log)
+  const server = await startHttpServer({
+    backgrounds: {
+      async preview() {
+        throw failure('background_network', '背景资源连接失败或超时，请重试。')
+      }
+    }
+  })
+  try {
+    const response = await fetch(server.baseUrl + '/api/v1/call/backgrounds/preview', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + server.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args: ['images/backgrounds/classroom.png'] })
+    })
+    expect(response.status).toBe(400)
+    const payload = await response.json()
+    expect(payload.problem.code).toBe('background_network')
+    expect(log.notices.size).toBe(0)
+    const records = (await readFile(general.active, 'utf8')).trim().split('\n')
+    expect(records.map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({
+        level: 'WARN',
+        event: 'failed',
+        operation: 'backgrounds.preview',
+        code: 'background_network'
+      })
+    ])
   } finally {
     await server.close()
   }

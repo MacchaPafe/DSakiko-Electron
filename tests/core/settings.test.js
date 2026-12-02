@@ -78,6 +78,27 @@ test('旧的默认语速和停顿只迁移一次，显式设回旧数值可以�
   expect((await settings.get()).speech).toEqual(legacy)
 })
 
+test('背景镜像默认使用 ModelScope，旧版国际预设延续 R2，自定义来源可以保存', async () => {
+  const { settings } = await fixture()
+  expect(await settings.get('downloads.backgrounds')).toBe('modelscope')
+  const international = { update: 'github', live2d: 'r2', voice: 'huggingface' }
+  const legacy = async (downloads) =>
+    writeJson(settings.file, {
+      settings: { revision: 1, downloads },
+      connections: {},
+      secrets: {}
+    })
+  await legacy({ ...international, update: 'cdn' })
+  expect(await settings.get('downloads.backgrounds')).toBe('modelscope')
+  await legacy(international)
+  expect(await settings.get('downloads.backgrounds')).toBe('r2')
+  await settings.update({ downloads: { backgrounds: 'modelscope' } })
+  expect((await settings.get()).downloads).toMatchObject({
+    ...international,
+    backgrounds: 'modelscope'
+  })
+})
+
 test('set 立即保存嵌套配置，update 批量保存一次并保留未提供的字段', async () => {
   const { settings, roots, assets } = await fixture()
   const notifications = []

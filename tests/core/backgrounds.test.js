@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
@@ -11,6 +12,7 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XKZkAAAAASUVORK5CYII=',
   'base64'
 )
+const sha256 = createHash('sha256').update(png).digest('hex')
 const cleanups = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -26,6 +28,18 @@ async function fixture(getFile) {
   }
   const assets = new MediaAssets(roots)
   const transport = vi.fn((url, options) => {
+    if (url.startsWith('https://www.modelscope.cn/')) {
+      expect(options.headers.Authorization).toBeUndefined()
+      expect(options.redirect).toBe('manual')
+      if (url.endsWith('/backgrounds/catalog.json')) {
+        return Response.json({
+          schemaVersion: 1,
+          items: [{ r2_key: key, kind: 'background', name: '教室', sha256, preview_sha256: sha256 }]
+        })
+      }
+      expect(url).toMatch(/\/backgrounds\/(previews|original)\/classroom\.png$/u)
+      return new Response(png)
+    }
     expect(options.headers.Authorization).toBe('Bearer test-download')
     expect(options.redirect).toBe('error')
     expect(new URL(url).origin).toBe('https://models.dsakiko.org')
@@ -35,7 +49,8 @@ async function fixture(getFile) {
     expect(url.endsWith('/' + key)).toBe(true)
     return getFile ? getFile(options.signal) : new Response(png)
   })
-  const options = { ...roots, assets, fetch: transport, token: 'test-download' }
+  const settings = { get: vi.fn().mockResolvedValue('r2') }
+  const options = { ...roots, assets, settings, fetch: transport, token: 'test-download' }
   const backgrounds = new Backgrounds(options)
   await assets.initialize()
   await backgrounds.initialize()
@@ -108,6 +123,36 @@ test('每张在线原图只有一个任务，图库移除后仍由对话持有�
   await backgrounds.maintain()
   expect(backgrounds.data.removed).toEqual([])
   await expect(assets.inspect(asset)).rejects.toThrow()
+})
+
+test('镜像切换后从所选镜像读取目录和缩略图，已暂停的下载可从新镜像继续且保持图库身份', async () => {
+  const { backgrounds, options } = await fixture(
+    (signal) =>
+      new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      )
+  )
+  expect(await backgrounds.catalog()).toMatchObject([{ key, mirror: 'r2' }])
+  const { id } = await backgrounds.start(key)
+  await backgrounds.control(id, 'pause')
+  options.settings.get.mockResolvedValue('modelscope')
+  expect(await backgrounds.catalog()).toMatchObject([{ key, mirror: 'modelscope', sha256 }])
+  await backgrounds.preview(key)
+  await backgrounds.control(id, 'resume')
+  await vi.waitFor(() => expect(backgrounds.data.jobs[0].status).toBe('succeeded'))
+  expect(backgrounds.data.jobs[0]).toMatchObject({ id, source: { key, mirror: 'modelscope' } })
+  expect(backgrounds.data.items).toMatchObject([{ key }])
+  expect(options.fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    '/api/images',
+    '/' + key,
+    '/datasets/Jerry4787/dsakiko-live2d/resolve/master/backgrounds/catalog.json',
+    '/datasets/Jerry4787/dsakiko-live2d/resolve/master/backgrounds/previews/classroom.png',
+    '/datasets/Jerry4787/dsakiko-live2d/resolve/master/backgrounds/original/classroom.png'
+  ])
+  options.settings.get.mockResolvedValue('r2')
+  await expect(backgrounds.start(key)).rejects.toMatchObject({
+    problem: { code: 'background_installed' }
+  })
 })
 
 test('暂停、重启与重试保留任务身份，失败的图片不会进入图库', async () => {

@@ -17,12 +17,6 @@ import './story-stage.css'
 
 function Glyph({ kind }) {
   const paths = {
-    pen: (
-      <>
-        <path d="m4 20 1.3-5.5L16.7 3.1a2.3 2.3 0 0 1 3.3 3.3L8.6 17.8Z" fill="currentColor" />
-        <path d="m6 13.8 4.1 4.1" stroke="#545873" strokeWidth="1.7" />
-      </>
-    ),
     auto: (
       <>
         <path
@@ -161,21 +155,8 @@ export function StoryRail({
   )
 }
 
-/** @param {object} props 当前一句字幕与句内翻页、写回复操作。 @returns {import('react').ReactElement} 剧情字幕及独立笔形入口。 */
-export function StoryCaption({
-  state,
-  chat,
-  subtitles,
-  manual,
-  advance,
-  writable,
-  editing,
-  toggleEditor,
-  draft
-}) {
-  let reply = '回复'
-  if (editing) reply = '收起回复'
-  else if (draft) reply = '继续编辑'
+/** @param {object} props 当前一句字幕与句内翻页操作。 @returns {import('react').ReactElement} 剧情字幕。 */
+export function StoryCaption({ state, chat, subtitles, manual, advance }) {
   return (
     <div className="story-caption">
       {state.text && (
@@ -196,19 +177,6 @@ export function StoryCaption({
           )}
         </section>
       )}
-      <div className="story-caption-actions">
-        {writable && (
-          <button
-            className="story-pen"
-            aria-label={reply}
-            title={reply}
-            aria-expanded={editing}
-            onClick={toggleEditor}
-          >
-            <Glyph kind="pen" />
-          </button>
-        )}
-      </div>
     </div>
   )
 }

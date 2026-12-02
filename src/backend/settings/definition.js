@@ -154,6 +154,10 @@ export const settingsDefinition = {
   downloads: {
     update: config.enum({ default: domesticDownloads.update, values: ['cdn', 'github'] }),
     live2d: config.enum({ default: domesticDownloads.live2d, values: ['modelscope', 'r2'] }),
+    backgrounds: config.enum({
+      default: domesticDownloads.backgrounds,
+      values: ['modelscope', 'r2']
+    }),
     voice: config.enum({ default: domesticDownloads.voice, values: ['modelscope', 'huggingface'] }),
     detailed: config.boolean({ default: false }),
     prerelease: config.enum({ default: null, values: [null, false, true] })

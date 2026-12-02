@@ -7,6 +7,7 @@ import { failure, requireValue } from '../core/support.js'
 import { sha256, relativeFile } from './files.js'
 
 const modelsOrigin = 'https://models.dsakiko.org'
+const live2dDataset = 'https://www.modelscope.cn/datasets/Jerry4787/dsakiko-live2d/resolve/master/'
 const sources = {
   voices:
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/character-voices/',
@@ -15,7 +16,8 @@ const sources = {
   'gsv-huggingface': 'https://huggingface.co/XXXXRT/GPT-SoVITS-Pretrained/resolve/main/',
   runtimes:
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/runtimes/',
-  live2d: 'https://www.modelscope.cn/datasets/Jerry4787/dsakiko-live2d/resolve/master/',
+  live2d: live2dDataset,
+  backgrounds: live2dDataset + 'backgrounds/',
   'live2d-r2': modelsOrigin + '/'
 }
 

@@ -20,9 +20,10 @@ function empty() {
 
 /** 全局背景图库。图库、对话与访问租约分别持有资源，任务完成与原图入库一次提交。 */
 export class Backgrounds {
-  constructor({ appDataRoot, cacheRoot, assets, fetch, token }) {
+  constructor({ appDataRoot, cacheRoot, assets, settings, fetch, token }) {
     this.file = path.join(appDataRoot, 'backgrounds.json')
     this.assets = assets
+    this.settings = settings
     this.source = new BackgroundSource(fetch, { cacheRoot, token })
     this.queue = new SerialQueue()
     this.events = new SnapshotBus()
@@ -61,11 +62,15 @@ export class Backgrounds {
   observe(listener) {
     return this.events.subscribe('items', listener, this.data.items)
   }
-  catalog(refresh) {
-    return this.source.catalog(refresh)
+  async mirror() {
+    return (await this.settings?.get('downloads.backgrounds')) ?? 'modelscope'
   }
-  preview(key) {
-    return this.source.preview(key)
+
+  async catalog(refresh) {
+    return this.source.catalog(refresh, await this.mirror())
+  }
+  async preview(key) {
+    return this.source.preview(key, await this.mirror())
   }
 
   /**
@@ -145,7 +150,7 @@ export class Backgrounds {
   }
 
   async start(key) {
-    const source = await this.source.item(key)
+    const source = await this.source.item(key, await this.mirror())
     const job = await this.change((data) => {
       requireValue(
         !this.closed && !data.items.some((row) => row.key === key),
@@ -230,10 +235,16 @@ export class Backgrounds {
       requireValue(job.status !== 'installing', 'background_installing', '图片正在保存。')
       if (action === 'resume') {
         requireValue(!this.closed && ['paused', 'interrupted', 'failed'].includes(job.status))
+        // 下载中的任务保存当时的来源，恢复时允许切到当前设置的镜像重试。
+        const mirror = await this.mirror()
+        const source =
+          (job.source.mirror ?? 'r2') === mirror
+            ? job.source
+            : await this.source.item(job.source.key, mirror)
         const next = await this.change((data) =>
           Object.assign(
             data.jobs.find((row) => row.id === id),
-            { status: 'running', problem: undefined, progress: undefined }
+            { source, status: 'running', problem: undefined, progress: undefined }
           )
         )
         this.launch(next)

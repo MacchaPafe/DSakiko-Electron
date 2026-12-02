@@ -21,6 +21,12 @@ const MIRROR_ITEMS = [
     international: { value: internationalDownloads.live2d, label: 'R2' }
   },
   {
+    key: 'backgrounds',
+    title: '背景图片',
+    domestic: { value: domesticDownloads.backgrounds, label: 'ModelScope' },
+    international: { value: internationalDownloads.backgrounds, label: 'R2' }
+  },
+  {
     key: 'voice',
     title: 'GPT-SoVITS 模型',
     domestic: { value: domesticDownloads.voice, label: 'ModelScope' },
@@ -49,7 +55,7 @@ function describeMirrorSource(item, preferences) {
  * @returns {string} 当前下载来源描述文本。
  */
 function buildPresetDescription(preferences, groupState) {
-  const details = '程序更新、Live2D 模型与 GPT-SoVITS 模型'
+  const details = '程序更新、Live2D 模型、背景图片与 GPT-SoVITS 模型'
 
   if (groupState === true) return `当前从国内镜像下载${details}。`
   if (groupState === false) return `当前从国际源下载${details}。`

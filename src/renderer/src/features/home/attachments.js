@@ -58,13 +58,7 @@ export class AttachmentDraft {
         const bytes = new Uint8Array(await item.file.arrayBuffer())
         info = await window.dsakikoHost.importAttachment({ ...options, bytes })
       } else {
-        const data = await new Promise((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(reader.result.split(',')[1])
-          reader.onerror = () => reject(reader.error)
-          reader.readAsDataURL(item.file)
-        })
-        info = await this.client.assets.upload({ ...options, base64: data, purpose: 'attachment' })
+        info = await this.client.assets.uploadFile(item.file, { ...options, purpose: 'attachment' })
       }
       item.attachment = { asset: info.asset, name: info.name, mediaType: info.mediaType }
       item.state = 'ready'

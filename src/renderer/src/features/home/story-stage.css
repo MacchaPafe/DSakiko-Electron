@@ -141,15 +141,6 @@
   font-size: 0.92rem;
   margin-top: 6px;
 }
-.story-caption-actions {
-  align-self: stretch;
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  margin-left: auto;
-  padding-bottom: 4px;
-}
-.story-caption-actions button,
 .story-next,
 .story-log-close {
   display: grid;
@@ -160,9 +151,75 @@
   filter: drop-shadow(0 0 5px #72e6ff);
   cursor: pointer;
 }
-.story-pen svg {
-  width: 26px;
-  height: 26px;
+.story-input-handle {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 120px;
+  height: clamp(22px, 5vh, 36px);
+  padding-bottom: 2px;
+  border-radius: 12px 12px 0 0;
+  color: #dcf8ff;
+  cursor: pointer;
+  app-region: no-drag;
+}
+.story-input-bar,
+.story-input-cue {
+  grid-area: 1 / 1;
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+}
+.story-input-bar {
+  width: 44px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(220 244 255 / 32%);
+}
+.story-input-handle[data-draft] .story-input-bar {
+  background: rgb(158 233 255 / 60%);
+  box-shadow: 0 0 8px rgb(114 230 255 / 45%);
+}
+.story-input-cue {
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: translateY(3px);
+  color: #eeffff;
+  filter: drop-shadow(0 0 6px #72e6ff);
+}
+.story-input-handle[data-open] .story-input-cue {
+  transform: translateY(-3px);
+}
+.story-input-handle:is(:hover, :focus-visible) .story-input-bar {
+  opacity: 0;
+  transform: scaleX(0.6);
+}
+.story-input-handle:is(:hover, :focus-visible) .story-input-cue {
+  opacity: 1;
+  transform: translateY(0);
+}
+.story-input-handle:active .story-input-cue {
+  transform: translateY(-1px);
+}
+.story-input-handle[data-open]:active .story-input-cue {
+  transform: translateY(1px);
+}
+.story-input-handle:focus-visible {
+  outline: 2px solid #a6f2ff;
+  outline-offset: -4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-input-bar,
+  .story-input-cue {
+    transition: none;
+  }
 }
 .story-next {
   position: absolute;
@@ -170,7 +227,6 @@
   bottom: 0;
   font-size: 24px;
 }
-.story-caption-actions button:hover,
 .story-next:hover {
   color: white;
   filter: drop-shadow(0 0 8px #88eaff);

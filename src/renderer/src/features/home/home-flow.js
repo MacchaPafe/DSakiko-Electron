@@ -264,10 +264,14 @@ export class HomeFlow {
     }
     if (!target.chatId) return
     if (restoreStage) void this.restoreStage(target.chatId, epoch)
-    this.stopChat = this.client.conversations.observe(target.chatId, (snapshot) => {
-      if (epoch !== this.epoch) return
-      this.update({ snapshot, restoredStage: null })
-    })
+    this.stopChat = this.client.conversations.observe(
+      target.chatId,
+      (snapshot) => {
+        if (epoch !== this.epoch) return
+        this.update({ snapshot, restoredStage: null })
+      },
+      { historyDeltas: true }
+    )
   }
   selectChat = (chat) =>
     this.select({ characterId: chat.characterIds[0] ?? null, chatId: chat.id, tab: chat.mode })
@@ -720,8 +724,9 @@ export class HomeFlow {
       // 新建占位草稿交给正式聊天后，下一次“新对话”必须得到新的会话身份。
       if (!target.chatId) this.inputs.delete(key)
       onAccepted?.(chatId)
-      if (inputKey(this.state.target) === key) this.select({ ...target, chatId })
-      await this.refresh()
+      // 已打开的对话会收到本轮更新，重新选择会丢掉订阅基线和已加载的舞台。
+      if (!target.chatId && inputKey(this.state.target) === key) this.select({ ...target, chatId })
+      await this.refreshChats()
     } catch (error) {
       if (inputKey(this.state.target) === key) this.update({ problem: error.message })
     } finally {

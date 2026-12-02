@@ -1,10 +1,10 @@
 import { ResourceImports } from '../backend/resources/imports.js'
-import { Buffer } from 'node:buffer'
+import { Blob, Buffer } from 'node:buffer'
 import { URL } from 'node:url'
 import { setInterval, clearInterval } from 'node:timers'
 import { loggedOperation } from '../backend/core/operation-log.js'
 import http from 'node:http'
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { IMPORT_PURPOSES } from '../shared/contracts/assets.js'
 import { API_METHODS } from '../shared/contracts/api.js'
@@ -38,8 +38,8 @@ function matches(secret, supplied) {
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
-/** 累计接收大小受限的 JSON，拒绝超大请求后才进行完整解析。 */
-async function body(request) {
+/** 先限制请求总大小，再解析 JSON 或附件表单。 */
+async function body(request, acceptsFile) {
   const chunks = []
   let size = 0
   for await (const chunk of request) {
@@ -47,8 +47,23 @@ async function body(request) {
     requireValue(size <= 8 * 1024 * 1024, 'request_too_large')
     chunks.push(chunk)
   }
+  const bytes = Buffer.concat(chunks)
+  const type = request.headers['content-type'] ?? ''
+  if (acceptsFile && type.startsWith('multipart/form-data;')) {
+    try {
+      const form = await new globalThis.Response(bytes, {
+        headers: { 'Content-Type': type }
+      }).formData()
+      const command = form.get('command')
+      const file = form.get('file')
+      requireValue(typeof command === 'string' && file instanceof Blob)
+      return { command: JSON.parse(command), file: Buffer.from(await file.arrayBuffer()) }
+    } catch {
+      throw failure('invalid_input', '附件表单无效。')
+    }
+  }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return { command: JSON.parse(bytes.toString('utf8')) }
   } catch {
     throw failure('invalid_json', '请求体不是合法 JSON。')
   }
@@ -114,18 +129,20 @@ export async function startHttpServer(
     requireValue(matches('Bearer ' + token, request.headers.authorization), 'unauthorized')
   }
   /** 仅分派已由路由白名单核准的方法；资源上传将传输数据转换为后端材料。 */
-  function dispatch(namespace, method, args) {
+  function dispatch(namespace, method, args, file) {
+    const operation = namespace + '.' + method
     const trace =
       (API_METHODS[namespace][method] && !['assets', 'performance'].includes(namespace)) ||
       ['checkConnection', 'checkConnectionDraft', 'transcribe'].includes(method)
-    return loggedOperation(
-      'backend',
-      namespace + '.' + method,
-      () => invoke(namespace, method, args),
-      { trace }
-    )
+    // 在线背景缩略图已有占位图，后台加载失败无需打断用户。
+    const backgroundPreview = operation === 'backgrounds.preview'
+    return loggedOperation('backend', operation, () => invoke(namespace, method, args, file), {
+      trace,
+      notify: !backgroundPreview,
+      failureLevel: backgroundPreview ? 'WARN' : undefined
+    })
   }
-  async function invoke(namespace, method, args) {
+  async function invoke(namespace, method, args, file) {
     if (namespace === 'notices') {
       requireValue(args.length === (method === 'list' ? 0 : 1))
       return backend.notices[method](...args)
@@ -160,7 +177,7 @@ export async function startHttpServer(
       const [source] = args
       requireValue(
         source &&
-          typeof source.base64 === 'string' &&
+          (file !== undefined || typeof source.base64 === 'string') &&
           typeof source.name === 'string' &&
           typeof source.mediaType === 'string' &&
           IMPORT_PURPOSES.includes(source.purpose)
@@ -170,7 +187,7 @@ export async function startHttpServer(
           kind: 'bytes',
           name: source.name,
           mediaType: source.mediaType,
-          bytes: Buffer.from(source.base64, 'base64')
+          bytes: file ?? Buffer.from(source.base64, 'base64')
         },
         source.purpose,
         source.draftId ?? null
@@ -341,7 +358,7 @@ export async function startHttpServer(
         'method_not_found'
       )
       const [, namespace, method] = route
-      const command = await body(request)
+      const { command, file } = await body(request, namespace === 'assets' && method === 'upload')
       requireValue(Array.isArray(command.args) && command.args.length <= 8)
       // 所有接口参数只能是 JSON。AbortSignal、宿主权限、回调和本机路径不从网络注入。
       requireValue(!JSON.stringify(command.args).includes('"__proto__"'), 'invalid_input')
@@ -353,7 +370,8 @@ export async function startHttpServer(
             command.requestId.length <= 200
         )
         // 在启动副作用前登记共享 Promise，并发重试共同等待同一结果。容量满后拒绝，不淘汰旧身份。
-        const material = fingerprint({ namespace, method, args: command.args })
+        const fileHash = file && createHash('sha256').update(file).digest('hex')
+        const material = fingerprint({ namespace, method, args: command.args, fileHash })
         const previous = commands.get(command.requestId)
         if (previous) {
           requireValue(previous.material === material, 'request_conflict')
@@ -365,7 +383,7 @@ export async function startHttpServer(
             '命令去重记录达到本次运行上限，请重启服务。'
           )
           pending = Promise.resolve()
-            .then(() => dispatch(namespace, method, command.args))
+            .then(() => dispatch(namespace, method, command.args, file))
             .then(
               (value) => ({ value: value ?? null }),
               (error) => ({ problem: problem(error) })
@@ -439,7 +457,11 @@ export async function startHttpServer(
         subscriptions.set(command.id, registration)
         const listener = (snapshot) => deliver({ kind: 'snapshot', id: command.id, snapshot })
         let dispose
-        if (command.topic === 'conversation')
+        if (command.topic === 'conversation' && command.updates === 'turns-v1')
+          dispose = await backend.conversations.observeUpdates(command.key, (update) =>
+            deliver({ id: command.id, ...update })
+          )
+        else if (command.topic === 'conversation')
           dispose = await backend.conversations.observe(command.key, listener)
         else if (command.topic === 'chat-previews')
           dispose = backend.store.observePreviews(listener)

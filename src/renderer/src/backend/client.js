@@ -2,6 +2,7 @@
  * @typedef {object} ResourceClient
  * @property {(asset: import('../../../shared/contracts/common.js').AssetRef) => Promise<import('../../../backend/resources/interface.js').AssetInfo>} inspect 查询指定资源的元数据信息。
  * @property {(source: {name: string, mediaType: string, base64: string, purpose: import('../../../shared/contracts/assets.js').AssetPurpose, draftId?: string}) => Promise<import('../../../backend/resources/interface.js').AssetInfo>} upload 上传并导入草稿附件或长期模型资源。
+ * @property {(file: Blob, source: {name: string, mediaType: string, purpose: import('../../../shared/contracts/assets.js').AssetPurpose, draftId?: string}, options?: import('../../../shared/contracts/api.js').CallOptions) => Promise<import('../../../backend/resources/interface.js').AssetInfo>} uploadFile 直接上传文件字节。
  * @property {(asset: import('../../../shared/contracts/common.js').AssetRef) => Promise<{url: string, expiresAt: string, leaseId: string}>} access 获取资源的临时访问 URL 与租约 ID（客户端存活期间会自动续期）。
  * @property {(leaseId: string) => Promise<void>} releaseAccess 释放指定的资源访问租约。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['createDraft']} createDraft 创建一个新的资源草稿。
@@ -28,7 +29,7 @@ import { API_METHODS } from '../../../shared/contracts/api.js'
  * @property {Pick<import('../../../backend/live2d-import/outfits.js').Outfits, 'listCharacters'|'setCharacter'|'catalog'|'getThumbnail'|'rename'|'setDefault'|'previewRemoval'|'remove'|'listJobs'|'start'|'control'>} outfits 服装目录、安装任务和管理。
  * @property {{prepare: () => Promise<void>, transcribe: (request: import('../../../backend/recognition/interface.js').RecognitionRequest) => Promise<import('../../../backend/recognition/interface.js').RecognitionResult>, getState: () => Promise<import('../../../backend/recognition/interface.js').RecognitionState>, cancel: (requestId: string) => Promise<boolean>}} recognition 识别候选文本；取消后端任务须显式调用 cancel，取消 HTTP 等待不等于停止推理。
  * @property {(signal?: AbortSignal) => Promise<import('../../../shared/contracts/api.js').BackendHealth>} health 主动探测后端及其运行身份，不依赖 WebSocket 订阅。
- * @property {Pick<import('../../../backend/conversation/interface.js').Conversations, 'listChats' | 'getSnapshot' | 'getReplayMaterials' | 'getStagePresentation' | 'getStageBackground' | 'getStagePreview' | 'inspectContext' | 'listReminders' | 'getReminder' | 'createChat' | 'createChatWithTurn' | 'createTurn' | 'generateScenario' | 'stopTurn' | 'recreateTurn' | 'editAndRecreateTurn' | 'editHistory' | 'truncateFromTurn' | 'rollback' | 'forkChat' | 'regenerateAudio' | 'compressHistory' | 'retrySave' | 'renameChat' | 'setChatOrder' | 'setScenario' | 'setTools' | 'setWorldbookInfo' | 'setCharacterSelection' | 'setGenerationOptions' | 'patchSettings' | 'setSpeechOptions' | 'setPresentation' | 'cancelReminder' | 'removeReminder' | 'deleteChat' | 'exportChats' | 'importChats'> & {observe: (chatId: string, listener: (snapshot: import('../../../shared/contracts/conversation.js').ConversationSnapshot) => void) => () => void}} conversations 仅包含公开业务入口；观察回调保留在客户端。
+ * @property {Pick<import('../../../backend/conversation/interface.js').Conversations, 'listChats' | 'getSnapshot' | 'getReplayMaterials' | 'getStagePresentation' | 'getStageBackground' | 'getStagePreview' | 'inspectContext' | 'listReminders' | 'getReminder' | 'createChat' | 'createChatWithTurn' | 'createTurn' | 'generateScenario' | 'stopTurn' | 'recreateTurn' | 'editAndRecreateTurn' | 'editHistory' | 'truncateFromTurn' | 'rollback' | 'forkChat' | 'regenerateAudio' | 'compressHistory' | 'retrySave' | 'renameChat' | 'setChatOrder' | 'setScenario' | 'setTools' | 'setWorldbookInfo' | 'setCharacterSelection' | 'setGenerationOptions' | 'patchSettings' | 'setSpeechOptions' | 'setPresentation' | 'cancelReminder' | 'removeReminder' | 'deleteChat' | 'exportChats' | 'importChats'> & {observe: (chatId: string, listener: (snapshot: import('../../../shared/contracts/conversation.js').ConversationSnapshot) => void, options?: {historyDeltas?: boolean}) => () => void}} conversations 仅包含公开业务入口；观察回调保留在客户端。
  * @property {Pick<import('../../../backend/settings/interface.js').Settings, 'get' | 'set' | 'update' | 'listConnections' | 'saveConnection' | 'deleteConnection' | 'reorderConnections' | 'connectionAvailability' | 'listProviderPresets' | 'checkConnectionDraft'> & {observe: (listener: (snapshot: import('../../../shared/contracts/settings.js').GlobalSettings) => void) => () => void, checkConnection: (selection: {connectionId: string, modelId: string}, signal?: AbortSignal) => ReturnType<import('../../../backend/settings/interface.js').Settings['checkConnection']>}} settings 仅包含公开业务入口；观察回调保留在客户端。
  * @property {Pick<import('../../../backend/characters/interface.js').CharacterCatalog, 'list' | 'get' | 'save' | 'delete' | 'previewDeletion' | 'previewFormDeletion' | 'deleteForm' | 'resolveCapabilities' | 'getPresentation' | 'setOrder' | 'deletePersona' | 'formPersonas' | 'listPersonas' | 'getPersona' | 'savePersona' | 'resolvePersona'>} characters 仅包含公开业务入口；观察回调保留在客户端。
  * @property {Pick<import('../../../backend/tools/interface.js').ToolCatalog, 'list'>} tools 仅包含公开业务入口；观察回调保留在客户端。
@@ -47,6 +48,8 @@ import { API_METHODS } from '../../../shared/contracts/api.js'
  * @property {string} topic 后端允许的订阅主题。
  * @property {string | null} key 主题内的对象身份，设置等全局主题为 null。
  * @property {(snapshot: object) => void} listener 完整快照接收者。
+ * @property {boolean} historyDeltas 消费者使用只读快照时，可跨版本共享未修改的历史轮次。
+ * @property {import('../../../shared/contracts/conversation.js').ConversationSnapshot} [snapshot] 重建下一版本用的基线。
  * @property {number} revision 最近接受的观察版本。
  * @property {string | null} runtime 后端运行身份；跨运行不比较旧 revision。
  */
@@ -111,13 +114,21 @@ export function createBackendClient({
     }
   }
   /** 一次调用对应一次发送，不隐式重试写命令；结果不确定时由调用方复用 requestId。 */
-  async function post(route, body, signal) {
+  async function post(route, body, signal, file) {
     if (closed && !route.endsWith('/releaseAccess') && !route.endsWith('/discardDraft'))
       throw new BackendError({ code: 'client_closed', message: '客户端已关闭。', retryable: false })
+    const headers = { Authorization: 'Bearer ' + token }
+    let payload = JSON.stringify(body)
+    if (file) {
+      const form = new FormData()
+      form.append('command', payload)
+      form.append('file', file, 'attachment')
+      payload = form
+    } else headers['Content-Type'] = 'application/json'
     const response = await fetcher(baseUrl + route, {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      headers,
+      body: payload,
       signal
     })
     const result = await response.json()
@@ -136,9 +147,10 @@ export function createBackendClient({
    * @param {string} method 公开方法名称。
    * @param {unknown[]} [args] JSON 参数，不含回调或本机路径。
    * @param {import('../../../shared/contracts/api.js').CallOptions} [options] 同一次命令重试须复用 requestId。
+   * @param {Blob} [file] 附件上传命令携带的文件内容。
    * @returns {Promise<unknown>} 后端业务结果；业务失败抛 BackendError。
    */
-  async function call(namespace, method, args = [], options = {}) {
+  async function call(namespace, method, args = [], options = {}, file) {
     if (!Object.hasOwn(API_METHODS, namespace) || !Object.hasOwn(API_METHODS[namespace], method))
       throw new BackendError({
         code: 'method_not_found',
@@ -150,7 +162,8 @@ export function createBackendClient({
       return await post(
         '/api/v1/call/' + namespace + '/' + method,
         { args, requestId },
-        options.signal
+        options.signal,
+        file
       )
     } catch (error) {
       if (!closed && !error.problem && !options.signal?.aborted) onTransportError?.(error)
@@ -158,7 +171,9 @@ export function createBackendClient({
     }
   }
   function subscribeMessage(id, entry) {
-    return { kind: 'subscribe', id, topic: entry.topic, key: entry.key }
+    const message = { kind: 'subscribe', id, topic: entry.topic, key: entry.key }
+    if (entry.historyDeltas) message.updates = 'turns-v1'
+    return message
   }
   /** 只重连快照订阅，不重放已经发送的业务命令。 */
   function retry(error) {
@@ -211,8 +226,31 @@ export function createBackendClient({
           return
         }
         const entry = subscriptions.get(message.id)
-        if (message.kind !== 'snapshot' || !entry) return
-        const snapshot = message.snapshot
+        if (!entry) return
+        let snapshot = message.snapshot
+        if (message.kind === 'conversation-delta' && entry.historyDeltas) {
+          const base = entry.snapshot
+          if (
+            !base ||
+            base.runtimeId !== message.state.runtimeId ||
+            base.revision !== message.baseRevision
+          ) {
+            // 不能把缺少基线的变更拼在旧历史上；重连后服务端先发完整快照。
+            current.close()
+            return
+          }
+          let turns = base.chat.turns
+          if (message.history) {
+            const { start, remove, turns: changed } = message.history
+            turns = turns.slice(0, start).concat(changed, turns.slice(start + remove))
+          }
+          const chat = {
+            ...(message.header ?? base.chat),
+            revision: message.chatRevision ?? base.chat.revision,
+            turns
+          }
+          snapshot = { ...message.state, chat }
+        } else if (message.kind !== 'snapshot') return
         const progress = snapshot.snapshot ?? snapshot
         const version = progress.revision ?? 0
         const runtime = progress.runtimeId ?? ''
@@ -220,6 +258,7 @@ export function createBackendClient({
         if (entry.runtime === runtime && entry.revision > version) return
         entry.runtime = runtime
         entry.revision = version
+        if (entry.historyDeltas) entry.snapshot = snapshot
         try {
           entry.listener(snapshot)
         } catch {
@@ -243,11 +282,12 @@ export function createBackendClient({
    * @param {string} topic 白名单主题。
    * @param {string | null} key 主题内身份。
    * @param {(snapshot: object) => void} listener 快照接收者。
+   * @param {boolean} historyDeltas 为只读对话订阅重建相邻版本。
    * @returns {() => void} 释放当前订阅，不撤销后端任务。
    */
-  function observe(topic, key, listener) {
+  function observe(topic, key, listener, historyDeltas = false) {
     const id = randomId()
-    const entry = { topic, key, listener, revision: -1, runtime: null }
+    const entry = { topic, key, listener, historyDeltas, revision: -1, runtime: null }
     subscriptions.set(id, entry)
     if (socket?.readyState === 1) socket.send(JSON.stringify(subscribeMessage(id, entry)))
     else connect().catch(retry)
@@ -388,6 +428,8 @@ export function createBackendClient({
     }, 60000)
     leaseTimer.unref?.()
   }
+  client.assets.uploadFile = (file, source, options) =>
+    call('assets', 'upload', [source], options, file)
   client.assets.access = async (asset) => {
     const access = await call('assets', 'access', [asset])
     if (closed) {
@@ -427,7 +469,8 @@ export function createBackendClient({
     if (result.released) resourceDrafts.delete(id)
     return result
   }
-  client.conversations.observe = (chatId, listener) => observe('conversation', chatId, listener)
+  client.conversations.observe = (chatId, listener, { historyDeltas = false } = {}) =>
+    observe('conversation', chatId, listener, historyDeltas)
   client.performance.observe = (sequenceId, listener) =>
     observe('performance', sequenceId, listener)
   client.settings.checkConnection = (selection, signal) =>

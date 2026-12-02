@@ -591,12 +591,11 @@ function GalleryCard({ client, item, installed, online, job, onApply, preview })
   )
 }
 
-function BackgroundManager({ client, initial, jobs, onApply, onPreview, current, active }) {
+function BackgroundManager({ client, initial, jobs, onApply, onPreview, current, active, mirror }) {
   const [tab, setTab] = useState(initial ?? 'online')
   const [queries, setQueries] = useState({ online: '', installed: '' })
-  const [catalog, setCatalog] = useState(null)
+  const [catalogState, setCatalogState] = useState(null)
   const [revision, setRevision] = useState(0)
-  const [catalogError, setCatalogError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const local = useLibrary(client)
@@ -606,25 +605,24 @@ function BackgroundManager({ client, initial, jobs, onApply, onPreview, current,
     current,
     queries.installed
   )
-  const wanted = active && tab === 'online'
+  const wanted = active && tab === 'online' && Boolean(mirror)
+  const catalog = catalogState?.mirror === mirror ? catalogState?.items : null
+  const catalogError = catalogState?.mirror === mirror ? catalogState?.error : null
   useEffect(() => {
     if (!wanted) return
     let current = true
     void client.backgrounds.catalog(revision > 0).then(
       (items) => {
-        if (current) {
-          setCatalog(items)
-          setCatalogError('')
-        }
+        if (current) setCatalogState({ mirror, items })
       },
       (failure) => {
-        if (current) setCatalogError(failure.message)
+        if (current) setCatalogState({ mirror, error: failure.message })
       }
     )
     return () => {
       current = false
     }
-  }, [client, wanted, revision])
+  }, [client, wanted, revision, mirror])
   async function importLocal() {
     setBusy(true)
     setError('')
@@ -749,6 +747,7 @@ export function StageResources({
   current,
   onPreview,
   active,
+  backgroundMirror,
   children
 }) {
   const [section, setSection] = useState(initial.section ?? 'outfits')
@@ -811,6 +810,7 @@ export function StageResources({
             onPreview={onPreview}
             current={current}
             initial={initial.backgroundTab}
+            mirror={backgroundMirror}
           />
         )}
       </TabPanel>

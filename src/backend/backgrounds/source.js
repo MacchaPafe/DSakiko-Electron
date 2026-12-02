@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { failure, requireValue } from '../core/support.js'
+import { resourceFetch } from '../setup/download.js'
 import {
   BackgroundPreviewCache,
   backgroundPreviewCacheDirectory,
@@ -11,6 +12,7 @@ const origin = 'https://models.dsakiko.org'
 const png = Buffer.from('89504e470d0a1a0a', 'hex')
 const prefix = 'images/backgrounds/'
 const imageLimit = 32 * 1024 * 1024
+const sha256Pattern = /^[a-f0-9]{64}$/u
 
 /** @param {Buffer} bytes 图片内容。 @returns {string|null} 支持的图片格式。 */
 export function imageType(bytes) {
@@ -21,9 +23,10 @@ export function imageType(bytes) {
   return null
 }
 
-/** @typedef {{key: string, name: string, filename: string, sha256: string|null}} OnlineBackground 自有图库中的原图与可选校验值。 */
+/** @typedef {import('../../shared/contracts/downloads.js').DownloadPreferences['backgrounds']} BackgroundMirror 背景镜像。 */
+/** @typedef {{key: string, name: string, filename: string, sha256: string|null, previewSha256?: string, mirror?: BackgroundMirror}} OnlineBackground 背景身份、校验值和下载来源。 */
 
-/** 自有资源服务的下载凭据仅在后端使用，所有目录和图片均从固定域名读取。 */
+/** 两套图库共享图片标识，R2 的下载凭据只发往自有资源服务。 */
 export class BackgroundSource {
   constructor(
     transport,
@@ -40,27 +43,39 @@ export class BackgroundSource {
     this.previews = new Map()
     this.previewBytes = 0
     this.previewRequests = new Map()
+    this.catalogs = new Map()
   }
 
-  async bytes(path, limit, signal, progress) {
-    requireValue(this.token, 'background_token_missing', '未配置背景下载凭据，请使用完整发行包。')
+  async bytes(mirror, path, limit, signal, progress) {
+    if (mirror === 'r2')
+      requireValue(this.token, 'background_token_missing', '未配置背景下载凭据，请使用完整发行包。')
     const timeout = AbortSignal.timeout(45000)
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     try {
-      const response = await this.fetch(origin + path, {
-        headers: {
-          Authorization: 'Bearer ' + this.token,
-          'User-Agent': 'D-Sakiko-Downloader/2.0',
-          'Accept-Encoding': 'identity'
-        },
-        redirect: 'error',
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
-      })
+      const headers = { 'Accept-Encoding': 'identity' }
+      const response =
+        mirror === 'r2'
+          ? await this.fetch(origin + path, {
+              headers: {
+                ...headers,
+                Authorization: 'Bearer ' + this.token,
+                'User-Agent': 'D-Sakiko-Downloader/2.0'
+              },
+              redirect: 'error',
+              signal: requestSignal
+            })
+          : await resourceFetch('backgrounds', path, {
+              fetch: this.fetch,
+              signal: requestSignal,
+              headers
+            })
       const errors = {
         401: '下载凭据无效',
         403: '资源服务拒绝访问',
         404: '资源不存在',
         429: '请求过于频繁，请稍后重试'
       }
+      if (response.status !== 200) await response.body?.cancel()
       requireValue(
         response.status === 200 && response.body,
         'background_unavailable',
@@ -89,8 +104,10 @@ export class BackgroundSource {
     }
   }
 
-  async load() {
-    const bytes = await this.bytes('/api/images?kind=background', 4 * 1024 * 1024)
+  async load(mirror) {
+    const modelscope = mirror === 'modelscope'
+    const path = modelscope ? 'catalog.json' : '/api/images?kind=background'
+    const bytes = await this.bytes(mirror, path, 4 * 1024 * 1024)
     const invalid = () => failure('background_catalog_invalid', '背景目录格式有误，请刷新重试。')
     let data
     try {
@@ -98,7 +115,12 @@ export class BackgroundSource {
     } catch {
       throw invalid()
     }
-    if (!Array.isArray(data?.items) || data.items.length > 10000) throw invalid()
+    if (
+      !Array.isArray(data?.items) ||
+      data.items.length > 10000 ||
+      (modelscope && data.schemaVersion !== 1)
+    )
+      throw invalid()
     const seen = new Set()
     return data.items.map((row) => {
       const key = row?.r2_key
@@ -109,7 +131,8 @@ export class BackgroundSource {
         !key.endsWith('.png') ||
         !key.split('/').every((part) => /^[\w.-]+$/u.test(part) && !part.endsWith('.')) ||
         seen.has(key) ||
-        (row.sha256 != null && !/^[a-f0-9]{64}$/u.test(row.sha256))
+        (row.sha256 != null && !sha256Pattern.test(row.sha256)) ||
+        (modelscope && (!sha256Pattern.test(row.sha256) || !sha256Pattern.test(row.preview_sha256)))
       )
         throw invalid()
       seen.add(key)
@@ -118,34 +141,35 @@ export class BackgroundSource {
         key,
         filename,
         name: (typeof row.name === 'string' && row.name.trim()) || filename,
-        sha256: row.sha256 ?? null
+        sha256: row.sha256 ?? null,
+        ...(modelscope && { previewSha256: row.preview_sha256 }),
+        mirror
       }
     })
   }
 
-  async catalog(refresh = false) {
-    if (!this.cache || refresh || Date.now() > this.expires) {
-      const request = this.load()
-      this.cache = request
-      this.expires = Date.now() + 20 * 60 * 1000
-      request.catch(() => {
-        if (this.cache === request) this.cache = null
-      })
-    }
-    return this.cache
+  async catalog(refresh = false, mirror = 'modelscope') {
+    const cached = this.catalogs.get(mirror)
+    if (cached && !refresh && Date.now() <= cached.expires) return cached.request
+    const request = this.load(mirror)
+    this.catalogs.set(mirror, { request, expires: Date.now() + 20 * 60 * 1000 })
+    request.catch(() => {
+      if (this.catalogs.get(mirror)?.request === request) this.catalogs.delete(mirror)
+    })
+    return request
   }
 
-  async item(key) {
-    const item = (await this.catalog()).find((entry) => entry.key === key)
+  async item(key, mirror) {
+    const item = (await this.catalog(false, mirror)).find((entry) => entry.key === key)
     requireValue(item, 'background_missing', '目录中找不到这张背景。')
     return item
   }
 
-  async preview(key) {
-    const item = await this.item(key)
+  async preview(key, mirror) {
+    const item = await this.item(key, mirror)
     const name =
       createHash('sha256')
-        .update(JSON.stringify([item.key, item.sha256]))
+        .update(JSON.stringify([item.key, item.previewSha256 ?? item.sha256]))
         .digest('hex') + '.png'
     const cached = this.previews.get(name)
     if (cached && cached.expires > Date.now()) return cached.url
@@ -159,12 +183,16 @@ export class BackgroundSource {
   async loadPreview(item, name) {
     const generation = this.previewCache?.generation
     let bytes = await this.previewCache?.read(name).catch(() => null)
-    if (!bytes || imageType(bytes) !== 'image/png') {
-      bytes = await this.bytes(
-        '/' + item.key.replace(prefix, 'images/background-previews/'),
-        previewImageLimit
-      )
+    const checksumMatches = (content) =>
+      !item.previewSha256 ||
+      createHash('sha256').update(content).digest('hex') === item.previewSha256
+    if (!bytes || imageType(bytes) !== 'image/png' || !checksumMatches(bytes)) {
+      const mirror = item.mirror ?? 'r2'
+      const suffix = item.key.slice(prefix.length)
+      const path = mirror === 'r2' ? '/images/background-previews/' + suffix : 'previews/' + suffix
+      bytes = await this.bytes(mirror, path, previewImageLimit)
       requireValue(imageType(bytes) === 'image/png', 'invalid_image', '缩略图格式有误。')
+      requireValue(checksumMatches(bytes), 'background_checksum', '背景缩略图校验失败，请重试。')
       // 缓存目录不可写或已满时，本次下载的图片仍可正常显示。
       await this.previewCache?.write(name, bytes, generation).catch(() => {})
     }
@@ -184,7 +212,9 @@ export class BackgroundSource {
   }
 
   async download(item, signal, progress) {
-    const bytes = await this.bytes('/' + item.key, imageLimit, signal, progress)
+    const mirror = item.mirror ?? 'r2'
+    const path = mirror === 'r2' ? '/' + item.key : 'original/' + item.key.slice(prefix.length)
+    const bytes = await this.bytes(mirror, path, imageLimit, signal, progress)
     requireValue(imageType(bytes) === 'image/png', 'invalid_image', '下载的文件不是 PNG 图片。')
     requireValue(
       !item.sha256 || createHash('sha256').update(bytes).digest('hex') === item.sha256,

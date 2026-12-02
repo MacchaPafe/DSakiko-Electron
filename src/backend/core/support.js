@@ -127,6 +127,11 @@ export function abortable(promise, signal) {
 export class SnapshotBus {
   listeners = new Map()
 
+  /** @param {string} key 订阅主题。 @returns {boolean} 是否需要为当前更新构造通知。 */
+  hasSubscribers(key) {
+    return this.listeners.has(key)
+  }
+
   /**
    * 订阅指定键的状态变更通知。
    * @template T

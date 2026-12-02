@@ -1863,7 +1863,20 @@ app.on('window-all-closed', () => app.quit())`
         expect(await auto.getAttribute('aria-pressed')).toBe('true')
         expect(await draftImage.evaluate((image) => image.isConnected)).toBe(true)
         expect(backgroundAccesses).toBe(0)
+        expect(await composer.isVisible()).toBe(false)
+        // 用户在舞台等待回复，发送按钮收起后没有其他控件占用焦点。
+        await page.locator('.home-stage').focus()
+        firstReply.resolve()
+        await page.locator('.story-words').waitFor()
+        expect(await composer.isVisible()).toBe(false)
+        await composer.waitFor()
+        expect(await auto.getAttribute('aria-pressed')).toBe('false')
+        await expect
+          .poll(() => composer.evaluate((node) => node === document.activeElement))
+          .toBe(true)
         await page.getByRole('button', { name: '收起工具栏' }).click()
+        await page.keyboard.press('Escape')
+        await composer.waitFor({ state: 'hidden' })
         await page.keyboard.press('Escape')
       } finally {
         page.off('request', countBackgroundAccess)
