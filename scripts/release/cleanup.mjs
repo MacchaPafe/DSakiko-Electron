@@ -86,6 +86,38 @@ export async function cleanup({
   }
   const ledgerSource = await read('published.json')
   const ledger = JSON.parse(ledgerSource ?? 'null')
+  // 冒烟对象按运行编号独占目录，不参与正式资产回收或版本占用。
+  const listed = listObjects('candidates/')
+  const smokeMarkers = listed.filter(({ Key }) => /^candidates\/\d+-\d+\/smoke\.json$/.test(Key))
+  const smokeIds = new Set()
+  for (const marker of smokeMarkers) {
+    const id = marker.Key.split('/')[1]
+    smokeIds.add(id)
+    const prefix = `candidates/${id}/`
+    const objects = listed.filter(({ Key }) => Key.startsWith(prefix))
+    if (
+      id === ledger?.latest?.candidate ||
+      id === ledger?.pending ||
+      objects.some(({ Key }) => Key === prefix + 'candidate.json')
+    )
+      throw new Error(`冒烟候选 ${id} 与发布记录冲突。`)
+    const created = Date.parse(marker.LastModified)
+    if (!Number.isFinite(created)) throw new Error(`冒烟候选 ${id} 的时间无效。`)
+    if (abandon ? abandon !== id : now - created < graceMs) continue
+    // 标记最后删除；清理中断后可以按同一个编号重试。
+    const removing = [...objects.filter(({ Key }) => Key !== marker.Key), marker]
+    report(
+      JSON.stringify({
+        mode: apply ? 'apply' : 'preview',
+        smoke: id,
+        remove: removing.map(({ Key }) => Key)
+      })
+    )
+    if (apply) for (const { Key } of removing) deleteObject(Key)
+  }
+  if (smokeIds.has(abandon)) return
+  const candidateObjects = listed.filter(({ Key }) => !smokeIds.has(Key.split('/')[1]))
+
   if (ledger?.pending || !ledger?.latest || !ledger.channels) {
     report('跳过回收，等待已发布渠道账本就绪且发布完成。')
     return
@@ -182,7 +214,6 @@ export async function cleanup({
   if (!Object.values(ledger.channels).some((entry) => entry?.version === latestZip.version))
     throw new Error('账本的最新版本没有可用渠道。')
 
-  const candidateObjects = listObjects('candidates/')
   const records = candidateObjects.filter(({ Key }) =>
     /^candidates\/\d+-\d+\/candidate\.json$/.test(Key)
   )

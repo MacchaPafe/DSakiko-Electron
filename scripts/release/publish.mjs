@@ -39,7 +39,7 @@ async function publishGithub(record, artifacts, feeds) {
     undefined,
     true
   )
-  // 已生成的旧候选仍可沿用 GitHub 自动日志。
+  // 未提供版本日志时沿用 GitHub 自动日志。
   const notesArgs = []
   if (record.releaseNotes) {
     const notesFile = join(work, 'release-notes.md')
@@ -114,6 +114,7 @@ async function publishGithub(record, artifacts, feeds) {
 }
 
 try {
+  if (head(`candidates/${candidate}/smoke.json`)) throw new Error('冒烟测试候选不能发布。')
   const recordPath = join(work, 'candidate.json')
   if (!(await getObject(`candidates/${candidate}/candidate.json`, recordPath)))
     throw new Error('找不到候选记录。')

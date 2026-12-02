@@ -23,17 +23,23 @@ import {
   required
 } from './storage.mjs'
 import {
+  cdnKey,
   githubArchives,
   mapEnclosureUrls,
   readExistingChannels,
+  readWindowsIndex,
   relocateHistoricalZips,
   reserveAsset
 } from './retention.mjs'
 
 const version = releaseVersion(process.argv[2])
 const notesFile = resolve('docs', 'release-notes', version + '.md')
-const releaseNotes = (await readFile(notesFile, 'utf8')).trim()
-if (!releaseNotes) throw new Error(`请先填写 ${notesFile} 中的更新日志。`)
+let releaseNotes
+try {
+  releaseNotes = (await readFile(notesFile, 'utf8')).trim() || undefined
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+}
 const build = required('DSAKIKO_MAC_BUILD_NUMBER')
 const candidateId = required('CANDIDATE_ID')
 const repository = required('GITHUB_REPOSITORY')
@@ -47,6 +53,9 @@ const files = resolve(process.argv[3])
 const stamp = await mkdtemp(join(tmpdir(), 'dsakiko-release-'))
 const beta = version.includes('-')
 const channels = beta ? ['beta'] : ['beta', 'stable']
+const smokeOnly = process.env.DSAKIKO_SMOKE_ONLY === 'true'
+const candidatePrefix = `candidates/${candidateId}/`
+const assetPrefix = smokeOnly ? candidatePrefix : ''
 const resetBetaHistory = process.env.DSAKIKO_RESET_BETA_HISTORY === 'true'
 const ghAssets = (value) => `https://github.com/${repository}/releases/download/desktop-v${value}/`
 const archive = githubArchives(repository)
@@ -107,8 +116,8 @@ try {
   const macZip = `dsakiko-next-${version}-macos-arm64.zip`
   const macDmg = `dsakiko-next-${version}-macos-arm64.dmg`
   const windowsExe = `dsakiko-next-${version}-windows-x64-setup.exe`
-  const windowsPrefix = 'assets/windows-x64/'
-  const macPrefix = `assets/macos-arm64/${version}/`
+  const windowsPrefix = assetPrefix + 'assets/windows-x64/'
+  const macPrefix = `${assetPrefix}assets/macos-arm64/${version}/`
   await copyFile(join(files, macZip), join(macDir, macZip))
   if (previous.latest && !resetBetaHistory) {
     const key = previous.latest.zip
@@ -117,7 +126,7 @@ try {
     if ((await digest(join(macDir, basename(key)))) !== previous.latest.zipHash)
       throw new Error('上一版 macOS 归档校验失败。')
   }
-  await writeFile(join(macDir, basename(macZip, '.zip') + '.md'), releaseNotes)
+  if (releaseNotes) await writeFile(join(macDir, basename(macZip, '.zip') + '.md'), releaseNotes)
   sparkle([
     'generate_appcast',
     '--versions',
@@ -139,9 +148,15 @@ try {
   async function stageAsset(file, directory) {
     const name = basename(file)
     const key = directory + name
-    await reserveAsset(stamp, key, file)
-    await putObject(key, file)
+    if (!smokeOnly) await reserveAsset(stamp, key, file)
+    await putObject(key, file, !smokeOnly)
     assets.push({ name, key, sha256: await digest(file) })
+  }
+  if (smokeOnly) {
+    // 先登记这次运行，使上传中断后的对象也能按编号完整回收。
+    const marker = join(stamp, 'smoke.json')
+    await writeFile(marker, JSON.stringify({ version, build, revision }))
+    await putObject(candidatePrefix + 'smoke.json', marker, false)
   }
   await stageAsset(join(files, macZip), macPrefix)
   await stageAsset(join(files, macDmg), macPrefix)
@@ -175,8 +190,7 @@ try {
     publicKey !== required('DSAKIKO_WINDOWS_UPDATE_PUBLIC_KEY')
   )
     throw new Error('Windows 更新签名密钥与安装包公钥不符。')
-  const indices = []
-  for (const channel of channels) {
+  async function channelAppcast(channel) {
     const history = join(stamp, `history-${channel}`)
     const historyEntry = join(history, '00')
     await mkdir(historyEntry, { recursive: true })
@@ -187,18 +201,39 @@ try {
     await writeFile(appcast, newestAppcast)
     execFileSync(
       'python3',
-      [historyTool, 'merge', appcast, '--history-dir', history, '--history', '6'],
+      [historyTool, 'merge', appcast, '--history-dir', history, '--history', smokeOnly ? '1' : '6'],
       { stdio: 'inherit' }
     )
-    const source = await relocateHistoricalZips(
-      await readFile(appcast, 'utf8'),
-      cdn,
-      active,
-      ghAssets,
-      archive
-    )
+    const merged = await readFile(appcast, 'utf8')
+    // Sparkle 用上一版条目选择直接差分；测试索引保留其原始地址。
+    if (smokeOnly) return merged
+    return relocateHistoricalZips(merged, cdn, active, ghAssets, archive)
+  }
+
+  const indices = []
+  const copiedBlockmaps = new Set()
+  for (const channel of channels) {
+    const baseVersion = previousChannels[channel]?.version
+    if (smokeOnly && baseVersion && !copiedBlockmaps.has(baseVersion)) {
+      // Windows 按新安装器的 URL 替换版本号来查找旧 blockmap，旧包可能用过不同的文件名前缀。
+      const index = join(stamp, 'previous-windows.json')
+      if (!(await getObject(`${channel}/windows-x64/update.json`, index)))
+        throw new Error(`缺少 ${channel} 渠道已发布的 Windows 索引。`)
+      const old = readWindowsIndex(await readFile(index, 'utf8'))
+      const exe = cdnKey(old.target, cdn)
+      const map = join(stamp, windowsExe.replace(version, baseVersion) + '.blockmap')
+      if (
+        !exe?.endsWith('.exe') ||
+        old.version !== baseVersion ||
+        !(await getObject(exe + '.blockmap', map))
+      )
+        throw new Error(`无法准备 ${baseVersion} 的 Windows 差分底本。`)
+      await putObject(windowsPrefix + basename(map), map, false)
+      copiedBlockmaps.add(baseVersion)
+    }
+    const source = await channelAppcast(channel)
     const prefix = new URL('assets/macos-arm64/', cdn).href
-    for (const mirror of ['cdn', 'github']) {
+    for (const mirror of smokeOnly ? ['cdn'] : ['cdn', 'github']) {
       const macKey = `${channel}/macos-arm64/appcast.xml`
       const winKey = `${channel}/windows-x64/update.json`
       const localAppcast = join(stamp, `${mirror}-${channel}.xml`)
@@ -224,38 +259,40 @@ try {
         [macKey, localAppcast],
         [winKey, localUpdate]
       ]) {
-        const object = `candidates/${candidateId}/${mirror}/${path}`
-        await putObject(object, file)
+        const object = `${candidatePrefix}${mirror}/${path}`
+        await putObject(object, file, !smokeOnly)
         indices.push({ mirror, path, key: object, sha256: await digest(file) })
       }
     }
   }
 
-  const record = join(stamp, 'candidate.json')
-  await writeFile(
-    record,
-    JSON.stringify(
-      {
-        version,
-        build,
-        revision,
-        releaseNotes,
-        beta,
-        resetBetaHistory,
-        assets,
-        indices,
-        expected: previous.latest?.version ?? null,
-        zip: macPrefix + macZip,
-        zipHash: await digest(join(files, macZip))
-      },
-      null,
-      2
+  if (!smokeOnly) {
+    const record = join(stamp, 'candidate.json')
+    await writeFile(
+      record,
+      JSON.stringify(
+        {
+          version,
+          build,
+          revision,
+          releaseNotes,
+          beta,
+          resetBetaHistory,
+          assets,
+          indices,
+          expected: previous.latest?.version ?? null,
+          zip: macPrefix + macZip,
+          zipHash: await digest(join(files, macZip))
+        },
+        null,
+        2
+      )
     )
-  )
-  await putObject(`candidates/${candidateId}/candidate.json`, record)
+    await putObject(candidatePrefix + 'candidate.json', record)
+  }
   const preview = new URL(`candidates/${candidateId}/cdn/`, cdn)
   const summary = [
-    `候选 ${candidateId}`,
+    `${smokeOnly ? '仅供冒烟测试' : '发布候选'} ${candidateId}`,
     `CDN 测试索引 ${preview}`,
     '',
     ...assets.map(({ name, key }) => `- [${name}](${new URL(key, cdn)})`)

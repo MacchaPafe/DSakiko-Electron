@@ -345,3 +345,35 @@ test('手动作废未发布候选会清除对象并保留其他候选共用的�
     expect(store.deleteObject).not.toHaveBeenCalledWith(activePrefix + 'candidate.json')
   })
 })
+
+test('冒烟候选独立于正式版本，按编号作废或到期回收，保留同版本其他运行', async () => {
+  await cleanupFixture(async ({ options, store, jsonObjects, keys, latestKeys }) => {
+    const first = 'candidates/11-1/'
+    const second = 'candidates/12-1/'
+    for (const prefix of [first, second]) {
+      jsonObjects.set(prefix + 'smoke.json', JSON.stringify({ version: '0.1.0-beta.5' }))
+      keys.add(prefix + 'assets/test.zip')
+    }
+    await cleanup({ ...options, abandon: '11-1' })
+    expect(store.deleteObject).not.toHaveBeenCalled()
+    await cleanup({ ...options, abandon: '11-1', apply: true })
+    expect(store.deleteObject.mock.calls.flat()).toEqual([
+      first + 'assets/test.zip',
+      first + 'smoke.json'
+    ])
+    expect(keys.has(second + 'assets/test.zip')).toBe(true)
+
+    // 没有正式发布记录时，中断的冒烟上传也按标记时间回收。
+    jsonObjects.delete('published.json')
+    const list = store.listObjects
+    store.listObjects = (prefix) =>
+      list(prefix).map((object) => ({
+        ...object,
+        LastModified: new Date(now - graceMs).toISOString()
+      }))
+    await cleanup({ ...options, apply: true })
+    expect(jsonObjects.has(second + 'smoke.json')).toBe(false)
+    expect(keys.has(second + 'assets/test.zip')).toBe(false)
+    expect(latestKeys.every((key) => keys.has(key))).toBe(true)
+  })
+})

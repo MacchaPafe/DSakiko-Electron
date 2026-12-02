@@ -7,6 +7,10 @@ on:
         description: 发布版本，例如 0.1.0-beta.1
         required: true
         type: string
+      smoke_only:
+        description: 仅用于冒烟测试，按候选编号隔离安装包，可重复使用目标版本
+        type: boolean
+        default: false
       reset_beta_history:
         description: 让 0.1.0-beta.4 成为测试渠道的新起点，并在发布验证后回收旧测试包
         type: boolean
@@ -71,6 +75,7 @@ jobs:
       queue: max
     env:
       RELEASE_VERSION: ${{ inputs.version }}
+      DSAKIKO_SMOKE_ONLY: ${{ inputs.smoke_only }}
       DSAKIKO_RESET_BETA_HISTORY: ${{ inputs.reset_beta_history }}
       GH_TOKEN: ${{ github.token }}
       RELEASE_REVISION: ${{ github.sha }}
