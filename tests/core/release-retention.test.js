@@ -1,5 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { load } from 'cheerio'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
 import { cleanup } from '../../scripts/release/cleanup.mjs'
@@ -10,6 +11,7 @@ import {
   commitRelease,
   graceMs,
   indexPaths,
+  mapEnclosureUrls,
   readAppcast,
   readWindowsIndex,
   releaseAsset
@@ -38,6 +40,16 @@ function candidate(version, resetBetaHistory = false) {
     )
   }
 }
+
+test('切换镜像只改安装包地址，保留 Markdown 中引用的同一个 URL', () => {
+  const url = 'https://cdn.example/installer'
+  const example = `url="${url}"`
+  const xml = `<rss><channel><item><description>${example}</description><enclosure ${example}/></item></channel></rss>`
+  const result = mapEnclosureUrls(xml, () => 'https://github.example/installer')
+  const $ = load(result, { xml: true })
+  expect($('description').text()).toBe(example)
+  expect($('enclosure').attr('url')).toBe('https://github.example/installer')
+})
 
 test('完整包离开最后一个在线渠道时才记录退役时间', () => {
   const start = { channels: { stable: null, beta: null } }

@@ -5,7 +5,7 @@ import { failure, requireValue } from '../../backend/core/support.js'
 
 const period = 60 * 60 * 1000
 
-/** @typedef {{phase: string, version: string|null, percent: number|null, error: string|null, installedVersion: string, source: 'cdn'|'github'|null}} UpdateSnapshot 更新状态。 */
+/** @typedef {{phase: string, version: string|null, releaseNotes: string|null, percent: number|null, error: string|null, installedVersion: string, source: 'cdn'|'github'|null}} UpdateSnapshot 更新状态。 */
 
 /** @param {object} options 宿主、发布配置及状态监听器。 @returns {object} 程序更新控制器。 */
 export function createUpdateController({
@@ -22,6 +22,7 @@ export function createUpdateController({
     phase: 'idle',
     installedVersion,
     version: null,
+    releaseNotes: null,
     percent: null,
     source: null,
     error: null
@@ -85,11 +86,15 @@ export function createUpdateController({
     const abort = () => result.reject(lifetime.signal.reason)
     lifetime.signal.addEventListener('abort', abort, { once: true })
     bridge.setEventHandler((event) => {
-      if (event.type === 'update-available') found(event.version)
+      if (event.type === 'update-available') found(event)
       if (event.type === 'download-progress')
         progress(event.percent, event.phase === 'apply' ? 'preparing' : 'downloading')
       if (event.type === 'update-downloaded')
-        result.resolve({ updater: bridge, version: event.version })
+        result.resolve({
+          updater: bridge,
+          version: event.version,
+          releaseNotes: event.releaseNotes
+        })
       if (event.type === 'update-not-available') result.resolve(null)
       if (event.type === 'error') result.reject(new Error(event.message ?? '无法完成 macOS 更新。'))
     })
@@ -111,15 +116,14 @@ export function createUpdateController({
     const updater = createWindowsUpdater(...options)
     let downloaded = null
     let reportedError = null
-    const onAvailable = (info) => found(info.version)
     const onProgress = (event) => progress(event.percent)
     const onDownloaded = (info) => {
-      downloaded = { updater, version: info.version }
+      downloaded = { updater, version: info.version, releaseNotes: info.releaseNotes }
     }
     const onError = (error) => {
       reportedError = error
     }
-    updater.on('update-available', onAvailable)
+    updater.on('update-available', found)
     updater.on('download-progress', onProgress)
     updater.on('update-downloaded', onDownloaded)
     updater.on('error', onError)
@@ -129,7 +133,7 @@ export function createUpdateController({
       if (reportedError) throw reportedError
       return downloaded
     } finally {
-      updater.off('update-available', onAvailable)
+      updater.off('update-available', found)
       updater.off('download-progress', onProgress)
       updater.off('update-downloaded', onDownloaded)
       updater.off('error', onError)
@@ -137,18 +141,34 @@ export function createUpdateController({
   }
 
   async function attempt(feed, floor = null) {
-    report('checking', { source: feed.source, version: null, percent: null, error: null })
+    report('checking', {
+      source: feed.source,
+      version: null,
+      releaseNotes: null,
+      percent: null,
+      error: null
+    })
     let version = null
-    function found(target) {
-      version = target ?? null
-      report('downloading', { version })
+    function found(info) {
+      version = info.version ?? null
+      const releaseNotes =
+        typeof info.releaseNotes === 'string' ? info.releaseNotes.trim() || null : null
+      report('downloading', { version, releaseNotes })
     }
     try {
       const result =
         platform === 'darwin'
           ? await sparkleAttempt(feed, found)
           : await windowsAttempt(feed, found, floor)
-      if (result) result.version ??= version
+      if (result) {
+        result.version ??= version
+        // Sparkle 恢复已准备的更新时可直接发出下载完成事件。
+        const previousNotes = result.version === state.version ? state.releaseNotes : null
+        result.releaseNotes =
+          typeof result.releaseNotes === 'string'
+            ? result.releaseNotes.trim() || null
+            : previousNotes
+      }
       if (floor && (!result?.version || compareVersion(result.version, floor) < 0)) {
         if (result && platform === 'darwin') bridge.discardDownloadedUpdate()
         throw failure('update_mirror_behind', `GitHub 暂未提供 ${floor} 或更高版本。`)
@@ -203,7 +223,11 @@ export function createUpdateController({
       return
     }
     ready = { requested: primary.url, updater: update.result.updater }
-    report('ready', { version: update.result.version, percent: 100 })
+    report('ready', {
+      version: update.result.version,
+      releaseNotes: update.result.releaseNotes,
+      percent: 100
+    })
   }
 
   function check(userRequested = false) {

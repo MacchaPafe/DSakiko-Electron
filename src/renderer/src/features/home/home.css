@@ -48,6 +48,7 @@
 .home-new-chat,
 .home-chat-row,
 .home-settings,
+.home-update-button,
 .home-downloads,
 .history-handle {
   transition:
@@ -339,17 +340,21 @@
   padding-top: 16px;
   border-top: 1px solid var(--border);
 }
-.home-update-notice {
-  width: 100%;
-  justify-content: flex-start;
-  font-size: 12px;
+.home-update-arrow {
+  position: absolute;
 }
-.home-update-notice span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-align: start;
-  text-overflow: ellipsis;
+.home-update-ring[data-spinning='true'] {
+  animation: home-update-spin 1.5s linear infinite;
+}
+@keyframes home-update-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-update-ring[data-spinning='true'] {
+    animation: none;
+  }
 }
 .home-sidebar-actions {
   display: flex;
@@ -376,6 +381,7 @@
   min-width: 0;
   width: auto;
 }
+.home-update-button,
 .home-downloads {
   position: relative;
   flex: none;
@@ -387,6 +393,7 @@
   color: var(--primary);
 }
 .home-settings:hover,
+.home-update-button:hover,
 .home-downloads:hover {
   background: var(--home-row-hover);
   border-color: var(--selected-border);

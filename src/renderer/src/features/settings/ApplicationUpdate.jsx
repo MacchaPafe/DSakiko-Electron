@@ -1,32 +1,46 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
+import Markdown from 'react-markdown'
+import { WebLink } from '../home/DialogueMarkdown.jsx'
+import { formatUpdateStatus } from './update-status.js'
 import { Button } from '../../components/ui/button.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
 import { desktopHost } from '../../host/desktop.js'
 import { acceptsPrereleases } from '../../../../shared/contracts/downloads.js'
 
-const statusLabels = {
-  unavailable: '当前构建不支持应用内更新。',
-  checking: '正在检查更新…',
-  downloading: '正在下载更新',
-  preparing: '正在验证和准备更新',
-  ready: '更新已就绪',
-  empty: '当前渠道暂无可用更新',
-  current: '当前已是最新版本。'
-}
+const markdownComponents = { a: WebLink }
 
-/**
- * 汇总更新阶段、目标版本与来源信息为单行状态文案。
- * @param {object|null} update 主进程上报的更新快照。
- * @param {boolean} busy 是否处于检查或下载等进行中状态。
- * @returns {string} 可直接展示的状态文案；空闲时返回空字符串。
- */
-function formatUpdateStatus(update, busy) {
-  if (!update || !statusLabels[update.phase]) return ''
-  const parts = [statusLabels[update.phase]]
-  if (update.version) parts.push(update.version)
-  if (busy && update.percent !== null) parts.push(`${Math.floor(update.percent)}%`)
-  const summary = parts.join(' ')
-  return summary
+/** @param {object} props 状态说明和对应版本的 Markdown 正文。 */
+function UpdateDetails({ status, releaseNotes }) {
+  const [expanded, setExpanded] = useState(false)
+  const id = useId()
+  return (
+    <>
+      <div className="settings-update-summary">
+        <span role="status">{status}</span>
+        {releaseNotes && (
+          <button
+            type="button"
+            className="settings-update-disclosure"
+            aria-expanded={expanded}
+            aria-controls={id}
+            onClick={() => setExpanded(!expanded)}
+          >
+            更新日志 <ChevronDown size={13} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {releaseNotes && (
+        <div id={id} hidden={!expanded} className="settings-release-notes">
+          {expanded && (
+            <Markdown skipHtml disallowedElements={['img']} components={markdownComponents}>
+              {releaseNotes}
+            </Markdown>
+          )}
+        </div>
+      )}
+    </>
+  )
 }
 
 /**
@@ -57,7 +71,7 @@ export function ApplicationUpdate({
 
   const prerelease = acceptsPrereleases(preferences?.prerelease, update?.installedVersion ?? '')
   const busy = ['checking', 'downloading', 'preparing'].includes(update?.phase)
-  const statusText = formatUpdateStatus(update, busy)
+  const statusText = formatUpdateStatus(update)
   const displayError = error || update?.error || readError
 
   async function act(action) {
@@ -145,9 +159,11 @@ export function ApplicationUpdate({
             </div>
           </div>
           {statusText && (
-            <p className="settings-update-status" role="status">
-              {statusText}
-            </p>
+            <UpdateDetails
+              key={update.version}
+              status={statusText}
+              releaseNotes={update.releaseNotes}
+            />
           )}
           {displayError && (
             <div className="settings-update-error">

@@ -74,19 +74,45 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
       }
       const settings = page.getByRole('dialog', { name: '设置' })
       const sidebar = page.locator('.home-sidebar-footer')
-      async function publishUpdate(phase, version = '9.8.7', percent = null) {
+      async function publishUpdate(phase, version = '9.8.7', percent = null, releaseNotes = null) {
         await application.evaluate(
           ({ BrowserWindow }, snapshot) => {
             BrowserWindow.getAllWindows()[0].webContents.send('host:update-state', snapshot)
           },
-          { phase, version, percent, installedVersion: '0.1.0', source: 'cdn', error: null }
+          {
+            phase,
+            version,
+            percent,
+            releaseNotes,
+            installedVersion: '0.1.0',
+            source: 'cdn',
+            error: null
+          }
         )
       }
-      await publishUpdate('downloading', '9.8.7', 42)
+      const notes = '## 新增\n\n- 侧栏更新圆环'
+      await publishUpdate('downloading', '9.8.7', 42, notes)
+      expect(
+        await sidebar.locator('.home-update-ring circle').last().getAttribute('stroke-dasharray')
+      ).toBe('42 100')
       await sidebar.getByRole('button', { name: /正在下载更新.*9\.8\.7/ }).click()
       const programUpdate = settings.getByRole('region', { name: '程序更新' })
       await programUpdate.getByText(/正在下载更新.*42%/).waitFor()
+      const disclosure = programUpdate.getByRole('button', { name: '更新日志' })
+      await disclosure.click()
+      await programUpdate.getByRole('heading', { name: '新增' }).waitFor()
+      expect(await page.getByRole('dialog').count()).toBe(1)
+      await publishUpdate('preparing', '9.8.7', null, notes)
+      await sidebar
+        .locator('.home-update-ring[data-spinning="true"]')
+        .waitFor({ state: 'attached' })
+      await publishUpdate('ready', '9.8.7', 100, notes)
+      await programUpdate.getByRole('listitem').filter({ hasText: '侧栏更新圆环' }).waitFor()
+      expect(await disclosure.getAttribute('aria-expanded')).toBe('true')
+      await disclosure.click()
+      await programUpdate.getByText('侧栏更新圆环').waitFor({ state: 'hidden' })
       await publishUpdate('ready', '9.8.7', 100)
+      await disclosure.waitFor({ state: 'hidden' })
       await programUpdate.getByRole('button', { name: '重启并安装' }).waitFor()
       await settings.getByRole('button', { name: '关闭设置' }).click()
       await sidebar.getByRole('button', { name: /更新已就绪.*9\.8\.7/ }).click()

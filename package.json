@@ -13,6 +13,7 @@
   "scripts": {
     "postinstall": "install-electron",
     "dev": "node scripts/dev.mjs",
+    "preview:update": "pnpm build && node scripts/manual/preview-update.mjs",
     "start": "electron-vite preview",
     "build": "electron-vite build",
     "lint": "eslint . --max-warnings 0",

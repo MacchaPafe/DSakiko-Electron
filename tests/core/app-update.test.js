@@ -130,11 +130,11 @@ function updateFixture(options = {}) {
   return { downloads, controller, quit }
 }
 
-function updateAttempt({ version, error, ready = false } = {}) {
+function updateAttempt({ version, releaseNotes, error, ready = false } = {}) {
   const updater = new EventEmitter()
   updater.quitAndInstall = vi.fn()
   updater.checkForUpdates = async () => {
-    if (version) updater.emit('update-available', { version })
+    if (version) updater.emit('update-available', { version, releaseNotes })
     if (!version && !error) updater.emit('update-not-available')
     if (ready) updater.emit('update-downloaded', { version })
     if (error) throw error
@@ -145,7 +145,7 @@ function updateAttempt({ version, error, ready = false } = {}) {
 
 test('R2 完整包失败后用同渠道 GitHub 的下载结果安装', async () => {
   const { controller, downloads, quit } = updateFixture()
-  const github = updateAttempt({ version: '0.1.0-beta.6', ready: true })
+  const github = updateAttempt({ version: '0.1.0-beta.6', releaseNotes: '## 新版', ready: true })
   const create = vi
     .spyOn(windowsUpdates, 'createWindowsUpdater')
     .mockReturnValueOnce(updateAttempt({ version: '0.1.0-beta.5', error: new Error('HTTP 503') }))
@@ -161,6 +161,7 @@ test('R2 完整包失败后用同渠道 GitHub 的下载结果安装', async () 
       phase: 'ready',
       version: '0.1.0-beta.6',
       source: 'github',
+      releaseNotes: '## 新版',
       error: null
     })
     await controller.install()
@@ -264,9 +265,16 @@ test('macOS 终态失败后重新初始化镜像并等待实际下载会话', as
     installUpdateNow: vi.fn(),
     checkForUpdates() {
       queueMicrotask(() => {
-        callback({ type: 'update-available', version: '0.1.0-beta.5' })
-        if (source.startsWith('https://cdn.')) callback({ type: 'error', message: '完整包失败' })
-        else callback({ type: 'update-downloaded', version: '0.1.0-beta.5' })
+        if (source.startsWith('https://cdn.')) {
+          callback({ type: 'update-available', version: '0.1.0-beta.5', releaseNotes: '首选镜像' })
+          callback({ type: 'error', message: '完整包失败' })
+        } else {
+          callback({
+            type: 'update-downloaded',
+            version: '0.1.0-beta.5',
+            releaseNotes: '恢复的更新'
+          })
+        }
       })
     }
   }
@@ -276,7 +284,11 @@ test('macOS 终态失败后重新初始化镜像并等待实际下载会话', as
   const { controller } = updateFixture({ controller: { platform: 'darwin', fetch: transport } })
   try {
     await controller.check()
-    expect(controller.snapshot()).toMatchObject({ phase: 'ready', source: 'github' })
+    expect(controller.snapshot()).toMatchObject({
+      phase: 'ready',
+      source: 'github',
+      releaseNotes: '恢复的更新'
+    })
     expect(bridge.init.mock.calls.map(([options]) => options.appcastUrl)).toEqual([
       'https://cdn.example/beta/macos-arm64/appcast.xml',
       'https://github.example/beta/macos-arm64/appcast.xml'

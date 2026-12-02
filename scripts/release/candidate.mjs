@@ -24,12 +24,16 @@ import {
 } from './storage.mjs'
 import {
   githubArchives,
+  mapEnclosureUrls,
   readExistingChannels,
   relocateHistoricalZips,
   reserveAsset
 } from './retention.mjs'
 
 const version = releaseVersion(process.argv[2])
+const notesFile = resolve('docs', 'release-notes', version + '.md')
+const releaseNotes = (await readFile(notesFile, 'utf8')).trim()
+if (!releaseNotes) throw new Error(`请先填写 ${notesFile} 中的更新日志。`)
 const build = required('DSAKIKO_MAC_BUILD_NUMBER')
 const candidateId = required('CANDIDATE_ID')
 const repository = required('GITHUB_REPOSITORY')
@@ -59,6 +63,7 @@ async function windowsManifest(file, url, key) {
   const payload = Buffer.from(
     JSON.stringify({
       version,
+      releaseNotes,
       files: [
         {
           url,
@@ -112,6 +117,7 @@ try {
     if ((await digest(join(macDir, basename(key)))) !== previous.latest.zipHash)
       throw new Error('上一版 macOS 归档校验失败。')
   }
+  await writeFile(join(macDir, basename(macZip, '.zip') + '.md'), releaseNotes)
   sparkle([
     'generate_appcast',
     '--versions',
@@ -147,8 +153,11 @@ try {
     const filename = `dsakiko-${version}-macos-arm64-from-${previous.latest.build}.delta`
     const base = new URL(macPrefix, cdn)
     const oldUrl = new URL(file, base).href
-    if (!newestAppcast.includes(oldUrl)) throw new Error('appcast 缺少生成的差分地址。')
-    newestAppcast = newestAppcast.replaceAll(oldUrl, new URL(filename, base).href)
+    const renamed = mapEnclosureUrls(newestAppcast, (url) =>
+      url === oldUrl ? new URL(filename, base).href : url
+    )
+    if (renamed === newestAppcast) throw new Error('appcast 缺少生成的差分地址。')
+    newestAppcast = renamed
     await rename(join(macDir, file), join(macDir, filename))
     await stageAsset(join(macDir, filename), macPrefix)
   }
@@ -196,10 +205,10 @@ try {
       const body =
         mirror === 'cdn'
           ? source
-          : source.replaceAll(/url="([^"]+)"/g, (match, url) => {
-              if (!url.startsWith(prefix)) return match
+          : mapEnclosureUrls(source, (url) => {
+              if (!url.startsWith(prefix)) return url
               const [assetVersion, name] = url.slice(prefix.length).split('/')
-              return `url="${ghAssets(releaseVersion(assetVersion))}${name}"`
+              return ghAssets(releaseVersion(assetVersion)) + name
             })
       await writeFile(localAppcast, body)
       sparkle(['sign_update', localAppcast])
@@ -230,6 +239,7 @@ try {
         version,
         build,
         revision,
+        releaseNotes,
         beta,
         resetBetaHistory,
         assets,

@@ -39,6 +39,13 @@ async function publishGithub(record, artifacts, feeds) {
     undefined,
     true
   )
+  // 已生成的旧候选仍可沿用 GitHub 自动日志。
+  const notesArgs = []
+  if (record.releaseNotes) {
+    const notesFile = join(work, 'release-notes.md')
+    await writeFile(notesFile, record.releaseNotes)
+    notesArgs.push('--notes-file', notesFile)
+  }
   if (!release) {
     command('gh', [
       'release',
@@ -52,7 +59,7 @@ async function publishGithub(record, artifacts, feeds) {
       ...(record.beta ? ['--prerelease', '--latest=false'] : []),
       '--title',
       `数字小祥 ${record.version}`,
-      '--generate-notes',
+      ...(notesArgs.length ? notesArgs : ['--generate-notes']),
       ...artifacts
     ])
   } else if (JSON.parse(release).isDraft) {
@@ -71,7 +78,7 @@ async function publishGithub(record, artifacts, feeds) {
     }
   }
   if (!release || JSON.parse(release).isDraft)
-    command('gh', ['release', 'edit', tag, '--repo', repository, '--draft=false'])
+    command('gh', ['release', 'edit', tag, '--repo', repository, '--draft=false', ...notesArgs])
 
   const refs = 'refs/heads/update-index'
   const branch = join(work, 'index')

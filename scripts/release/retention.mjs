@@ -69,6 +69,21 @@ export function readAppcast(xml) {
   return { version: target, urls, target: versions.get(target) }
 }
 
+/** @param {string} xml 待签名的索引。 @param {(url: string) => string} resolveUrl 镜像地址转换。 @returns {string} 仅更新归档与差分地址的索引，保留日志正文中的链接。 */
+export function mapEnclosureUrls(xml, resolveUrl) {
+  const $ = load(xml, { xml: true })
+  let changed = false
+  for (const file of $('rss > channel > item enclosure[url]').toArray()) {
+    const url = file.attribs.url
+    const next = resolveUrl(url)
+    if (url !== next) {
+      $(file).attr('url', next)
+      changed = true
+    }
+  }
+  return changed ? $.xml() : xml
+}
+
 /** @param {string} source Windows 签名索引。 @returns {{version: string, target: string}} 更新目标及安装器地址。 */
 export function readWindowsIndex(source) {
   const envelope = JSON.parse(source)
@@ -194,7 +209,7 @@ export function githubArchives(repository, token = process.env.GH_TOKEN, transpo
 
 /** @returns {Promise<string>} 完整包位置变化后保留原差分边，签名由调用方重新生成。 */
 export async function relocateHistoricalZips(xml, base, active, archiveBase, archive) {
-  let body = xml
+  const replacements = new Map()
   for (const url of new Set(readAppcast(xml).urls)) {
     const key = cdnKey(url, base)
     if (!key) continue
@@ -209,9 +224,9 @@ export async function relocateHistoricalZips(xml, base, active, archiveBase, arc
       console.warn(`继续保留未核验 GitHub 副本的 R2 归档 ${key}。`)
       continue
     }
-    body = body.replaceAll(`url="${url}"`, `url="${archiveBase(asset.version)}${asset.name}"`)
+    replacements.set(url, archiveBase(asset.version) + asset.name)
   }
-  return body
+  return mapEnclosureUrls(xml, (url) => replacements.get(url) ?? url)
 }
 
 /** @returns {Promise<void>} 即使回收了大对象，版本化 URL 仍只能用于原来的字节。 */

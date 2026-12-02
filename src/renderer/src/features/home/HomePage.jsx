@@ -15,7 +15,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  CircleArrowUp,
   Download,
   Pencil,
   Plus,
@@ -58,6 +57,7 @@ import { pendingReminders } from '../../../../shared/reminders.js'
 import { ReminderBell } from './Reminders.jsx'
 import { HistoryPanel } from './HistoryPanel.jsx'
 import { NoticeStack } from './NoticeStack.jsx'
+import { UpdateButton } from './UpdateButton.jsx'
 import { DownloadCenter } from './DownloadCenter.jsx'
 import { useDownloadJobs } from './download-jobs.js'
 import { DeleteDialog } from './DeleteDialog.jsx'
@@ -83,12 +83,6 @@ import './home.css'
 
 const storyControls =
   'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="menu"], [role="dialog"], [popover], .home-composer, .interaction-card, .story-rail'
-
-const updateNoticeLabels = {
-  downloading: '正在下载更新',
-  preparing: '正在准备更新',
-  ready: '更新已就绪'
-}
 
 /** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
 /** @typedef {HomeDialogContent & import('../../components/ui/use-dialog-navigation.js').DialogPage} HomeDialogPage */
@@ -724,8 +718,6 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [flow] = useState(() => new HomeFlow(client))
   const state = useSyncExternalStore(flow.subscribe, flow.getSnapshot)
   const applicationUpdate = useApplicationUpdate()
-  const update = applicationUpdate.update
-  const updateNotice = updateNoticeLabels[update?.phase]
   const [story, setStory] = useState(false)
   const [railOpen, setRailOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -2092,21 +2084,6 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               )}
             </nav>
             <div className="home-sidebar-footer">
-              {updateNotice && (
-                <Button
-                  variant="outline"
-                  className="home-update-notice"
-                  aria-haspopup="dialog"
-                  onClick={() => openSettings('application', 'update')}
-                >
-                  <CircleArrowUp size={16} aria-hidden="true" />
-                  <span>
-                    {updateNotice}
-                    {update.version && ` · ${update.version}`}
-                  </span>
-                  <ChevronRight size={14} aria-hidden="true" />
-                </Button>
-              )}
               <NoticeStack
                 notices={state.notices}
                 onDismiss={flow.dismiss}
@@ -2132,6 +2109,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                     <Settings size={16} />
                     设置
                   </Button>
+                  <UpdateButton
+                    update={applicationUpdate.update}
+                    onClick={() => openSettings('application', 'update')}
+                  />
                   {downloadCount > 0 && (
                     <Button
                       variant="ghost"
