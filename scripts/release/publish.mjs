@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { digest, getObject, head, json, putObject, releaseVersion, required } from './storage.mjs'
+import { ensureReleaseTag } from './tag.mjs'
 import { commitRelease, graceMs, readExistingChannels } from './retention.mjs'
 
 const candidate = process.argv[2]
@@ -53,8 +54,7 @@ async function publishGithub(record, artifacts, feeds) {
       tag,
       '--repo',
       repository,
-      '--target',
-      record.revision,
+      '--verify-tag',
       '--draft',
       ...(record.beta ? ['--prerelease', '--latest=false'] : []),
       '--title',
@@ -159,6 +159,8 @@ try {
 
     ledger.channels ??= await readExistingChannels(work)
     const published = commitRelease(ledger, record, candidate, null)
+    // 工作流文件有差异时 GitHub 可能拒绝建标签，先核实标签再锁定渠道账本。
+    ensureReleaseTag({ repository, tag: `desktop-v${record.version}`, revision: record.revision })
     // 先记录发布前的渠道目标，部分发布失败后可沿用同一份基线。
     await writeFile(ledgerPath, JSON.stringify({ ...ledger, pending: candidate }))
     await putObject('published.json', ledgerPath, false)

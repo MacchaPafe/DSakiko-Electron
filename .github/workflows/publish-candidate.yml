@@ -36,6 +36,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: node scripts/release/publish.mjs "$CANDIDATE_ID"
+        env:
+          DSAKIKO_RELEASE_TAG_TOKEN: ${{ secrets.DSAKIKO_RELEASE_TAG_TOKEN }}
       - name: 回收已到期的 CDN 文件
         continue-on-error: true
         run: node scripts/release/cleanup.mjs --apply
