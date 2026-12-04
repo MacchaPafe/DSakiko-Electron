@@ -32,7 +32,7 @@
  * @property {number} topP (0, 1]。
  * @property {number} temperature 正的有限值。
  * @property {number} seed 整数，-1 表示随机种子。
- * @property {number} sampleSteps 正整数；按权重架构校验。
+ * @property {number} sampleSteps 正整数；v4 流匹配采样步数。
  */
 
 /**
@@ -93,7 +93,7 @@
  * @typedef {object} GptSovitsStartupSettings
  * @property {import('./speech-resources.js').GptSovitsResourceManifest} resources 按用途组织的基础资源引用。
  * @property {'cpu' | 'cuda' | 'mps'} device 推理设备，下次进程启动生效。
- * @property {'float32' | 'float16'} precision 按设备与权重兼容性校验。
+ * @property {'float32' | 'float16'} precision 仅 CUDA 可选 float16；CPU 和 MPS 使用 float32。
  * @property {string} architecture 模型结构配置，不能运行中切换。
  */
 
@@ -101,7 +101,8 @@
  * @typedef {object} SpeechStartupSettings
  * @property {GptSovitsStartupSettings} gptSovits 当前本地引擎的专属配置。
  * @property {number} maxConcurrentInferences 正整数并发上限。
- * @property {number} maxResidentModels 正整数驻留实例预算。
+ * @property {boolean} [warmupOnStartup] 下次启动时提前导入语音依赖，初次就绪时按设备内存决定。
+ * @property {number} maxResidentModels 同时驻留的角色模型上限（1–3），保存后对运行中的服务生效。
  */
 
 /**
@@ -118,7 +119,7 @@
  * @property {BuiltinToolSettings} tools 内置工具的全局配置。
  * @property {GenerationOptions} generation 生成默认值；执行前校验必需值完整，不猜连接。
  * @property {SpeechOptions} speech 语音默认值。
- * @property {SpeechStartupSettings} speechStartup 下次启动生效，不能改变在途任务。
+ * @property {SpeechStartupSettings} speechStartup 语音服务配置。驻留预算可即时调整。
  * @property {import('./presentation.js').BgmSettings} bgm 曲目、开关及循环的全局持久偏好；音量由客户端保存，播放位置和错误是运行态。
  * @property {import('./downloads.js').DownloadPreferences} downloads 下载镜像与应用更新渠道。
  * @property {{ frameRate: number, theme: 'system' | 'light' | 'dark', startInPetMode: boolean, preferChinesePreview: boolean, showModelThinking: boolean }} display 帧率、宿主展示及侧边栏预览语言偏好。
@@ -137,7 +138,7 @@
  * @property {Partial<GlobalSettings['application']>} [application] 要修改的桌面应用设置。
  * @property {GenerationUpdate} [generation] 要修改的模型生成参数。
  * @property {Partial<SpeechOptions>} [speech] 要修改的语音合成参数。
- * @property {Partial<SpeechStartupSettings>} [speechStartup] 要修改的语音服务启动配置（下次启动语音进程时生效）。
+ * @property {Partial<SpeechStartupSettings>} [speechStartup] 要修改的语音服务配置。设备、精度和推理并发在下次启动时生效。
  * @property {Partial<GlobalSettings['bgm']>} [bgm] 要修改的背景音乐设置。
  * @property {Partial<GlobalSettings['display']>} [display] 要修改的界面显示设置。
  * @property {Partial<GlobalSettings['downloads']>} [downloads] 要修改的下载镜像与更新渠道。

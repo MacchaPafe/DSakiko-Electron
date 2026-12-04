@@ -144,10 +144,13 @@ function StoryBackdrop({ url, onError }) {
   const image = useRef(null)
   const [framed, setFramed] = useState(false)
   const measure = useCallback(() => {
-    const { naturalWidth: width, naturalHeight: height } = image.current
-    if (!width || !height || !box.current.clientWidth) return
-    const x = box.current.clientWidth / width
-    const y = box.current.clientHeight / height
+    const picture = image.current
+    const container = box.current
+    if (!picture || !container) return
+    const { naturalWidth: width, naturalHeight: height } = picture
+    if (!width || !height || !container.clientWidth || !container.clientHeight) return
+    const x = container.clientWidth / width
+    const y = container.clientHeight / height
     // 保留至少约七成的构图；过小的原图也避免强行放大铺满高分屏窗口。
     setFramed(Math.min(x, y) / Math.max(x, y) < 0.7 || Math.max(x, y) * window.devicePixelRatio > 2)
   }, [])

@@ -376,6 +376,38 @@ test('整轮回放等待声音启动，保留换句停顿并在播完后恢复�
   expect(onEnd).toHaveBeenCalledTimes(1)
   playback.close()
 })
+test('剧情自动整轮回放在首句前等 300 毫秒，打开记录会冻结开场停顿', async () => {
+  vi.useFakeTimers()
+  const output = { play: vi.fn() }
+  const playback = new Playback({ now: () => Date.now(), output })
+  const line = { ...guide, audio: { asset: { id: 'voice' }, durationMs: 1000 } }
+  const materials = { scene, guides: [line] }
+  try {
+    playback.setStoryCaptions(true)
+    playback.replay(materials)
+    await vi.advanceTimersByTimeAsync(200)
+    playback.setReadingLog(true)
+    await vi.advanceTimersByTimeAsync(750)
+    playback.setReadingLog(false)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(output.play).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(output.play).toHaveBeenCalledExactlyOnceWith(
+      line,
+      expect.objectContaining({ offsetMs: 0 })
+    )
+
+    playback.replay(materials)
+    playback.resumeLive()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(output.play).toHaveBeenCalledTimes(1)
+    playback.replay(materials, { kind: 'line' })
+    expect(output.play).toHaveBeenCalledTimes(2)
+  } finally {
+    playback.close()
+  }
+})
+
 test('模型目标状态重复请求幂等；相反目标顺序执行，抢占后不伪称已达到目标', async () => {
   vi.useFakeTimers()
   const planner = new Performance({

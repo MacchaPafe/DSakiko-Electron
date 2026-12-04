@@ -50,8 +50,9 @@ export function installFeedback(directories, getWindow, checkSender) {
       type: 'question',
       title: '导出反馈日志',
       message: '选择要导出的日志范围',
-      detail:
-        (errorId ? '错误编号 ' + errorId : ''),
+      detail: errorId ? '错误编号 ' + errorId : '',
+      checkboxLabel: '附带原始语音日志（可能包含台词和本机路径）',
+      checkboxChecked: true,
       buttons: ['最近 24 小时', '最近 7 天', '全部日志', '取消'],
       defaultId: 0,
       cancelId: 3,
@@ -67,6 +68,7 @@ export function installFeedback(directories, getWindow, checkSender) {
     await exportFeedback(result.filePath, log, {
       end,
       days: [1, 7, 30][choice.response],
+      rawSpeech: choice.checkboxChecked,
       version: app.getVersion(),
       errorId
     })
@@ -114,7 +116,8 @@ export function installFeedback(directories, getWindow, checkSender) {
       requireValue(input && operations.includes(input.operation))
       const error = {
         name: String(input.name ?? '').slice(0, 80),
-        stack: String(input.stack ?? '').slice(0, 16000)
+        stack: String(input.stack ?? '').slice(0, 16000),
+        cause: input.cause
       }
       return logFault(error, { source: 'renderer', operation: input.operation, notify: true })
     }
@@ -126,11 +129,11 @@ export function installFeedback(directories, getWindow, checkSender) {
     })
   }
   let recovering = false
-  async function recover(operation, fields, reload) {
+  async function recover(operation, fields, reload, error) {
     if (recovering) return
     recovering = true
     logEvent('main', 'unavailable', { operation, ...fields }, 'ERROR')
-    const errorId = logFault(new Error(), { source: 'main', operation })
+    const errorId = logFault(error ?? new Error(), { source: 'main', operation })
     try {
       for (;;) {
         const { response } = await dialog.showMessageBox({

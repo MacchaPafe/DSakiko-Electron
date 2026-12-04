@@ -1,8 +1,9 @@
-"""每个进程独占一套推理实例，避免共享权重和参考缓存串话。"""
+"""隔离推理进程内共享公共前端，按权重组合保留角色模型和参考缓存。"""
 
 from __future__ import annotations
 
 import asyncio
+import gc
 import multiprocessing
 import os
 import sys
@@ -11,7 +12,7 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union, cast
 
-from .contracts import DEFAULT_SPEECH_PAUSE_MS, DEFAULT_SPEECH_SPEED, SpeechRequest, VoiceProfile
+from .contracts import DEFAULT_SPEECH_PAUSE_MS, DEFAULT_SPEECH_SPEED, SpeechRequest, ModelWeights
 from .gpt_sovits_resources import GptSovitsResources, GptSovitsResourceSet, configure_text_resources
 from .runtime import remove_runtime_path
 
@@ -21,15 +22,17 @@ def prohibit_nltk_download(*args: object, **kwargs: object) -> bool:
     raise RuntimeError("缺少 NLTK 语言资源，请在附加资源页面重新准备语音合成资源")
 
 
-def worker_main(pipe: Connection, voice: VoiceProfile, resources: Union[GptSovitsResources, GptSovitsResourceSet], device: str, directory: str, precision: str = "float32", architecture: str = "v2") -> None:
+def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovitsResourceSet], device: str, directory: str, precision: str = "float32", architecture: str = "v2", font_cache: Optional[Path] = None) -> None:
     """在隔离进程加载复制的推理代码，仅从外部位置读取权重。"""
     try:
+        if precision == "float16" and device != "cuda":
+            raise ValueError("仅 CUDA 语音运行环境支持 FP16。")
         vendor = Path(__file__).resolve().parents[1] / "vendor" / "gpt_sovits"
         runtime = Path(directory)
         runtime.mkdir(parents=True, exist_ok=True)
         os.chdir(runtime)
         sys.path.insert(0, str(vendor))
-        os.environ["MPLCONFIGDIR"] = str(runtime / "matplotlib")
+        os.environ["MPLCONFIGDIR"] = str(font_cache or runtime / "matplotlib")
         os.environ["XDG_CACHE_HOME"] = str(runtime / "cache")
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["DSAKIKO_TEXT_CACHE_DIR"] = str(runtime)
@@ -54,25 +57,38 @@ def worker_main(pipe: Connection, voice: VoiceProfile, resources: Union[GptSovit
             raise RuntimeError("配置了 CUDA，但设备不可用")
         if device == "mps" and not torch.backends.mps.is_available():
             raise RuntimeError("配置了 MPS，但设备不可用")
-        version = get_sovits_version_from_path_fast(voice.sovits_weights_path)[1]
-        if isinstance(resources, GptSovitsResourceSet):
-            resources = resources.select(version)
-        elif version != architecture:
-            raise RuntimeError("权重结构与固定启动配置不一致")
-        configure_text_resources(resources)
-        from TTS_infer_pack.TTS import TTS, TTS_Config
-        if precision == "float16" and device != "cuda":
-            raise RuntimeError("当前设备不支持本实现的半精度推理")
-        config = TTS_Config({
-            "device": device, "is_half": precision == "float16", "version": version,
-            "t2s_weights_path": voice.gpt_weights_path, "vits_weights_path": voice.sovits_weights_path,
-        }, resources)
-        pipeline = TTS(config)
-        while True:
-            item = pipe.recv()
-            if item is None:
-                break
-            request, output = cast(Tuple[SpeechRequest, str], item)
+        configure_text_resources(next(iter(resources.versions.values())) if isinstance(resources, GptSovitsResourceSet) else resources)
+        from TTS_infer_pack.TTS import TTS, TTS_Config, SharedFrontendModels
+        pipelines: Dict[Tuple[str, str], TTS] = {}
+        frontend: Optional[SharedFrontendModels] = None
+
+        def load_model(profile: ModelWeights) -> TTS:
+            """加载角色独立权重，进程内的公共语言与音频前端只创建一次。"""
+            nonlocal frontend
+            key = (profile.gpt_weights_path, profile.sovits_weights_path)
+            if key in pipelines:
+                return pipelines[key]
+            version = get_sovits_version_from_path_fast(profile.sovits_weights_path)[1]
+            if isinstance(resources, GptSovitsResourceSet):
+                selected = resources.select(version)
+            else:
+                if version != architecture:
+                    raise RuntimeError("权重结构与固定启动配置不一致")
+                selected = resources
+            config = TTS_Config({
+                "device": device, "is_half": precision == "float16", "version": version,
+                "t2s_weights_path": profile.gpt_weights_path,
+                "vits_weights_path": profile.sovits_weights_path,
+            }, selected)
+            if frontend is None:
+                frontend = TTS.create_frontend_models(selected.bert, selected.hubert, device, config.is_half)
+            pipelines[key] = TTS(config, frontend_models=frontend)
+            print(f"Loaded voice model: {Path(profile.sovits_weights_path).name}", flush=True)
+            return pipelines[key]
+
+        def render(request: SpeechRequest, output: str) -> float:
+            """用当前角色的专属参考缓存生成完整文件。"""
+            pipeline = load_model(request.voice)
             temporary = output + ".tmp.wav"
             inputs: Dict[str, object] = {
                 "text": request.text, "text_lang": request.language,
@@ -92,9 +108,35 @@ def worker_main(pipe: Connection, voice: VoiceProfile, resources: Union[GptSovit
                 sample_rate, samples = next(generator)
                 soundfile.write(temporary, samples, sample_rate, format="WAV")
                 os.replace(temporary, output)
-                pipe.send({"duration_ms": len(samples) * 1000 / sample_rate})
+                return len(samples) * 1000 / sample_rate
             finally:
                 generator.close()
+
+        while True:
+            item = pipe.recv()
+            if item is None:
+                break
+            action, profile, request, output = item
+            try:
+                if action == "drop":
+                    pipelines.pop((profile.gpt_weights_path, profile.sovits_weights_path), None)
+                    gc.collect()
+                    if device == "cuda":
+                        torch.cuda.empty_cache()
+                    elif device == "mps":
+                        torch.mps.empty_cache()
+                    duration = 0.0
+                elif action == "prepare":
+                    load_model(profile)
+                    duration = 0.0
+                else:
+                    duration = render(request, output)
+                pipe.send({"duration_ms": duration})
+            except Exception as exc:
+                traceback.print_exc()
+                message = str(exc).lower()
+                exhausted = isinstance(exc, MemoryError) or "out of memory" in message or "can\x27t allocate memory" in message
+                pipe.send({"error": "memory" if exhausted else "failed"})
     except (EOFError, BrokenPipeError):
         pass
     except Exception:
@@ -107,11 +149,44 @@ def worker_main(pipe: Connection, voice: VoiceProfile, resources: Union[GptSovit
         pipe.close()
 
 
+class ResidentVoice:
+    """同一推理进程中由调度器独立淘汰的角色。"""
+
+    def __init__(self, process: ProcessWorker, voice: ModelWeights) -> None:
+        """绑定角色和实际持有权重的进程。"""
+        self.process = process
+        self.voice = voice
+
+    @property
+    def available(self) -> bool:
+        """进程退出时，其中所有角色权重均已失效。"""
+        return not self.process.closing and self.process.process.is_alive()
+
+    async def prepare(self) -> None:
+        """已加载的权重命中进程内缓存。"""
+        await self.process.command("prepare", self.voice)
+
+    async def synthesize(self, request: SpeechRequest, output: Path) -> float:
+        """按提交的参考条件朗读。"""
+        return await self.process.synthesize(request, output)
+
+    async def close(self) -> None:
+        """仅卸载这套角色权重，其他角色和公共前端继续驻留。"""
+        if self.available:
+            try:
+                await self.process.command("drop", self.voice)
+                return
+            except (OSError, EOFError, RuntimeError):
+                # 管道失效或卸载失败后全部驻留记录失效，交给下一次调度重建。
+                pass
+        await self.process.close()
+
+
 class ProcessWorker:
     """主进程通过轮询管道等待结果，加载模型期间控制接口仍可响应。"""
 
-    def __init__(self, voice: VoiceProfile, resources: Union[GptSovitsResources, GptSovitsResourceSet], device: str, directory: str, precision: str = "float32", architecture: str = "v2") -> None:
-        """创建受预算约束的单模型进程。"""
+    def __init__(self, voice: Optional[ModelWeights], resources: Union[GptSovitsResources, GptSovitsResourceSet], device: str, directory: str, precision: str = "float32", architecture: str = "v2", font_cache: Optional[Path] = None) -> None:
+        """启动一个受调度器控制的隔离推理进程。"""
         context = multiprocessing.get_context("spawn")
         self.pipe, child = context.Pipe()
         self.directory = Path(directory)
@@ -120,7 +195,7 @@ class ProcessWorker:
             # 只删除本实例新建的独占目录，拒绝接管调用方已有的文件。
             self.directory.mkdir(parents=True, exist_ok=False)
             created = True
-            self.process = context.Process(target=worker_main, args=(child, voice, resources, device, directory, precision, architecture), daemon=True)
+            self.process = context.Process(target=worker_main, args=(child, resources, device, directory, precision, architecture, font_cache), daemon=True)
             self.process.start()
         except BaseException:
             self.pipe.close()
@@ -129,18 +204,37 @@ class ProcessWorker:
             raise
         finally:
             child.close()
+        self.lock = asyncio.Lock()
+        self.voice = voice
         self.closing = False
         self.close_task: Optional[asyncio.Task[None]] = None
 
     async def synthesize(self, request: SpeechRequest, output: Path) -> float:
         """等待完整结果；进程退出时结束等待。"""
-        self.pipe.send((request, str(output)))
+        return await self.command("synthesize", request.voice, request, str(output))
+
+    async def command(self, action: str, voice: ModelWeights, request: Optional[SpeechRequest] = None, output: str = "") -> float:
+        """对同一推理管道串行收发，防止不同请求消费对方的结果。"""
+        async with self.lock:
+            self.pipe.send((action, voice, request, output))
+            return await self.receive()
+
+    async def prepare(self) -> None:
+        """在真实台词到达前准备模型。"""
+        if self.voice is None:
+            raise RuntimeError("尚未指定要准备的语音模型")
+        await self.command("prepare", self.voice)
+
+    async def receive(self) -> float:
+        """等到进程回复或退出。"""
         while not self.closing:
             if self.pipe.poll():
                 result = cast(Dict[str, object], self.pipe.recv())
                 duration = result.get("duration_ms")
                 if isinstance(duration, (int, float)) and not isinstance(duration, bool):
                     return float(duration)
+                if result.get("error") == "memory":
+                    raise MemoryError("语音推理内存不足")
                 raise RuntimeError("推理进程报告失败")
             if not self.process.is_alive():
                 raise RuntimeError("推理进程意外退出")

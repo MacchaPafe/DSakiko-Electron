@@ -18,6 +18,67 @@ const answer = JSON.stringify({
   lines: [{ speaker: '角色', text: '测试完成', translation: null, emotion: 'happiness' }]
 })
 
+test('SDK 收到完整首句后即可开始准备，直到 SSE 结束才发布正式响应', async () => {
+  const input = requestFor('openai-compatible', 'chat-completions', 'test')
+  input.options.reasoning.enabled = false
+  const preview = vi.fn()
+  let stream
+  const transport = vi.fn(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            stream = controller
+          }
+        }),
+        {
+          headers: { 'content-type': 'text/event-stream' }
+        }
+      )
+  )
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch: transport })
+  const { turn, observer } = recorder(input, agent)
+  const task = agent.run(input, { ...observer, onFirstLine: preview })
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1))
+  const send = (content, finish_reason = null) =>
+    stream.enqueue(
+      new TextEncoder().encode(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ index: 0, delta: { content }, finish_reason }]
+          }) +
+          '\n\n'
+      )
+    )
+  const first = { speaker: '角色', text: '「不同的 } 和 "」', emotion: 'like' }
+  const object = JSON.stringify(first)
+  send('{"lines":[' + object.slice(0, -1))
+  send('}')
+  try {
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1))
+    expect(preview.mock.calls[0][0].text).toBe(first.text)
+    expect(turn.messages).toHaveLength(1)
+  } finally {
+    send(',' + JSON.stringify({ ...first, text: '下一句' }) + ']}', 'stop')
+    stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
+    stream.close()
+    await task
+  }
+  expect(turn.messages.at(-1).parts.at(-1).lines).toHaveLength(2)
+})
+
+test('忽略流式参数的兼容端点复用已返回的 JSON，整轮只发一次请求', async () => {
+  const input = requestFor('openai-compatible', 'chat-completions', 'test')
+  input.options.reasoning.enabled = false
+  const fetch = vi.fn(async () => json(completion({ content: answer })))
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+  const { turn, observer } = recorder(input, agent)
+  await agent.run(input, { ...observer, onFirstLine: vi.fn() })
+  expect(JSON.parse(fetch.mock.calls[0][1].body).stream).toBe(true)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(turn.messages.at(-1).parts.at(-1).lines[0].text).toBe('测试完成')
+})
+
 test('官方 Responses 请求摘要时保留选择的强度，只影响支持的连接和模型', () => {
   const connection = requestFor('openai', 'responses', 'gpt-6.2-sol').connection
   connection.baseUrl = 'https://api.openai.com/v1'

@@ -12,10 +12,10 @@ from text.zh_normalization.text_normlization import TextNormalizer
 normalizer = lambda x: cn2an.transform(x, "an2cn")
 
 current_file_path = os.path.dirname(__file__)
-pinyin_to_symbol_map = {
-    line.split("\t")[0]: line.strip().split("\t")[1]
-    for line in open(os.path.join(current_file_path, "opencpop-strict.txt")).readlines()
-}
+with open(os.path.join(current_file_path, "opencpop-strict.txt"), encoding="utf-8") as pinyin_file:
+    pinyin_to_symbol_map = {
+        line.split("\t")[0]: line.strip().split("\t")[1] for line in pinyin_file
+    }
 
 import jieba_fast
 import logging

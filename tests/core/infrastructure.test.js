@@ -94,6 +94,53 @@ function speechFixture(fetcher) {
   return { speech, assets, connection }
 }
 
+test('驻留设置不启动语音服务，预加载按不同权重计数并随轮次撤回', async () => {
+  const requests = []
+  const { speech } = speechFixture(async (url, options) => {
+    requests.push([new URL(url).pathname, JSON.parse(options.body)])
+    return new Response(null, { status: 204 })
+  })
+  const connect = vi.spyOn(speech, 'connect')
+  const roles = ['a', 'b'].map((id) => ({ gptWeights: { id }, sovitsWeights: { id: 'shared' } }))
+  const turn = new AbortController()
+  await speech.setResidentLimit(1)
+  await speech.preload('turn', roles, turn.signal)
+  await speech.setResidentLimit(2)
+  expect(connect).not.toHaveBeenCalled()
+  await speech.preload('turn', [roles[0], ...roles], turn.signal)
+  expect(requests.at(-1)).toEqual([
+    '/speech/preload',
+    {
+      owner: 'turn',
+      models: [
+        { gpt: '/managed/a', sovits: '/managed/shared' },
+        { gpt: '/managed/b', sovits: '/managed/shared' }
+      ]
+    }
+  ])
+  turn.abort()
+  expect(requests.at(-1)).toEqual(['/speech/preload', { owner: 'turn', models: [] }])
+  await speech.setResidentLimit(1)
+  expect(requests.at(-1)).toEqual(['/speech/resident-limit', { limit: 1 }])
+})
+
+test('预热握手期间切精度，在下一次模型预加载时重启一次', async () => {
+  const { speech, connection } = speechFixture(async () => new Response(null, { status: 204 }))
+  const handshake = Promise.withResolvers()
+  const connect = vi.spyOn(speech, 'connect').mockReturnValueOnce(handshake.promise)
+  speech.restart = vi.fn(async () => null)
+  const warming = speech.warmup()
+  await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce())
+  const changed = speech.markRuntimeChanged()
+  handshake.resolve(connection)
+  await Promise.all([warming, changed])
+  expect(speech.restart).not.toHaveBeenCalled()
+  const role = { gptWeights: { id: 'g' }, sovitsWeights: { id: 's' } }
+  await speech.preload('turn', [role], new AbortController().signal)
+  expect(speech.restart).toHaveBeenCalledOnce()
+  expect(speech.runtimeWaiting).toBe(false)
+})
+
 test('正式 Speech 接口转换请求，并发查询同一任务只导入一次成功音频', async () => {
   const requests = []
   const { speech, assets } = speechFixture(async (url, options) => {

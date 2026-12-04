@@ -65,7 +65,7 @@ const ENABLE_FAKE_DIAGNOSTICS =
  * @param {string} options.appDataRoot 应用数据根目录。
  * @param {string} options.resourceLibraryRoot 模型与音频资源库根目录。
  * @param {string} options.cacheRoot 缓存与临时文件根目录。
- * @param {() => Promise<import('./speech/python-transport.js').SpeechConnection>} [options.connectSpeech] 获取 Python 语音服务连接的函数，在首次合成语音时调用。
+ * @param {(options?: {warmup?: boolean}) => Promise<import('./speech/python-transport.js').SpeechConnection>} [options.connectSpeech] 连接或启动 Python 语音服务。
  * @param {Agent} [options.agent] 自定义的 Agent 实例（通常用于测试替换）。
  * @param {Performance} [options.performance] 自定义的演出管理实例（通常用于测试替换）。
  * @param {boolean} [options.repeatLongDialogueMotion] 单人长句是否自动补播一个动作，默认开启。
@@ -300,6 +300,17 @@ export async function createCoreBackend({
     envOverride: ENABLE_FAKE_DIAGNOSTICS && process.env.DSAKIKO_DEV_DIAGNOSTICS === '1',
     fakeServer
   })
+  let lastPrecision
+  let lastResidentLimit
+  const stopSpeechSettings = await settings.observe(({ speechStartup }) => {
+    const precision = speechStartup.gptSovits.precision
+    if (lastPrecision !== undefined && precision !== lastPrecision) speech.markRuntimeChanged?.()
+    lastPrecision = precision
+    const limit = speechStartup.maxResidentModels
+    if (limit === lastResidentLimit) return
+    lastResidentLimit = limit
+    speech.setResidentLimit?.(limit).catch((error) => assets.reportMaintenance(error))
+  })
   const stopDiagnosticSettings = await settings.observe(() => {
     void diagnosticsStore.syncEnabled().catch((error) => assets.reportMaintenance(error))
   })
@@ -505,6 +516,7 @@ export async function createCoreBackend({
       stopNoticeSettings()
       stopNoticeCharacters()
       stopDiagnosticSettings()
+      stopSpeechSettings()
       await diagnosticsStore.clearAll()
       await backgrounds.close()
       await outfits.close()

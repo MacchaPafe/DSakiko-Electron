@@ -1,5 +1,10 @@
 # 原始代码来自：https://github.com/RVC-Boss/GPT-SoVITS/blob/main/GPT_SoVITS/AR/utils/__init__.py
+from __future__ import annotations
+
+import locale
 import re
+from pathlib import Path
+from typing import Union
 
 
 def str2bool(str):
@@ -23,6 +28,15 @@ def get_newest_ckpt(string_list):
     # 获取最新的 ckpt 文件名
     newest_ckpt = sorted_info[0][2]
     return newest_ckpt
+
+
+def read_config_text(path: Union[str, Path]) -> str:
+    """优先读取 UTF-8 配置，兼容旧训练工具按本机编码写出的配置副本。"""
+    file = Path(path)
+    try:
+        return file.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return file.read_text(encoding=locale.getpreferredencoding(False))
 
 
 # 文本存在且不为空时 return True

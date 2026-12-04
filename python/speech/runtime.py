@@ -131,6 +131,11 @@ class RunDirectory:
 
     path: Path
 
+    @property
+    def matplotlib_cache(self) -> Path:
+        """字体索引按缓存根共享，由 Matplotlib 在首次导入时创建。"""
+        return self.path.parent / "matplotlib"
+
     @classmethod
     def create(cls, root: Path, host_pid: int) -> RunDirectory:
         """先回收已结束的运行，再登记本次归属，登记完成前不得创建 worker。"""

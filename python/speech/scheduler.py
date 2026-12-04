@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
-from .contracts import CancelledTask, FailedTask, PendingTask, SchedulerConfig, SpeechProblem, SpeechRequest, SucceededTask, TaskSnapshot, VoiceProfile
+from .contracts import CancelledTask, FailedTask, PendingTask, SchedulerConfig, SpeechProblem, SpeechRequest, SucceededTask, TaskSnapshot, ModelWeights
 from .runtime import remove_temporary_audio
 
 
@@ -24,6 +24,10 @@ class RequestError(Exception):
 
 class Worker(Protocol):
     """一个独占声音配置的推理实例；实现不能阻塞调度事件循环。"""
+
+    async def prepare(self) -> None:
+        """仅将角色权重加载到内存。"""
+        ...
 
     async def synthesize(self, request: SpeechRequest, output: Path) -> float:
         """发布完整音频并返回实际毫秒时长。"""
@@ -49,7 +53,7 @@ class TaskRecord:
 class Resident:
     """已创建或正在加载的独占推理实例。"""
 
-    voice: VoiceProfile
+    voice: ModelWeights
     worker: Worker
     busy: bool = False
     last_used: float = 0.0
@@ -58,7 +62,7 @@ class Resident:
 class Scheduler:
     """拥有全部调度状态；公开异步操作在同一事件循环内原子提交。"""
 
-    def __init__(self, config: SchedulerConfig, factory: Callable[[VoiceProfile], Worker], clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, config: SchedulerConfig, factory: Callable[[ModelWeights], Worker], clock: Callable[[], float] = time.monotonic) -> None:
         """装配资源预算与实例工厂，不在构造时加载模型。"""
         for value in (config.max_concurrent_inferences, config.max_resident_models, config.result_retention_ms):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -66,6 +70,7 @@ class Scheduler:
         if config.max_same_model_overtakes != 0:
             raise ValueError("原型调度使用严格 FIFO，max_same_model_overtakes 必须为 0")
         self.config = config
+        self.preloads: Dict[str, List[ModelWeights]] = {}
         self.factory = factory
         self.clock = clock
         self.records: Dict[str, TaskRecord] = {}
@@ -97,6 +102,36 @@ class Scheduler:
         self.wakeup.set()
         return task_id
 
+    def preload(self, owner: str, voices: Sequence[ModelWeights]) -> None:
+        """按轮次登记低优先级准备请求，空间不足以容纳演员时交给真实台词决定。"""
+        if self.closed:
+            raise RequestError("service_unavailable", "语音服务已关闭")
+        if len(voices) <= self.config.max_resident_models and voices:
+            self.preloads[owner] = list(voices)
+        else:
+            self.preloads.pop(owner, None)
+        self.start()
+        self.wakeup.set()
+
+    def set_limit(self, limit: int) -> None:
+        """调低预算仅回收空闲实例，调高不主动加载。"""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 3:
+            raise RequestError("invalid_request", "驻留数量必须在 1–3 之间")
+        self.config = replace(self.config, max_resident_models=limit)
+        self.preloads = {owner: voices for owner, voices in self.preloads.items() if len(voices) <= limit}
+        self.start()
+        self.wakeup.set()
+
+    async def evict_idle(self, keep: Sequence[ModelWeights] = ()) -> bool:
+        """回收最久未使用的空闲角色，忙碌的实例继续持有预算。"""
+        idle = [item for item in self.residents if not item.busy and not any(self._same_model(item.voice, voice) for voice in keep)]
+        if not idle:
+            return False
+        victim = min(idle, key=lambda item: item.last_used)
+        self.residents.remove(victim)
+        await victim.worker.close()
+        return True
+
     def _known(self, task_ids: Sequence[str]) -> List[TaskRecord]:
         """先验证完整集合，避免批量控制只修改一半。"""
         self._expire()
@@ -116,7 +151,6 @@ class Scheduler:
         if isinstance(priority, bool) or not isinstance(priority, int) or priority < 0:
             raise RequestError("invalid_request", "优先级无效")
         records = self._known(task_ids)
-        from dataclasses import replace
         for record in records:
             if record.snapshot.status == "queued":
                 record.request = replace(record.request, priority=priority)
@@ -147,29 +181,64 @@ class Scheduler:
             self.wakeup.clear()
             self._expire()
             while not self.closed:
+                expired = next((item for item in self.residents if not item.busy and not getattr(item.worker, "available", True)), None)
+                if expired is not None:
+                    self.residents.remove(expired)
+                    await expired.worker.close()
+                    continue
                 active = sum(resident.busy for resident in self.residents)
                 queued = sorted((record for record in self.records.values() if record.snapshot.status == "queued"), key=lambda record: (record.request.priority, record.order))
-                if active >= self.config.max_concurrent_inferences or not queued:
+                if len(self.residents) > self.config.max_resident_models and await self.evict_idle():
+                    continue
+                if active >= self.config.max_concurrent_inferences:
                     break
-                record = queued[0]
-                resident = next((item for item in self.residents if not item.busy and self._same_model(item.voice, record.request.voice)), None)
+                record = queued[0] if queued else None
+                group: List[ModelWeights] = []
+                if record is not None:
+                    voice = record.request.voice
+                elif self.preloads and not active:
+                    owner = next(iter(self.preloads))
+                    group = self.preloads[owner]
+                    missing = [model for model in group if not any(self._same_model(item.voice, model) for item in self.residents)]
+                    if not missing:
+                        del self.preloads[owner]
+                        continue
+                    voice = missing[0]
+                else:
+                    break
+                resident = next((item for item in self.residents if not item.busy and self._same_model(item.voice, voice)), None)
                 if resident is None:
                     if len(self.residents) >= self.config.max_resident_models:
-                        idle = sorted((item for item in self.residents if not item.busy), key=lambda item: item.last_used)
-                        if not idle:
+                        if not await self.evict_idle(group):
                             break
-                        victim = idle[0]
-                        await victim.worker.close()
-                        self.residents.remove(victim)
                         # 关闭期间仍可接受取消与更高优先级请求，重新选取队首。
                         continue
                     try:
-                        resident = Resident(record.request.voice, self.factory(record.request.voice))
+                        resident = Resident(voice, self.factory(voice))
                     except Exception:
-                        record.snapshot = FailedTask(record.snapshot.task_id, SpeechProblem("worker_failed", "无法创建语音推理进程", True))
-                        record.touched = self.clock()
+                        if record is None:
+                            self.preloads.pop(owner, None)
+                        else:
+                            record.snapshot = FailedTask(record.snapshot.task_id, SpeechProblem("worker_failed", "无法创建语音推理进程", True))
+                            record.touched = self.clock()
                         continue
                     self.residents.append(resident)
+                if record is None:
+                    resident.busy = True
+                    try:
+                        await resident.worker.prepare()
+                        resident.last_used = self.clock()
+                    except Exception as error:
+                        if isinstance(error, MemoryError):
+                            self.preloads.clear()
+                        elif self.preloads.get(owner) is group:
+                            del self.preloads[owner]
+                        if resident in self.residents:
+                            self.residents.remove(resident)
+                            await resident.worker.close()
+                    finally:
+                        resident.busy = False
+                    continue
                 resident.busy = True
                 record.active = True
                 record.snapshot = PendingTask(record.snapshot.task_id, "running")
@@ -181,7 +250,7 @@ class Scheduler:
                 pass
 
     @staticmethod
-    def _same_model(left: VoiceProfile, right: VoiceProfile) -> bool:
+    def _same_model(left: ModelWeights, right: ModelWeights) -> bool:
         """参考音频属于单次输入；两份权重相同即可复用空闲实例。"""
         return left.gpt_weights_path == right.gpt_weights_path and left.sovits_weights_path == right.sovits_weights_path
 
@@ -191,7 +260,15 @@ class Scheduler:
         output = Path(self.config.output_directory) / f"{task_id}.wav"
         failed = False
         try:
-            duration = await resident.worker.synthesize(record.request, output)
+            try:
+                duration = await resident.worker.synthesize(record.request, output)
+            except MemoryError:
+                self.preloads.clear()
+                while await self.evict_idle():
+                    pass
+                if record.snapshot.status != "running":
+                    raise
+                duration = await resident.worker.synthesize(record.request, output)
             if duration <= 0 or not output.is_file():
                 raise ValueError("推理未产生完整音频")
             if record.snapshot.status == "running":
@@ -216,6 +293,11 @@ class Scheduler:
             resident.last_used = self.clock()
             self.wakeup.set()
 
+    def stop_dispatching(self) -> None:
+        """先停止领取新工作，使宿主能安全终止持有多个角色的推理进程。"""
+        self.closed = True
+        self.wakeup.set()
+
     async def close(self) -> None:
         """共享完整关闭过程，不能在另一个调用仍等待 worker 时提前报告完成。"""
         if self.close_task is None:
@@ -224,8 +306,7 @@ class Scheduler:
 
     async def _close(self) -> None:
         """先停止调度，再等待全部 worker 与在途执行，关闭失败必须向上报告。"""
-        self.closed = True
-        self.wakeup.set()
+        self.stop_dispatching()
         for record in self.records.values():
             if record.snapshot.status in ("queued", "running"):
                 record.snapshot = CancelledTask(record.snapshot.task_id)

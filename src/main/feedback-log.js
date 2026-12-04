@@ -120,17 +120,38 @@ function safeCode(value) {
   return typeof value === 'string' && /^[a-z][\w.-]{0,80}$/i.test(value) ? value : undefined
 }
 
-/** 只抽取异常类型、系统错误码与代码位置；异常首行可能包含完整请求或用户输入。 */
-export function errorDetails(error) {
+/** 仅保留调用位置；异常首行和绝对路径可能包含用户数据。 */
+function stackFrames(error) {
   const stack = typeof error?.stack === 'string' ? error.stack.slice(0, 16000) : ''
   const frames = []
   for (const line of stack.split('\n').slice(1)) {
     if (!/^\s*at /.test(line)) continue
     const location = line.match(/(?:^|[\\/( ])([\w.-]+\.(?:[cm]?js|jsx|ts|tsx)):(\d+):(\d+)\)?$/)
-    if (!location) continue
+    if (!location) {
+      const internal = line.match(/\b(node:[\w/.-]+:\d+:\d+)\)?$/)
+      if (internal) frames.push(internal[1])
+      continue
+    }
     const fn = line.match(/^\s*at (?:async )?([\w.$<>]+) \(/)?.[1]
     frames.push((fn ? fn + ' ' : '') + location.slice(1).join(':'))
-    if (frames.length >= 12) break
+  }
+  return frames
+}
+
+/** @param {Error} error 捕获的原始错误。 @returns {object} 可写入反馈日志的异常类型、位置和原因链。 */
+export function errorDetails(error) {
+  const frames = stackFrames(error)
+  const causes = []
+  const seen = new Set([error])
+  let next = error?.cause ?? error?.lastError
+  while (next && typeof next === 'object' && !seen.has(next) && causes.length < 5) {
+    seen.add(next)
+    causes.push({
+      type: safeCode(next.name) ?? 'Error',
+      code: safeCode(next.code),
+      frames: stackFrames(next)
+    })
+    next = next.cause ?? next.lastError
   }
   const cause = error?.lastError ?? error
   const status = cause?.statusCode ?? cause?.status
@@ -164,6 +185,7 @@ export function errorDetails(error) {
         ? requestId
         : undefined,
     reason,
+    causes: causes.length ? causes : undefined,
     frames
   }
 }
@@ -226,7 +248,8 @@ export class FeedbackLog {
       details.systemCode,
       details.status,
       details.reason,
-      details.frames
+      details.frames,
+      details.causes
     ])
     let group = this.groups.get(key)
     if (!group || this.now() - group.started >= 10000) {

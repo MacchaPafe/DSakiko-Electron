@@ -1599,8 +1599,10 @@ app.on('window-all-closed', () => app.quit())`
       if (mode === 'production')
         await page.screenshot({ path: '/tmp/sakiko-settings-resources.png' })
       await settings.getByRole('button', { name: '应用', exact: true }).click()
-      const preferences = settings.getByRole('region', { name: '偏好' })
-      await preferences.getByRole('heading', { name: '偏好', exact: true }).waitFor()
+      // 未安装语音合成引擎时，侧栏不显示独立「语音合成」页签。
+      expect(await settings.getByRole('button', { name: '语音合成', exact: true }).count()).toBe(0)
+      const preferences = settings.getByRole('region', { name: '对话与显示' })
+      await preferences.getByRole('heading', { name: '对话与显示', exact: true }).waitFor()
       const thinkingSwitch = preferences.getByRole('switch', { name: '显示模型思考内容' })
       expect(await thinkingSwitch.isChecked()).toBe(true)
       await thinkingSwitch.press('Space')
@@ -1613,21 +1615,6 @@ app.on('window-all-closed', () => app.quit())`
       await expect.poll(() => backend.settings.get('display.preferChinesePreview')).toBe(false)
       await previewSwitch.click()
       await expect.poll(() => previewSwitch.isChecked()).toBe(true)
-      const speedSlider = preferences.getByRole('slider', { name: '回复语速' })
-      const pauseSlider = preferences.getByRole('slider', { name: '句间停顿' })
-      expect(await speedSlider.getAttribute('aria-valuenow')).toBe('0.88')
-      expect(await pauseSlider.getAttribute('aria-valuenow')).toBe('0.5')
-      await speedSlider.press('ArrowRight')
-      await pauseSlider.press('ArrowRight')
-      await expect.poll(() => backend.settings.get('speech.speed')).toBe(0.9)
-      await expect.poll(() => backend.settings.get('speech.sentencePauseMs')).toBe(550)
-      await preferences.getByRole('button', { name: '恢复默认语速' }).click()
-      await preferences.getByRole('button', { name: '恢复默认句间停顿' }).click()
-      await expect.poll(() => backend.settings.get('speech.speed')).toBe(0.88)
-      await expect.poll(() => backend.settings.get('speech.sentencePauseMs')).toBe(500)
-      expect(await preferences.getByRole('button', { name: '恢复默认语速' }).isDisabled()).toBe(
-        true
-      )
       await settings.getByRole('button', { name: '关闭设置' }).click()
       // 后续工具栏和斜杠命令共用已安装的合成引擎；识别夹具只用于本次录音。
       vi.spyOn(backend.setup, 'gsvReady').mockResolvedValue(true)
@@ -1647,6 +1634,75 @@ app.on('window-all-closed', () => app.quit())`
       expect(jobRequests).toEqual(managedResourceDownload ? ['/api/v1/call/setup/listJobs'] : [])
       jobRequests.length = 0
       await page.reload()
+      await page.locator('.setup-loading[data-covering-home]').waitFor({ state: 'detached' })
+      // 安装语音合成引擎后，侧栏扩展功能分组展示独立的「语音合成」页签。
+      await page.keyboard.press('ControlOrMeta+,')
+      const speechNav = settings.getByRole('button', { name: '语音合成', exact: true })
+      await speechNav.waitFor()
+      await speechNav.click()
+      const playbackSection = settings.getByRole('region', { name: '朗读与合成' })
+      await playbackSection.getByRole('heading', { name: '朗读与合成', exact: true }).waitFor()
+      const engineSection = settings.getByRole('region', { name: '引擎与性能' })
+      await engineSection.getByRole('heading', { name: '引擎与性能', exact: true }).waitFor()
+      const warmupSwitch = engineSection.getByRole('switch', { name: '启动时预热语音' })
+      const initialWarmup = await warmupSwitch.isChecked()
+      for (const enabled of [!initialWarmup, initialWarmup]) {
+        await warmupSwitch.click()
+        await expect.poll(() => warmupSwitch.isChecked()).toBe(enabled)
+        expect(await backend.settings.get('speechStartup.warmupOnStartup')).toBe(enabled)
+      }
+      const precisionGroup = engineSection.getByRole('group', { name: '语音推理精度' })
+      const fp32 = precisionGroup.getByRole('button', { name: 'FP32', exact: true })
+      expect(await fp32.isDisabled()).toBe(true)
+      expect(await fp32.getAttribute('aria-pressed')).toBe('true')
+      expect(await precisionGroup.getByRole('button', { name: 'FP16' }).count()).toBe(0)
+      await backend.settings.set('speechStartup.gptSovits.device', 'cuda')
+      for (const [label, precision] of [
+        ['FP16', 'float16'],
+        ['FP32', 'float32']
+      ]) {
+        await precisionGroup.getByRole('button', { name: label, exact: true }).click()
+        await expect
+          .poll(() => backend.settings.get('speechStartup.gptSovits.precision'))
+          .toBe(precision)
+      }
+      await backend.settings.set('speechStartup.gptSovits.device', 'cpu')
+      await expect.poll(() => fp32.isDisabled()).toBe(true)
+      const sampling = { topK: 7, topP: 0.9, temperature: 0.8, seed: 42, sampleSteps: 8 }
+      await backend.settings.update({ speech: { sampling } })
+      const stepsGroup = playbackSection.getByRole('group', { name: '语音采样步数' })
+      await expect
+        .poll(() =>
+          stepsGroup.getByRole('button', { name: '8', exact: true }).getAttribute('aria-pressed')
+        )
+        .toBe('true')
+      await stepsGroup.getByRole('button', { name: '4', exact: true }).click()
+      await expect
+        .poll(() => backend.settings.get('speech.sampling'))
+        .toEqual({ ...sampling, sampleSteps: 4 })
+      const residentOptions = engineSection.getByRole('group', { name: '最多驻留语音模型' })
+      for (const limit of [2, 1]) {
+        const choice = residentOptions.getByRole('button', { name: String(limit), exact: true })
+        await choice.click()
+        await expect.poll(() => choice.getAttribute('aria-pressed')).toBe('true')
+        expect(await backend.settings.get('speechStartup.maxResidentModels')).toBe(limit)
+      }
+      const speedSlider = playbackSection.getByRole('slider', { name: '回复语速' })
+      const pauseSlider = playbackSection.getByRole('slider', { name: '句间停顿' })
+      expect(await speedSlider.getAttribute('aria-valuenow')).toBe('0.88')
+      expect(await pauseSlider.getAttribute('aria-valuenow')).toBe('0.5')
+      await speedSlider.press('ArrowRight')
+      await pauseSlider.press('ArrowRight')
+      await expect.poll(() => backend.settings.get('speech.speed')).toBe(0.9)
+      await expect.poll(() => backend.settings.get('speech.sentencePauseMs')).toBe(550)
+      await playbackSection.getByRole('button', { name: '恢复默认语速' }).click()
+      await playbackSection.getByRole('button', { name: '恢复默认句间停顿' }).click()
+      await expect.poll(() => backend.settings.get('speech.speed')).toBe(0.88)
+      await expect.poll(() => backend.settings.get('speech.sentencePauseMs')).toBe(500)
+      expect(await playbackSection.getByRole('button', { name: '恢复默认语速' }).isDisabled()).toBe(
+        true
+      )
+      await settings.getByRole('button', { name: '关闭设置' }).click()
       const composer = page.getByRole('textbox', { name: '消息' })
       await replyVoice.click()
       await expect.poll(() => replyVoice.getAttribute('aria-pressed')).toBe('true')

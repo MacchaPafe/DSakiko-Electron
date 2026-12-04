@@ -9,6 +9,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, List, Optional
+from unittest.mock import AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -23,6 +24,11 @@ class FakeWorker:
         """创建尚未运行的实例。"""
         self.pending: Optional[asyncio.Future[bool]] = None
         self.closed = False
+        self.prepared = False
+
+    async def prepare(self) -> None:
+        """记录模型已由准备请求加载。"""
+        self.prepared = True
 
     async def synthesize(self, request: SpeechRequest, output: Path) -> float:
         """直到测试释放才写出完整结果。"""
@@ -152,6 +158,58 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RequestError):
             await self.scheduler.get_task(task)
         self.assertFalse((Path(self.directory.name) / f"{task}.wav").exists())
+
+    async def test_preload_group_requires_capacity_and_reuses_models(self) -> None:
+        """小剧场两套权重必须一起放得下，真实台词复用已准备的实例。"""
+        voices = [self.request(name).voice for name in ("a", "b")]
+        self.scheduler.set_limit(1)
+        self.scheduler.preload("turn", voices)
+        await asyncio.sleep(0)
+        self.assertEqual(self.workers, [])
+        self.scheduler.set_limit(2)
+        self.scheduler.preload("turn", voices)
+        await self.until(lambda: len(self.workers) == 2 and all(item.prepared for item in self.workers))
+        for name in ("a", "b", "a"):
+            task_id = await self.scheduler.submit(self.request(name))
+            await self.until(lambda: self.scheduler.records[task_id].active)
+            self.workers[int(name == "b")].finish()
+            await self.until(lambda: not self.scheduler.records[task_id].active)
+        self.assertEqual(len(self.workers), 2)
+
+    async def test_real_line_precedes_pending_warmup_and_cancel_retracts_it(self) -> None:
+        """真实台词先占用执行槽，取消轮次时尚未开始的加载直接撤回。"""
+        self.scheduler.config = replace(self.scheduler.config, max_concurrent_inferences=1)
+        self.scheduler.preload("turn", [self.request("unused").voice])
+        task_id = await self.scheduler.submit(self.request("actual"))
+        await self.until(lambda: self.scheduler.records[task_id].active)
+        self.scheduler.preload("turn", [])
+        self.workers[0].finish()
+        await self.until(lambda: not self.scheduler.records[task_id].active)
+        self.assertEqual(len(self.workers), 1)
+        self.assertEqual(self.scheduler.residents[0].voice.gpt_weights_path, "actual")
+
+    async def test_memory_pressure_evicts_idle_before_one_retry(self) -> None:
+        """真实推理内存不足后先清空空闲角色，第二次失败正常结束任务。"""
+        self.scheduler.preload("warm", [self.request(name).voice for name in ("a", "b")])
+        await self.until(lambda: len(self.workers) == 2)
+        failing = AsyncMock(side_effect=MemoryError())
+        self.workers[0].synthesize = failing
+        task_id = await self.scheduler.submit(self.request("a"))
+        await self.until(lambda: self.scheduler.records[task_id].snapshot.status == "failed")
+        self.assertEqual(failing.await_count, 2)
+        self.assertTrue(self.workers[1].closed)
+
+    async def test_lower_limit_preserves_running_model(self) -> None:
+        """调低预算回收空闲权重，正在执行的台词仍能交付。"""
+        self.scheduler.preload("turn", [self.request(name).voice for name in ("a", "b")])
+        await self.until(lambda: len(self.workers) == 2)
+        task_id = await self.scheduler.submit(self.request("a"))
+        await self.until(lambda: self.scheduler.records[task_id].active)
+        self.scheduler.set_limit(1)
+        await self.until(lambda: self.workers[1].closed)
+        self.assertFalse(self.workers[0].closed)
+        self.workers[0].finish()
+        await self.until(lambda: self.scheduler.records[task_id].snapshot.status == "succeeded")
 
     async def test_reference_change_reuses_idle_weights(self) -> None:
         """相同权重的新参考音频不要求重新创建常驻模型。"""

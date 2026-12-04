@@ -43,8 +43,8 @@ export class PythonSpeechTransport {
    * @param {string} [expectedRun] 期望的 Python 进程运行 ID（用于校验旧任务所属进程是否已重启）。
    * @returns {Promise<object | null>} 响应的 JSON 数据；状态码为 204 时返回 null。
    */
-  async request(method, path, body, expectedRun) {
-    const connection = await this.connect()
+  async request(method, path, body, expectedRun, activeConnection = null) {
+    const connection = activeConnection ?? (await this.connect())
     // 为什么比对 expectedRun：
     // Python 进程重启后内存中的旧任务队列已丢失，核对 runId 可直接告知调用方旧任务已失效，避免向新进程查询不存在的任务。
     if (expectedRun && connection.runId !== expectedRun)

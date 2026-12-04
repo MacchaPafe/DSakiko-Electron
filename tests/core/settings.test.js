@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { config, ConfigItem } from '../../src/backend/core/config.js'
@@ -61,6 +61,59 @@ test('默认值是独立快照，不共享嵌套对象，也不猜测连接和�
   expect(item.defaultValue.enabled).toBe(true)
 })
 
+test.each([
+  [8, 1],
+  [16, 2],
+  [24, 3]
+])('首次按 %i GiB 内存确定驻留数，手动选 1 后重启仍保留', async (gib, count) => {
+  const { settings, roots, assets } = await fixture()
+  vi.spyOn(os, 'totalmem').mockReturnValue(gib * 1024 ** 3)
+  await settings.recommendResidentLimit()
+  expect(await settings.get('speechStartup.maxResidentModels')).toBe(count)
+  await settings.set('speechStartup.maxResidentModels', 1)
+  const restarted = new Settings({ directory: roots.appDataRoot, assets })
+  os.totalmem.mockReturnValue(64 * 1024 ** 3)
+  await restarted.recommendResidentLimit()
+  expect(await restarted.get('speechStartup.maxResidentModels')).toBe(1)
+})
+
+test.each([
+  [4, false],
+  [8, false],
+  [12, true]
+])('语音预热在 %i GiB 时推荐为 %s，重启后保留推荐和手选值', async (gib, enabled) => {
+  const { settings, assets, roots } = await fixture()
+  const key = 'speechStartup.warmupOnStartup'
+  const restart = () => new Settings({ directory: roots.appDataRoot, assets })
+  vi.spyOn(os, 'totalmem').mockReturnValue(gib * 1024 ** 3)
+  expect(await settings.get(key)).toBeUndefined()
+  await settings.recommendSpeechWarmup()
+  expect(await settings.get(key)).toBe(enabled)
+  os.totalmem.mockReturnValue((enabled ? 4 : 16) * 1024 ** 3)
+  await restart().recommendSpeechWarmup()
+  expect(await settings.get(key)).toBe(enabled)
+  await settings.set(key, !enabled)
+  os.totalmem.mockReturnValue(gib * 1024 ** 3)
+  await restart().recommendSpeechWarmup()
+  expect(await settings.get(key)).toBe(!enabled)
+})
+
+test.each(['cpu', 'mps'])('切换到 %s 时锁定 FP32，CUDA 的精度选择可持久保存', async (device) => {
+  const { settings, assets, roots } = await fixture()
+  const key = 'speechStartup.gptSovits.precision'
+  expect(await settings.get(key)).toBe('float32')
+  await settings.update({ speechStartup: { gptSovits: { device: 'cuda', precision: 'float16' } } })
+  expect(await new Settings({ directory: roots.appDataRoot, assets }).get(key)).toBe('float16')
+  await settings.set('speechStartup.gptSovits.device', device)
+  expect(await settings.get(key)).toBe('float32')
+  await expect(settings.set(key, 'float16')).rejects.toHaveProperty(
+    'problem.code',
+    'invalid_settings'
+  )
+  await settings.set('speechStartup.gptSovits.device', 'cuda')
+  expect(await settings.get(key)).toBe('float32')
+})
+
 test('旧的默认语速和停顿只迁移一次，显式设回旧数值可以持久保存', async () => {
   const { settings } = await fixture()
   const legacy = { enabled: false, speed: 1, sentencePauseMs: 300 }
@@ -97,6 +150,17 @@ test('背景镜像默认使用 ModelScope，旧版国际预设延续 R2，自定
     ...international,
     backgrounds: 'modelscope'
   })
+})
+
+test('旧的全局 15 步迁移到 30，之后可显式指定 15', async () => {
+  const { settings } = await fixture()
+  const stored = await settings.state()
+  delete stored.generationLimitsVersion
+  stored.settings.generation.limits.maxSteps = 15
+  await writeJson(settings.file, stored)
+  expect(await settings.get('generation.limits.maxSteps')).toBe(30)
+  await settings.set('generation.limits.maxSteps', 15)
+  expect(await settings.get('generation.limits.maxSteps')).toBe(15)
 })
 
 test('set 立即保存嵌套配置，update 批量保存一次并保留未提供的字段', async () => {

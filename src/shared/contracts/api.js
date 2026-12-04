@@ -193,7 +193,7 @@ export const API_METHODS = {
  * @property {(id:string)=>Promise<void>} dismissFeedback 关闭指定故障。
  * @property {(id?:string)=>Promise<boolean>} exportFeedback 通过原生界面预览范围并保存反馈包。
  * @property {()=>Promise<void>} openFeedbackFolder 打开通用日志目录。
- * @property {(input:{operation:string,name:string,stack:string})=>Promise<string>} reportFrontendError 记录前端故障并返回编号。
+ * @property {(input:{operation:string,name:string,stack:string,cause?:object})=>Promise<string>} reportFrontendError 记录前端故障并返回编号。
  * @property {(listener:()=>void)=>()=>void} onFeedbackChange 订阅故障卡片变化。
  * @property {() => Promise<Record<string, object | string>>} getUiPreferences 读取本机界面偏好。
  * @property {(key: string, value: object | string) => Promise<void>} setUiPreference 原子保存一项界面偏好。

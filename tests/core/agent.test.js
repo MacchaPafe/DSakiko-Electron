@@ -7,6 +7,15 @@ const cleanups = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
+test.each([
+  '{',
+  'null',
+  '{"lines":[null]}',
+  '{"lines":[{"speaker":"角色","text":"你好","emotion":"unknown"}]}'
+])('无效台词统一返回模型格式错误并可进入纠正流程：%s', (text) => {
+  const request = { characters: [{ name: '角色' }], options: {} }
+  expect(() => new Agent({}).lines(text, request)).toThrow('模型返回了无法解析的内容，请尝试重新生成')
+})
 test.each([false, true])('AI SDK 工具结果交付（编码预览：%s）', async (encodingError) => {
   const requests = []
   let toolRuns = 0

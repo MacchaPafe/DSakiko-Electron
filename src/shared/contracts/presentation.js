@@ -221,4 +221,5 @@
  * @property {import('./common.js').Problem | null} problem 音轨故障，允许显式重试播放。
  */
 
-export {}
+/** 剧情自动整轮回放的开场停顿沿用回复的句间停顿。 */
+export const REPLY_LINE_PAUSE_MS = 300

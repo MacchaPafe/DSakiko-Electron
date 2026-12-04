@@ -1,6 +1,9 @@
 import { extractAssetReferences } from '../resources/references.js'
 import { selectGptSovitsFiles } from '../../shared/contracts/speech-resources.js'
 import path from 'node:path'
+import os from 'node:os'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { VertexDrafts, vertexFields, vertexPrivateKey } from './vertex.js'
 import { ChatGPTAccounts } from './chatgpt-accounts.js'
 import {
@@ -43,6 +46,8 @@ const revisionItem = config.number({ integer: true, min: 0, max: Number.MAX_SAFE
  * @property {Record<string, import('../../shared/contracts/models.js').ConnectionDefinition>} connections 已配置的模型连接字典。
  * @property {string[]} [connectionOrder] 已配置连接的展示顺序。
  * @property {Record<string, string>} secrets 各连接对应的 API 密钥（仅保存在后端，不随连接列表对外返回）。
+ * @property {number} [generationLimitsVersion] 标记已迁移旧的工具循环默认值。
+ * @property {boolean} [residentLimitChosen] 已保存手动选择或硬件推荐的驻留数。
  * @property {number} [speechDefaultsVersion] 标记旧默认值已迁移，允许用户之后主动选回原数值。
  */
 
@@ -113,7 +118,9 @@ export class Settings {
       'secrets',
       'voicePreference',
       'connectionOrder',
-      'speechDefaultsVersion'
+      'generationLimitsVersion',
+      'speechDefaultsVersion',
+      'residentLimitChosen'
     ])
     requireValue(
       isConfigObject(state.settings) &&
@@ -126,6 +133,17 @@ export class Settings {
       '设置文件结构无效'
     )
     const { revision, ...values } = state.settings
+    if (state.generationLimitsVersion === undefined) {
+      if (values.generation?.limits?.maxSteps === 15) delete values.generation.limits.maxSteps
+      state.generationLimitsVersion = 1
+    }
+    if (
+      Number.isInteger(values.speechStartup?.maxResidentModels) &&
+      values.speechStartup.maxResidentModels > 1
+    ) {
+      values.speechStartup.maxResidentModels = Math.min(3, values.speechStartup.maxResidentModels)
+      state.residentLimitChosen = true
+    }
     if (state.speechDefaultsVersion === undefined) {
       if (values.speech?.speed === 1 && values.speech.sentencePauseMs === 300) {
         delete values.speech.speed
@@ -246,6 +264,73 @@ export class Settings {
     return copy(value)
   }
 
+  /** 只在语音资源就绪且用户尚未选择时写入内存推荐值。 */
+  async recommendSpeechWarmup() {
+    if (this.warmupPreferenceChosen) return
+    for (;;) {
+      const { speechStartup, revision } = await this.get()
+      if (speechStartup.warmupOnStartup !== undefined) break
+      const ram = os.totalmem()
+      if (!(ram > 0)) return
+      try {
+        await this.set('speechStartup.warmupOnStartup', ram > 8 * 1024 ** 3, {
+          expectedRevision: revision
+        })
+        break
+      } catch (error) {
+        if (error.problem?.code !== 'revision_conflict') throw error
+      }
+    }
+    this.warmupPreferenceChosen = true
+  }
+
+  /** 设备确定后只写一次推荐值；检查版本，避免慢查询覆盖用户刚保存的手选值。 */
+  async recommendResidentLimit() {
+    if (this.residentRecommendationDone || Date.now() < (this.nextResidentProbe ?? 0)) return
+    this.residentRecommendation ??= this.chooseResidentLimit().finally(() => {
+      this.residentRecommendation = null
+      this.nextResidentProbe = Date.now() + 60000
+    })
+    await this.residentRecommendation
+  }
+
+  async chooseResidentLimit() {
+    const state = await this.state()
+    if (state.residentLimitChosen) {
+      this.residentRecommendationDone = true
+      return
+    }
+    const gpu = state.settings.speechStartup.gptSovits.device === 'cuda'
+    const ram = os.totalmem() / 1024 ** 3
+    if (!(ram > 0)) return
+    let limit = 1 + Number(ram >= 16) + Number(ram >= 24)
+    if (gpu) {
+      // 多卡时取保守容量，驱动未就绪则下次再尝试，不固化探测失败的结果。
+      try {
+        const { stdout } = await promisify(execFile)(
+          'nvidia-smi',
+          ['--query-gpu=memory.total', '--format=csv,noheader,nounits'],
+          { timeout: 2000, windowsHide: true }
+        )
+        const capacities = stdout.trim().split(/\r?\n/).map(Number)
+        if (!capacities.every((size) => Number.isFinite(size) && size > 0)) return
+        const vram = Math.min(...capacities) / 1024
+        limit = Math.min(limit, 1 + Number(vram >= 8) + Number(vram >= 12))
+      } catch {
+        return
+      }
+    }
+    try {
+      await this.update(
+        { speechStartup: { maxResidentModels: limit } },
+        { expectedRevision: state.settings.revision }
+      )
+      this.residentRecommendationDone = true
+    } catch (error) {
+      if (error.problem?.code !== 'revision_conflict') throw error
+    }
+  }
+
   /** 在设置锁内交接 Python 启动材料，设置更换不能提前释放旧进程所需资源。 */
   async acquireSpeechResources({ allArchitectures = false } = {}) {
     return this.queue.run('settings', async () => {
@@ -322,6 +407,21 @@ export class Settings {
         '设置版本号已达到上限'
       )
       const next = applyConfigPatch(settingsDefinition, state.settings, changes)
+      const gsv = next.speechStartup.gptSovits
+      const deviceChange = changes.speechStartup?.gptSovits
+      if (
+        deviceChange?.device &&
+        deviceChange.device !== 'cuda' &&
+        deviceChange.precision === undefined
+      )
+        gsv.precision = 'float32'
+      requireValue(
+        gsv.device === 'cuda' || gsv.precision === 'float32',
+        'invalid_settings',
+        '仅 CUDA 语音运行环境支持 FP16。'
+      )
+      if (Object.hasOwn(changes.speechStartup ?? {}, 'maxResidentModels'))
+        state.residentLimitChosen = true
       if (Object.hasOwn(changes.speech ?? {}, 'enabled')) {
         state.voicePreference = {
           revision: (state.voicePreference?.revision ?? 0) + 1,

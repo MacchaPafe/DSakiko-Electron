@@ -21,7 +21,7 @@ export class Speech {
   /**
    * 创建一个语音合成管理器。
    * @param {object} options 创建选项。
-   * @param {() => Promise<import('./python-transport.js').SpeechConnection>} options.connect 获取 Python 语音服务连接的函数。
+   * @param {(options?: {warmup?: boolean}) => Promise<import('./python-transport.js').SpeechConnection>} options.connect 获取 Python 语音服务连接的函数。
    * @param {import('../resources/interface.js').MediaAssets} options.assets 媒体资源管理器，用于解析参考音频/模型权重路径并导入合成后的音频文件。
    */
   constructor({ connect, assets, restart = null }) {
@@ -63,24 +63,120 @@ export class Speech {
   async submit(request) {
     return this.trackOperation(() =>
       this.lifecycle.run('admission', async () => {
-        if (this.runtimeWaiting && ![...this.tasks.values()].some((task) => !task.terminal)) {
-          this.runtimeWaiting = false
-          const previousPid = await this.restart()
-          if (previousPid) {
-            for (const owner of this.residentOwners)
-              await this.releaseProcessOwner(owner, previousPid)
-            this.residentOwners.clear()
-          }
-          this.residentModels.clear()
-        }
+        await this.applyRuntimeChange()
         return loggedOperation('backend', 'speech.submit', () => this.submitRequest(request))
       })
     )
   }
 
+  /** 后台启动引擎，实际台词和模型预加载沿用同一连接。 */
+  warmup() {
+    return this.trackOperation(() =>
+      this.lifecycle.run('admission', () =>
+        this.lifecycle.run('process', () => this.ensureConnection({ warmup: true }))
+      )
+    )
+  }
+
+  async ensureConnection(options) {
+    const connection = await this.connect(options)
+    if (connection.runId !== this.activeConnection?.runId) {
+      this.activeConnection = connection
+      this.appliedLimit = connection.residentLimit
+      this.residentModels.clear()
+    }
+    this.runId = connection.runId
+    await this.syncResidentLimit()
+    return connection
+  }
+
+  /** 轮次受理后只准备权重，取消时撤回尚未开始的加载。 */
+  preload(owner, voices, signal) {
+    voices = [
+      ...new Map(
+        voices.map((voice) => [fingerprint([voice.gptWeights, voice.sovitsWeights]), voice])
+      ).values()
+    ]
+    if (!voices.length || voices.length > (this.desiredLimit ?? 1) || signal.aborted) return
+    return this.trackOperation(() =>
+      this.lifecycle.run('admission', async () => {
+        if (signal.aborted || this.closed) return
+        await this.applyRuntimeChange()
+        if (this.runtimeWaiting || signal.aborted) return
+        const models = []
+        for (const voice of voices) {
+          if (signal.aborted || voices.length > (this.desiredLimit ?? 1)) return
+          const weights = [voice.gptWeights, voice.sovitsWeights]
+          const input = await this.assets.createTemporaryOwner('speech-preload', weights)
+          try {
+            await this.retainModels(voice, input)
+            models.push({
+              gpt: await this.assets.localPath(voice.gptWeights),
+              sovits: await this.assets.localPath(voice.sovitsWeights)
+            })
+          } finally {
+            await this.assets.releaseWhenPossible(input)
+          }
+        }
+        if (signal.aborted) return
+        const connection = this.activeConnection
+        const send = (models) =>
+          this.transport.request(
+            'POST',
+            '/speech/preload',
+            { owner, models },
+            connection.runId,
+            connection
+          )
+        await send(models)
+        const cancel = () => {
+          void send([]).catch(() => {})
+        }
+        if (signal.aborted) cancel()
+        else signal.addEventListener('abort', cancel, { once: true })
+      })
+    )
+  }
+
+  /** 修改已启动进程的预算，设置操作本身不启动语音服务。 */
+  async setResidentLimit(limit) {
+    this.desiredLimit = limit
+    await this.lifecycle.run('process', () => this.syncResidentLimit())
+  }
+
+  async syncResidentLimit() {
+    const connection = this.activeConnection
+    if (!connection || !this.desiredLimit || this.appliedLimit === this.desiredLimit) return
+    const limit = this.desiredLimit
+    await this.transport.request(
+      'POST',
+      '/speech/resident-limit',
+      { limit },
+      connection.runId,
+      connection
+    )
+    this.appliedLimit = limit
+  }
+
   /** 已受理的推理保留旧环境，下一次可受理的合成负责切换。 */
   markRuntimeChanged() {
-    this.runtimeWaiting = Boolean(this.runId && this.restart)
+    // 启动握手也在受理队列内，等它结束后才能判断是否已有旧配置的进程。
+    return this.lifecycle.run('admission', () => {
+      this.runtimeWaiting = Boolean(this.runId && this.restart)
+    })
+  }
+
+  async applyRuntimeChange() {
+    if (!this.runtimeWaiting || [...this.tasks.values()].some((task) => !task.terminal)) return
+    const previousPid = await this.restart()
+    if (previousPid) {
+      for (const owner of this.residentOwners) await this.releaseProcessOwner(owner, previousPid)
+      this.residentOwners.clear()
+    }
+    this.residentModels.clear()
+    this.runId = null
+    this.activeConnection = null
+    this.runtimeWaiting = false
   }
 
   /** 阻止新任务接入，关闭空闲进程后再修改组件安装记录。 */
@@ -98,6 +194,7 @@ export class Speech {
       }
       this.residentModels.clear()
       this.runId = null
+      this.activeConnection = null
       this.runtimeWaiting = false
       return operation()
     })
@@ -154,16 +251,12 @@ export class Speech {
    */
   async retainModels(voice, inputOwner) {
     return this.lifecycle.run('process', async () => {
-      const connection = await this.connect()
+      const connection = await this.ensureConnection()
       await this.assets.bindOwnerProcess(
         inputOwner,
         connection.processId,
         connection.processGroupId
       )
-      if (this.runId && this.runId !== connection.runId) {
-        this.residentModels.clear()
-      }
-      this.runId = connection.runId
       const references = [voice.gptWeights, voice.sovitsWeights]
       const key = fingerprint(references)
       if (this.residentModels.has(key)) return connection.runId

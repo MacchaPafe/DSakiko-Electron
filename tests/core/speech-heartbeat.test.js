@@ -91,42 +91,51 @@ test('真实 Python 持续探测所属后端，运行身份改变后自主退出
   }
 }, 12000)
 
-test('正常关闭真实 Python 后清理本次输出与缓存，并保留模型文件', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'dsakiko-shutdown-'))
-  let speech
-  try {
-    const model = path.join(directory, 'model')
-    await writeFile(model, 'model')
-    const cache = path.join(directory, 'cache')
-    speech = new SpeechProcess(
-      fileURLToPath(new URL('../../python', import.meta.url)),
-      cache,
-      async () => ({
-        gptSovits: gptSovitsStartup(model),
-        assetsRoot: directory,
-        pythonExecutable: testPython,
-        maxConcurrent: 1,
-        maxResident: 1
-      })
-    )
-    await speech.connect()
-    const runs = path.join(cache, 'speech-temp')
-    const [run] = await readdir(runs)
-    const runtime = path.join(runs, run)
-    const owner = JSON.parse(await readFile(path.join(runtime, '.owner.json'), 'utf8'))
-    expect(owner.hostPid).toBe(process.pid)
-    expect(owner.pythonPid).toBe(speech.child.pid)
-    await writeFile(path.join(runtime, 'complete.wav'), 'audio')
-    await writeFile(path.join(runtime, 'unfinished.wav.tmp.wav'), 'partial')
-    const fonts = path.join(runtime, 'worker', 'matplotlib')
-    await mkdir(fonts, { recursive: true })
-    await writeFile(path.join(fonts, 'font-cache.json'), '{}')
-    await speech.close()
-    expect(await readdir(runs)).toEqual([])
-    expect(await readFile(model, 'utf8')).toBe('model')
-    await speech.close()
-  } finally {
-    await speech?.close()
-    await rm(directory, { recursive: true, force: true })
-  }
-}, 12000)
+test.each([false, true])(
+  '启动预热为 %s 时复用连接，关闭后清理本次输出与缓存',
+  async (warmup) => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'dsakiko-shutdown-'))
+    let speech
+    try {
+      const model = path.join(directory, 'model')
+      await writeFile(model, 'model')
+      const cache = path.join(directory, 'cache')
+      speech = new SpeechProcess(
+        fileURLToPath(new URL('../../python', import.meta.url)),
+        cache,
+        async () => ({
+          gptSovits: gptSovitsStartup(model),
+          assetsRoot: directory,
+          pythonExecutable: testPython,
+          maxConcurrent: 1,
+          maxResident: 1
+        })
+      )
+      const [startup, demand] = await Promise.all([speech.connect({ warmup }), speech.connect()])
+      expect(startup).toBe(demand)
+      const runs = path.join(cache, 'speech-temp')
+      const [run] = await readdir(runs)
+      const runtime = path.join(runs, run)
+      const children = await readdir(runtime, { withFileTypes: true })
+      expect(
+        children.filter((item) => item.isDirectory() && /^[a-f0-9]{32}$/.test(item.name))
+      ).toHaveLength(warmup ? 1 : 0)
+      const owner = JSON.parse(await readFile(path.join(runtime, '.owner.json'), 'utf8'))
+      expect(owner.hostPid).toBe(process.pid)
+      expect(owner.pythonPid).toBe(speech.child.pid)
+      await writeFile(path.join(runtime, 'complete.wav'), 'audio')
+      await writeFile(path.join(runtime, 'unfinished.wav.tmp.wav'), 'partial')
+      const fonts = path.join(runtime, 'worker', 'matplotlib')
+      await mkdir(fonts, { recursive: true })
+      await writeFile(path.join(fonts, 'font-cache.json'), '{}')
+      await speech.close()
+      expect(await readdir(runs)).toEqual([])
+      expect(await readFile(model, 'utf8')).toBe('model')
+      await speech.close()
+    } finally {
+      await speech?.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  12000
+)

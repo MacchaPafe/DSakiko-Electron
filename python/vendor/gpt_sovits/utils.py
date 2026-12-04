@@ -9,6 +9,9 @@ import sys
 import librosa
 import numpy as np
 import torch
+
+from AR.utils import read_config_text
+
 get_project_logger = logging.getLogger
 
 logging.getLogger("numba").setLevel(logging.ERROR)
@@ -210,8 +213,7 @@ def get_hparams(init=True, stage=1):
     args = parser.parse_args()
 
     config_path = args.config
-    with open(config_path, "r") as f:
-        data = f.read()
+    data = read_config_text(config_path)
     config = json.loads(data)
 
     hparams = HParams(**config)
@@ -227,7 +229,7 @@ def get_hparams(init=True, stage=1):
     if not os.path.exists(model_dir):
         os.makedirs(model_dir)
 
-    with open(config_save_path, "w") as f:
+    with open(config_save_path, "w", encoding="utf-8") as f:
         f.write(data)
     return hparams
 
@@ -261,8 +263,7 @@ def clean_checkpoints(path_to_models="logs/44k/", n_ckpts_to_keep=2, sort_by_tim
 
 def get_hparams_from_dir(model_dir):
     config_save_path = os.path.join(model_dir, "config.json")
-    with open(config_save_path, "r") as f:
-        data = f.read()
+    data = read_config_text(config_save_path)
     config = json.loads(data)
 
     hparams = HParams(**config)
@@ -271,8 +272,7 @@ def get_hparams_from_dir(model_dir):
 
 
 def get_hparams_from_file(config_path):
-    with open(config_path, "r") as f:
-        data = f.read()
+    data = read_config_text(config_path)
     config = json.loads(data)
 
     hparams = HParams(**config)
@@ -293,7 +293,8 @@ def check_git_hash(model_dir):
 
     path = os.path.join(model_dir, "githash")
     if os.path.exists(path):
-        saved_hash = open(path).read()
+        with open(path, encoding="utf-8") as f:
+            saved_hash = f.read()
         if saved_hash != cur_hash:
             logger.warning(
                 "git hash values are different. {}(saved) != {}(current)".format(
@@ -302,7 +303,8 @@ def check_git_hash(model_dir):
                 )
             )
     else:
-        open(path, "w").write(cur_hash)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(cur_hash)
 
 
 def get_logger(model_dir, filename="train.log"):

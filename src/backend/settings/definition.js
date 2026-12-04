@@ -37,7 +37,7 @@ export const generationDefinition = {
   },
   contextTokenBudget: config.number({ default: 300000, integer: true, min: 1, max: 3600000 }),
   limits: {
-    maxSteps: config.number({ default: 15, integer: true, min: 1, max: 100 }),
+    maxSteps: config.number({ default: 30, integer: true, min: 1, max: 100 }),
     maxRequestRetries: config.number({ default: 2, integer: true, min: 0, max: 100 }),
     maxFormatRepairs: config.number({ default: 2, integer: true, min: 0, max: 100 })
   }
@@ -131,8 +131,9 @@ export const settingsDefinition = {
       precision: config.enum({ default: 'float32', values: ['float32', 'float16'] }),
       architecture: config.enum({ default: 'v2', values: gptSovitsArchitectures })
     },
+    warmupOnStartup: config.boolean({ optional: true }),
     maxConcurrentInferences: config.number({ default: 1, integer: true, min: 1 }),
-    maxResidentModels: config.number({ default: 1, integer: true, min: 1 })
+    maxResidentModels: config.number({ default: 1, integer: true, min: 1, max: 3 })
   },
   bgm: {
     audio: new ConfigItem({

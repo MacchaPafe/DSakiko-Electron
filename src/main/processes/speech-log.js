@@ -39,6 +39,10 @@ export function speechExportText(text) {
   }
   const type = line.match(/^([\w.]{1,80}(?:Error|Warning|Exception))(?::|$)/)
   if (type) {
+    const decodeError = line.match(
+      /^UnicodeDecodeError: '[\w.-]{1,48}' codec can't decode (?:byte 0x[\da-f]{2} in position \d+|bytes in position \d+-\d+): (?:illegal multibyte sequence|invalid (?:start|continuation) byte|unexpected end of data|ordinal not in range\(\d+\))$/i
+    )
+    if (decodeError) return line
     const reason = line.match(
       /\b(CUDA out of memory|No such file or directory|Permission denied|No module named|Connection refused|Device or resource busy)\b/i
     )

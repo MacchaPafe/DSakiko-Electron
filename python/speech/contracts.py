@@ -10,11 +10,17 @@ DEFAULT_SPEECH_PAUSE_MS: int = 500
 
 
 @dataclass(frozen=True)
-class VoiceProfile:
-    """一次任务固定的发音配置；三个路径均为 Python 可读取的本机绝对路径。"""
+class ModelWeights:
+    """两份角色声学权重即可预加载，无需提前选择情绪参考音频。"""
 
     gpt_weights_path: str
     sovits_weights_path: str
+
+
+@dataclass(frozen=True)
+class VoiceProfile(ModelWeights):
+    """在角色权重之上绑定本句的参考音频、文本与语言。"""
+
     reference_audio_path: str
     reference_text: str
     reference_language: str
@@ -125,7 +131,7 @@ class SchedulerConfig:
     result_retention_ms 为正整数；终态建立或查询后，在这段时间内保留记录与输出。
     max_same_model_overtakes 为非负整数，限制同优先级任务因模型复用被超越的次数。
     默认 0 严格遵守同级 FIFO；该配置始终不能放宽 0 级任务的 FIFO。
-    配置在启动时固定；本轮不承诺通过业务接口热调整资源预算。
+    驻留预算可在运行中更新，调低时等待忙碌实例安全释放。
     """
 
     max_concurrent_inferences: int

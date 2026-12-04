@@ -55,14 +55,26 @@ class RuntimeTests(unittest.TestCase):
         external.mkdir()
         (external / "weights").write_bytes(b"model")
         (runtime.path / "result.wav").write_bytes(b"audio")
-        cache = runtime.path / "worker" / "matplotlib"
+        cache = runtime.path / "worker" / "cache"
         cache.mkdir(parents=True)
-        (cache / "font.json").write_text("{}")
+        (cache / "temp").write_bytes(b"temporary")
         (runtime.path / "link").symlink_to(external, target_is_directory=True)
         runtime.cleanup()
         runtime.cleanup()
         self.assertFalse(runtime.path.exists())
         self.assertEqual((external / "weights").read_bytes(), b"model")
+
+    def test_font_cache_survives_service_restart(self) -> None:
+        """模型进程冷启动时可以读取上次留下的字体索引。"""
+        first = RunDirectory.create(self.root, os.getpid())
+        self.assertFalse(first.matplotlib_cache.exists())
+        first.matplotlib_cache.mkdir()
+        (first.matplotlib_cache / "fontlist.json").write_bytes(b"cached fonts")
+        first.cleanup()
+        second = RunDirectory.create(self.root, os.getpid())
+        self.assertNotEqual(first.path, second.path)
+        self.assertEqual((second.matplotlib_cache / "fontlist.json").read_bytes(), b"cached fonts")
+        second.cleanup()
 
     def test_crashed_process_is_collected_after_exit(self) -> None:
         """真实进程存活期间保留，强制终止后下次创建运行目录会回收。"""

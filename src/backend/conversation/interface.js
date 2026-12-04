@@ -26,8 +26,7 @@ import { chatSettings } from '../core/defaults.js'
 import { randomInt } from 'node:crypto'
 import { conversationDelta } from './snapshot-delta.js'
 import { isReplayableDialogue, lastDialogue } from '../../shared/chat-history.js'
-
-const REPLY_LINE_PAUSE_MS = 300
+import { REPLY_LINE_PAUSE_MS } from '../../shared/contracts/presentation.js'
 
 function speechForChat(global, chat, options) {
   const speech = merge(global, chat.meta.settings.speech, options)
@@ -121,6 +120,8 @@ function generationPerformance(character, direction) {
  * @property {'generating' | 'presenting'} activity 当前轮次所处的主要阶段（生成中或演出中）。
  * @property {AbortController} controller 用于取消模型生成与语音等待的控制器。
  * @property {string[]} guides 本轮已登记的演出计划项 ID 列表；所有计划项结算后本轮才算完全结束。
+ * @property {{key: string, pending: Promise<string | null>, discarded?: boolean, lineId?: string} | null} preview 待最终响应接管的首句临时任务。
+ * @property {Promise<void>[]} previewCleanup 轮次结束前等待放弃的任务完成交接。
  * @property {string[]} speechTasks 本轮已提交的底层语音合成任务 ID 列表。
  * @property {Promise<void>[]} pending 正在进行中的单句语音合成与演出交接任务列表。
  * @property {import('../../shared/contracts/conversation.js').Turn | null} scriptDraft 提交前与既有历史隔离的完整剧本草稿。
@@ -207,6 +208,9 @@ export class Conversations {
     this.queue = new SerialQueue()
     this.bus = new SnapshotBus()
     this.updates = new SnapshotBus()
+    this.activityBus = new SnapshotBus()
+    this.activityRevision = 0
+    this.publishedActivityKey = ''
     this.runtimeId = uuid()
     this.closed = false
     this.pendingCompletions = new Map()
@@ -554,6 +558,63 @@ export class Conversations {
   }
 
   /**
+   * 汇总所有处于首次生成运行态（不含已停止或历史回放）的对话及其当前阶段。
+   * @returns {Record<string, 'generation' | 'speech' | 'presentation'>} 活跃对话阶段映射。
+   */
+  collectActiveChatPhases() {
+    const chats = {}
+    for (const [chatId, state] of this.states) {
+      const run = state.active
+      if (state.deleted || !run || run.execution.state !== 'running') continue
+      let phase = run.execution.phase ?? 'generation'
+      if (run.activity === 'presenting' && phase === 'generation') {
+        phase = run.pending.length ? 'speech' : 'presentation'
+      }
+      chats[chatId] = phase
+    }
+    return chats
+  }
+
+  /**
+   * 构造当前后端运行态下的活跃对话快照。
+   * @returns {import('../../shared/contracts/conversation.js').ConversationActivitySnapshot} 活跃对话快照。
+   */
+  activitySnapshot() {
+    return {
+      runtimeId: this.runtimeId,
+      revision: this.activityRevision,
+      chats: this.collectActiveChatPhases()
+    }
+  }
+
+  /**
+   * 仅当活跃对话集合或阶段实际变化时递增版本并通知侧边栏订阅者，避免流式文本增量引发冗余推送。
+   * @returns {void}
+   */
+  publishActivity() {
+    const chats = this.collectActiveChatPhases()
+    const key = JSON.stringify(chats)
+    if (key === this.publishedActivityKey) return
+    this.publishedActivityKey = key
+    this.activityRevision += 1
+    if (!this.activityBus.hasSubscribers('all')) return
+    this.activityBus.emit('all', {
+      runtimeId: this.runtimeId,
+      revision: this.activityRevision,
+      chats
+    })
+  }
+
+  /**
+   * 订阅所有处于首次生成运行态的对话及其当前阶段。
+   * @param {(snapshot: import('../../shared/contracts/conversation.js').ConversationActivitySnapshot) => void} listener 状态更新回调。
+   * @returns {() => void} 取消订阅的函数。
+   */
+  observeActivity(listener) {
+    return this.activityBus.subscribe('all', listener, this.activitySnapshot())
+  }
+
+  /**
    * 递增观察版本号，并向所有订阅者推送当前对话的最新状态快照。
    * @param {ConversationState} state 对话的运行时状态。
    * @returns {void}
@@ -571,6 +632,7 @@ export class Conversations {
         : { kind: 'snapshot', snapshot: state.published }
       this.updates.emit(state.chat.id, update)
     }
+    this.publishActivity()
   }
 
   /**
@@ -1270,6 +1332,8 @@ export class Conversations {
         controller: fakeSession?.controller ?? new AbortController(),
         guides: [],
         speechTasks: [],
+        preview: null,
+        previewCleanup: [],
         pending: [],
         prepared,
         diagHandle,
@@ -1309,9 +1373,22 @@ export class Conversations {
    */
   async execute(state, run) {
     const signal = run.controller.signal
+    const preparation = new AbortController()
+    const preloadSignal = AbortSignal.any([signal, preparation.signal])
+    const discardPreview = () => this.discardFirstLine(run)
+    signal.addEventListener('abort', discardPreview, { once: true })
     let performanceSettings = run.prepared.performanceSettings
     try {
+      signal.throwIfAborted()
       this.performance.setDialogueTurnActive(state.sequenceId, true)
+      const voices = run.prepared.capabilities
+        .filter((role) => run.prepared.voicedCharacters.has(role.id))
+        .map((role) => role.voice)
+        .filter((voice) => voice?.gptWeights && voice?.sovitsWeights)
+      if (voices.length)
+        void this.speech
+          .preload?.(run.turnId, voices, preloadSignal)
+          ?.catch((error) => this.assets.reportMaintenance(error))
       // 在对话串行队列之外等待耗时的模型生成，仅在收到增量响应或工具结果回调时进入队列更新状态，防止长任务占住队列导致 stopTurn 无法执行。
       const result = await abortable(
         this.agent.run(
@@ -1320,6 +1397,10 @@ export class Conversations {
             diagnostics: run.diagCallback ?? null
           },
           {
+            ...(run.prepared.voicedCharacters.size && {
+              onFirstLine: (line) => this.prepareFirstLine(run, line),
+              discardFirstLine: () => this.discardFirstLine(run)
+            }),
             readPerformanceCapabilities: () =>
               this.queue.run(state.chat.id, async () => {
                 signal.throwIfAborted()
@@ -1392,6 +1473,10 @@ export class Conversations {
       await Promise.allSettled(run.pending)
       await Promise.allSettled(run.guides.map((id) => this.performance.waitForGuideFinish(id)))
     } finally {
+      preparation.abort()
+      signal.removeEventListener('abort', discardPreview)
+      this.discardFirstLine(run)
+      await Promise.allSettled(run.previewCleanup)
       const diagStatus = run.controller.signal.aborted
         ? 'cancelled'
         : run.execution.state === 'terminated'
@@ -1516,10 +1601,79 @@ export class Conversations {
     for (const { line, ref } of lines) await this.enqueueLine(state, run, line, ref)
   }
 
+  /** 同一轮次固定角色、参考素材和合成参数，最终台词仍要匹配实际朗读输入。 */
+  prepareFirstLine(run, line) {
+    if (
+      run.controller.signal.aborted ||
+      run.preview ||
+      run.guides.length ||
+      !run.prepared.voicedCharacters.has(line.speakerId)
+    )
+      return
+    const text = spokenText(line.text)
+    if (!text) return
+    const spoken = { text, language: run.prepared.generation.language, pronunciationOverrides: [] }
+    const preview = {
+      key: fingerprint([line.speakerId, line.formId, line.emotion, spoken]),
+      pending: null
+    }
+    run.preview = preview
+    preview.pending = this.assets
+      .using(run.prepared.capabilities, async () => {
+        const request = await this.speechRequest(run.prepared, line, spoken)
+        if (preview.discarded || run.controller.signal.aborted) return null
+        return this.speech.submit(request)
+      })
+      .catch(() => null)
+  }
+
+  discardFirstLine(run) {
+    const preview = run.preview
+    if (!preview) return
+    run.preview = null
+    preview.discarded = true
+    const cleanup = preview.pending
+      .then(async (taskId) => {
+        if (!taskId) return
+        try {
+          await this.speech.cancel([taskId])
+        } finally {
+          await this.speech.releaseTask?.(taskId)
+        }
+      })
+      .catch((error) => this.assets.reportMaintenance(error))
+    run.previewCleanup.push(cleanup)
+  }
+
+  async speechRequest(prepared, line, spoken) {
+    const capability = prepared.capabilities.find(
+      (item) => item.id === line.speakerId && item.formId === line.formId
+    )
+    const { voice } = await this.characters.resolveVoice(capability, line.emotion)
+    requireValue(voice, 'voice_unavailable', '当前人格没有可用声音。')
+    return {
+      speed: prepared.speech.speed,
+      sentencePauseMs: prepared.speech.sentencePauseMs,
+      sampling: prepared.speech.sampling,
+      ...spoken,
+      textFormat: 'spoken',
+      voice,
+      priority: 1
+    }
+  }
+
   async enqueueLine(state, run, line, ref) {
     const voiced = Boolean(line.spoken.text) && run.prepared.voicedCharacters.has(line.speakerId)
     if (state.chat.mode === 'scripted-dialogue' && !run.guides.length)
       run.execution.phase = voiced ? 'speech' : 'presentation'
+    if (!run.guides.length && run.preview) {
+      if (
+        voiced &&
+        run.preview.key === fingerprint([line.speakerId, line.formId, line.emotion, line.spoken])
+      )
+        run.preview.lineId = ref.lineId
+      else this.discardFirstLine(run)
+    }
     const guide = this.guide(line, !voiced, run.guides.length > 0)
     if (!run.guides.length) {
       const lottery = state.chat.meta.lotteries?.find((item) => item.deliveredTurnId === run.turnId)
@@ -1616,26 +1770,34 @@ export class Conversations {
     let audioProblem = null
     try {
       signal.throwIfAborted()
-      const capability = prepared.capabilities.find(
-        (item) => item.id === original.speakerId && item.formId === original.formId
-      )
-      const voice = await this.characters.resolveVoice(capability, original.emotion)
-      requireValue(voice.voice, 'voice_unavailable', '当前人格没有可用声音。')
-      taskId = await this.speech.submit({
-        speed: prepared.speech.speed,
-        sentencePauseMs: prepared.speech.sentencePauseMs,
-        sampling: prepared.speech.sampling,
-        ...original.spoken,
-        textFormat: 'spoken',
-        voice: voice.voice,
-        priority: 1
-      })
-      if (run) {
-        run.speechTasks.push(taskId)
-        // 停止操作可能早于 submit 返回；拿到迟到的任务 ID 后仍需通知 Python 侧取消该任务。
+      let result
+      if (run?.preview?.lineId === ref.lineId) {
+        const preview = run.preview
+        run.preview = null
+        taskId = await preview.pending
+        if (taskId) {
+          run.speechTasks.push(taskId)
+          signal.throwIfAborted()
+          result = await this.speech.waitForResult(taskId, signal).catch((error) => {
+            signal.throwIfAborted()
+            if (error.problem?.code !== 'task_unavailable') throw error
+          })
+          if (result?.status !== 'succeeded') {
+            run.speechTasks = run.speechTasks.filter((id) => id !== taskId)
+            await this.speech.releaseTask?.(taskId)
+            taskId = null
+          }
+        }
       }
-      if (signal.aborted) await this.speech.cancel([taskId])
-      const result = await this.speech.waitForResult(taskId, signal)
+      if (!taskId) {
+        signal.throwIfAborted()
+        taskId = await this.speech.submit(
+          await this.speechRequest(prepared, original, original.spoken)
+        )
+        run?.speechTasks.push(taskId)
+        if (signal.aborted) await this.speech.cancel([taskId])
+        result = await this.speech.waitForResult(taskId, signal)
+      }
       if (result.status === 'succeeded') audio = result.audio
       else if (result.status === 'failed')
         audioProblem = problem(Object.assign(new Error(), { problem: result.problem }), {
@@ -1675,7 +1837,10 @@ export class Conversations {
         state.audioTokens.delete(ref.lineId)
         if (!state.deleted) this.publish(state)
       }
-      if (taskId) await this.speech.releaseTask?.(taskId)
+      if (taskId) {
+        if (run) run.speechTasks = run.speechTasks.filter((id) => id !== taskId)
+        await this.speech.releaseTask?.(taskId)
+      }
     }
   }
 
@@ -2180,6 +2345,7 @@ export class Conversations {
     this.closed = true
     this.bus.clear()
     this.updates.clear()
+    this.activityBus.clear()
   }
 
   /**
@@ -3422,6 +3588,7 @@ export class Conversations {
       this.diagnostics?.fakeServer?.clearScenariosForChat(chatId)
       this.diagnostics?.clearChat(chatId)
       this.states.delete(chatId)
+      this.publishActivity()
       await this.performance
         .closeSequence(state.sequenceId)
         .catch((error) => this.assets.reportMaintenance(error))

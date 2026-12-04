@@ -23,9 +23,10 @@ class SV:
             self.embedding_model = self.embedding_model.half().to(device)
         self.is_half = is_half
 
-    def compute_embedding3(self, wav):
+    def compute_embedding3(self, wav: torch.Tensor) -> torch.Tensor:
+        """按编码器精度提取频谱并计算声纹。"""
         with torch.no_grad():
-            if self.is_half == True:
+            if self.is_half:
                 wav = wav.half()
             feat = torch.stack(
                 [Kaldi.fbank(wav0.unsqueeze(0), num_mel_bins=80, sample_frequency=16000, dither=0) for wav0 in wav]

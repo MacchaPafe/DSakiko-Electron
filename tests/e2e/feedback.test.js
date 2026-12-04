@@ -48,7 +48,7 @@ test('故障卡在设置模态内可操作，导出包能按编号反馈，渲�
           const content = args.at(-1)
           if (content.message === '应用窗口无法显示')
             return { response: ++crashDialogs === 1 ? 1 : 0 }
-          return { response: content.defaultId }
+          return { response: content.defaultId, checkboxChecked: content.checkboxChecked }
         }
         dialog.showSaveDialog = async () => ({
           filePath: crashDialogs ? crashFile : file,
@@ -62,6 +62,9 @@ test('故障卡在设置模态内可操作，导出包能按编号反馈，渲�
     await settings.getByRole('button', { name: '应用', exact: true }).click()
     await settings.getByRole('button', { name: '打开日志文件夹' }).waitFor()
     await page.evaluate(() => {
+      const logged = new TypeError('PRIVATE_CONSOLE_TEST')
+      logged.stack += '\n    at originalSite (file:///private-folder/console-source.js:71:9)'
+      console.error('控制台异常', logged.stack)
       window.dispatchEvent(new ErrorEvent('error', { error: new TypeError('PRIVATE_CHAT_TEST') }))
     })
     const card = settings.getByRole('complementary', { name: '故障反馈' })
@@ -73,9 +76,11 @@ test('故障卡在设置模态内可操作，导出包能按编号反馈，渲�
     await card.getByRole('button', { name: '导出日志' }).click()
     await card.getByText('反馈日志已保存', { exact: true }).waitFor()
     const files = unzipSync(await readFile(file))
-    expect(JSON.parse(strFromU8(files['manifest.json'])).errorId).toBe(id)
+    expect(JSON.parse(strFromU8(files['manifest.json']))).toMatchObject({ errorId: id, rawSpeech: true })
     expect(strFromU8(files['application.jsonl'])).toContain(id)
-    expect(strFromU8(files['application.jsonl'])).not.toContain('PRIVATE_CHAT_TEST')
+    const records = strFromU8(files['application.jsonl'])
+    expect(records).not.toMatch(/PRIVATE_CHAT_TEST|PRIVATE_CONSOLE_TEST|private-folder/)
+    expect(records).toContain('originalSite console-source.js:71:9')
     await card.getByRole('button', { name: '关闭提示' }).click()
     await card.waitFor({ state: 'detached' })
     await settings.getByRole('button', { name: '导出日志' }).click()

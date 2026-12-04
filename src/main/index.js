@@ -23,6 +23,8 @@ import { createUiPreferences } from './ui-preferences.js'
 import { resolveApplicationBundlePath, StorageSpace } from './storage-space.js'
 import { createUpdateController } from './updates/controller.js'
 
+Error.stackTraceLimit = 50
+
 let mainWindow = null
 let backend = null
 let transport = null
@@ -119,7 +121,7 @@ async function startApplication() {
           .resolve('@huggingface/transformers')
           .replace(/\.cjs$/, '.mjs'),
     recognitionWorkerPath: join(app.getAppPath(), 'out/main/recognition-worker.js'),
-    connectSpeech: () => speechProcess.connect(),
+    connectSpeech: (options) => speechProcess.connect(options),
     restartSpeech: () => speechProcess.restart(),
     templateDirectory: join(app.getAppPath(), 'out/main/prompts')
   })
@@ -398,15 +400,26 @@ async function startApplication() {
   void backend.onboarding
     .prepareStartupPreview()
     .catch((error) => backend.assets.reportMaintenance(error))
-  mainWindow.once('ready-to-show', instance.windowReady)
+  mainWindow.once('ready-to-show', () => {
+    instance.windowReady()
+    void warmupSpeech().catch((error) =>
+      logFault(error, { source: 'main', operation: 'speech.warmup' })
+    )
+  })
+  async function warmupSpeech() {
+    if (await backend.setup.gsvReady()) {
+      const enabled = await backend.settings.get('speechStartup.warmupOnStartup')
+      if (enabled && !quitting) await backend.speech.warmup()
+    }
+  }
   const loadPage = () =>
     !app.isPackaged && process.env.ELECTRON_RENDERER_URL
       ? mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
       : mainWindow.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)))
-  const recover = (operation, fields) => {
+  const recover = (operation, fields, error) => {
     if (!quitting)
       void feedback
-        .recover(operation, fields, loadPage)
+        .recover(operation, fields, loadPage, error)
         .catch((error) => logFault(error, { source: 'main', operation: 'window.recovery' }))
   }
   mainWindow.webContents.on('render-process-gone', (_event, details) =>
@@ -415,12 +428,14 @@ async function startApplication() {
   mainWindow.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
     if (mainFrame && code !== -3) recover('window.load', { code })
   })
-  mainWindow.webContents.on('console-message', ({ level, sourceId, lineNumber }) => {
+  mainWindow.webContents.on('console-message', ({ level, sourceId, lineNumber, message }) => {
     if (level !== 'warning' && level !== 'error') return
     // Chromium、React 和第三方库可能把正文打印到控制台，只采集代码位置与级别。
     const error = {
       name: 'ConsoleMessage',
-      stack: '\n' + '    at ' + sourceId + ':' + lineNumber + ':0'
+      stack: message?.includes('\n    at ')
+        ? message
+        : '\n    at ' + sourceId + ':' + lineNumber + ':0'
     }
     logFault(error, {
       source: 'renderer',
@@ -428,12 +443,14 @@ async function startApplication() {
       level: level === 'warning' ? 'WARN' : 'ERROR'
     })
   })
-  mainWindow.webContents.on('preload-error', () => recover('window.preload', {}))
+  mainWindow.webContents.on('preload-error', (_event, _path, error) =>
+    recover('window.preload', {}, error)
+  )
   mainWindow.webContents.on('did-finish-load', () =>
     logEvent('main', 'ready', { operation: 'window.load' })
   )
   await loadPage().catch((error) => {
-    if (error.code !== 'ERR_ABORTED') recover('window.load', {})
+    if (error.code !== 'ERR_ABORTED') recover('window.load', {}, error)
   })
 }
 // 语音先拒绝新任务并完成音频交接；此时保留心跳，避免 Python 抢先清理输出。

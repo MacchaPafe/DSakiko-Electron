@@ -91,6 +91,47 @@ function downloadPage(category) {
   return { kind: 'downloads', title: '下载中心', layout: 'download-center', category }
 }
 
+/** 侧边栏回复加载提示文案；仅用于首次生成活跃轮次，不含历史回放。 */
+const SIDEBAR_REPLY_LABELS = {
+  sending: '正在发送…',
+  generation: '正在生成回复…',
+  speech: '正在合成语音…',
+  presentation: '正在播放回复…'
+}
+
+/**
+ * 合并后端全局活跃对话与当前窗口本地状态，得到每个正在首次生成回复的对话阶段。
+ * @param {import('./home-flow.js').HomeState} state 主页状态快照。
+ * @returns {Record<string, 'sending' | 'generation' | 'speech' | 'presentation'>} 对话 ID 到当前阶段的映射。
+ */
+function resolveActiveChatPhases(state) {
+  const phases = { ...(state.activeChats ?? {}) }
+  for (const chatId of state.pendingChatIds ?? []) {
+    if (!phases[chatId]) phases[chatId] = 'sending'
+  }
+  const snapshot = state.snapshot
+  const snapshotChatId = snapshot?.chat?.id
+  if (snapshotChatId) {
+    const activeExecution = snapshot.activeTurnId
+      ? snapshot.executions.find((item) => item.turnId === snapshot.activeTurnId)
+      : null
+    if (activeExecution?.state === 'running') {
+      let phase = activeExecution.phase ?? 'generation'
+      if (snapshot.activity === 'presenting' && phase === 'generation') phase = 'presentation'
+      phases[snapshotChatId] = phase
+    } else if (
+      snapshot.activeTurnId &&
+      activeExecution &&
+      activeExecution.state !== 'running' &&
+      !(state.pendingChatIds ?? []).includes(snapshotChatId)
+    ) {
+      // 用户点击停止后 snapshot 可能早于全局活动订阅到达，优先立刻撤下加载动画。
+      delete phases[snapshotChatId]
+    }
+  }
+  return phases
+}
+
 function ChatItem({
   chat,
   selected,
@@ -99,6 +140,7 @@ function ChatItem({
   roles,
   client,
   liveReply,
+  replyPhase = null,
   preferChinese = true
 }) {
   function select() {
@@ -122,11 +164,17 @@ function ChatItem({
           }
       )
     : []
+  const replyLabel = replyPhase ? (SIDEBAR_REPLY_LABELS[replyPhase] ?? '正在回复…') : null
   const rowClass =
     'home-chat-row' + (theatre ? ' theatre-chat-row' : '') + (selected ? ' selected' : '')
   return (
-    <div className={rowClass}>
-      <button onClick={select} aria-current={selected ? 'page' : undefined}>
+    <div className={rowClass} data-replying={replyLabel ? 'true' : undefined}>
+      <button
+        onClick={select}
+        aria-current={selected ? 'page' : undefined}
+        aria-description={replyLabel ?? undefined}
+        title={replyLabel ?? undefined}
+      >
         {theatre ? (
           <>
             <span className="theatre-chat-avatars" aria-hidden="true">
@@ -141,12 +189,18 @@ function ChatItem({
               ))}
             </span>
             <span className="theatre-chat-meta">
-              <span className="theatre-chat-title">{chat.title}</span>
+              <span className="theatre-chat-title-row">
+                {replyLabel && <span className="home-reply-spinner" aria-hidden="true" />}
+                <span className="theatre-chat-title">{chat.title}</span>
+              </span>
               <span className="theatre-chat-preview">{preview || '尚未生成剧本'}</span>
             </span>
           </>
         ) : (
-          preview || '暂无回复'
+          <span className="home-chat-content">
+            {replyLabel && <span className="home-reply-spinner" aria-hidden="true" />}
+            <span className="home-chat-preview">{preview || '暂无回复'}</span>
+          </span>
         )}
       </button>
       <Button
@@ -165,6 +219,7 @@ function CharacterGroup({
   role,
   activeFormId,
   state,
+  activeChatPhases,
   flow,
   client,
   expanded,
@@ -178,6 +233,12 @@ function CharacterGroup({
   const groupThemeColor = resolveCharacterThemeColor(role, active ? activeFormId : null)
   const groupThemeStyle = characterSidebarGroupVars(groupThemeColor)
   const chats = characterChats(state.chats, role.id)
+  const activeChatPhase =
+    chats.map((chat) => activeChatPhases[chat.id]).find(Boolean) ??
+    ((state.pendingCharacterIds ?? []).includes(role.id) ? 'sending' : null)
+  // 展开状态下由具体对话条目承接加载动画，折叠后改由角色卡给出轻量提示，避免上下重复转圈。
+  const collapsedReplyLabel =
+    !expanded && activeChatPhase ? (SIDEBAR_REPLY_LABELS[activeChatPhase] ?? '正在回复…') : null
   function toggle(event) {
     onToggle(role.id, event.currentTarget)
   }
@@ -199,10 +260,18 @@ function CharacterGroup({
           aria-current={active ? 'true' : undefined}
           aria-expanded={expanded}
           aria-controls={listId}
+          aria-description={collapsedReplyLabel ?? undefined}
+          title={collapsedReplyLabel ?? undefined}
+          data-replying={collapsedReplyLabel ? 'true' : undefined}
           onClick={toggle}
         >
           <CharacterAvatar role={role} client={client} />
-          <span className="home-role-name">{role.name ?? role.displayName}</span>
+          <span className="home-role-name-wrap">
+            <span className="home-role-name">{role.name ?? role.displayName}</span>
+            {collapsedReplyLabel && (
+              <span className="home-reply-spinner home-role-reply-spinner" aria-hidden="true" />
+            )}
+          </span>
           <ChevronRight className="home-role-chevron" size={16} aria-hidden="true" />
         </button>
         <Button
@@ -241,6 +310,7 @@ function CharacterGroup({
               <ChatItem
                 key={chat.id}
                 chat={chat}
+                replyPhase={activeChatPhases[chat.id] ?? null}
                 preferChinese={state.settings?.display?.preferChinesePreview}
                 selected={state.target.chatId === chat.id}
                 flow={flow}
@@ -300,6 +370,7 @@ function keepRoleInView({ button, list, nav, offset }) {
 
 function CharacterGroups({
   state,
+  activeChatPhases,
   activeFormId,
   flow,
   client,
@@ -339,6 +410,7 @@ function CharacterGroups({
       role={role}
       activeFormId={activeFormId}
       state={state}
+      activeChatPhases={activeChatPhases}
       flow={flow}
       client={client}
       expanded={expandedRoleId === role.id}
@@ -1810,6 +1882,16 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const theatre = state.chats.filter(
     (chat) => chat.mode === 'scripted-dialogue' && !chat.participantIssue
   )
+  const activeChatPhases = resolveActiveChatPhases(state)
+  const hasSingleReplying =
+    state.chats.some(
+      (chat) => chat.mode === 'single-character' && Boolean(activeChatPhases[chat.id])
+    ) || (state.pendingCharacterIds ?? []).length > 0
+  const hasTheatreReplying = state.chats.some(
+    (chat) => chat.mode === 'scripted-dialogue' && Boolean(activeChatPhases[chat.id])
+  )
+  const showSingleTabDot = state.target.tab !== 'single-character' && hasSingleReplying
+  const showTheatreTabDot = state.target.tab !== 'scripted-dialogue' && hasTheatreReplying
   async function openBranch(id, original) {
     await flow.refreshChats()
     const branch = flow.getSnapshot().chats.find((chat) => chat.id === id)
@@ -2014,8 +2096,24 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               <img src={wordmark} alt="数字小祥" width="132" height="38" />
             </div>
             <TabList className="home-tabs" aria-label="对话类型">
-              <Tab value="single-character">对话</Tab>
-              <Tab value="scripted-dialogue">小剧场</Tab>
+              <Tab
+                value="single-character"
+                data-replying={showSingleTabDot ? 'true' : undefined}
+                aria-description={showSingleTabDot ? '有对话正在回复' : undefined}
+                title={showSingleTabDot ? '有对话正在回复' : undefined}
+              >
+                对话
+                {showSingleTabDot && <span className="home-tab-activity-dot" aria-hidden="true" />}
+              </Tab>
+              <Tab
+                value="scripted-dialogue"
+                data-replying={showTheatreTabDot ? 'true' : undefined}
+                aria-description={showTheatreTabDot ? '有小剧场正在生成或演出' : undefined}
+                title={showTheatreTabDot ? '有小剧场正在生成或演出' : undefined}
+              >
+                小剧场
+                {showTheatreTabDot && <span className="home-tab-activity-dot" aria-hidden="true" />}
+              </Tab>
             </TabList>
             <nav className="home-navigation" aria-label="角色与对话">
               {state.loading && (
@@ -2027,6 +2125,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 {!state.loading && (
                   <CharacterGroups
                     state={state}
+                    activeChatPhases={activeChatPhases}
                     activeFormId={isTheatre ? null : activeForm}
                     flow={flow}
                     client={client}
@@ -2052,6 +2151,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                       <ChatItem
                         key={chat.id}
                         chat={chat}
+                        replyPhase={activeChatPhases[chat.id] ?? null}
                         selected={state.target.chatId === chat.id}
                         flow={flow}
                         onDelete={setDeleting}
@@ -2072,6 +2172,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                     <ChatItem
                       key={chat.id}
                       chat={chat}
+                      replyPhase={activeChatPhases[chat.id] ?? null}
                       preferChinese={state.settings?.display?.preferChinesePreview}
                       selected={state.target.chatId === chat.id}
                       flow={flow}

@@ -8,7 +8,8 @@ import sys
 import time
 import traceback
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from weakref import WeakValueDictionary
 
 import torchaudio
 from tqdm import tqdm
@@ -158,6 +159,7 @@ class SharedFrontendModels:
     is_half: bool
     ref_count: int = 0
     last_used_at: float = 0.0
+    speaker_encoders: WeakValueDictionary[str, SV] = field(default_factory=WeakValueDictionary)
 
     def require_loaded(self) -> tuple[AutoTokenizer, AutoModelForMaskedLM, CNHubert, TextPreprocessor]:
         """返回已加载的前端模型，若已释放则抛出异常。"""
@@ -255,7 +257,7 @@ class TTS_Config:
         """固定角色输入和基础资源，模型加载过程不会改写宿主设置。"""
         self.resources = resources
         self.device = torch.device(str(configs["device"]))
-        self.is_half = bool(configs["is_half"])
+        self.is_half = self.device.type == "cuda" and bool(configs["is_half"])
         self.version = str(configs["version"])
         if self.version not in self.mute_tokens:
             raise ValueError("不支持的 GPT-SoVITS 架构：" + self.version)
@@ -368,16 +370,17 @@ class TTS:
     ) -> SharedFrontendModels:
         """创建一组可被 TTS 实例持有或共享的前端模型。"""
         target_device = torch.device(device)
+        is_half = target_device.type == "cuda" and is_half
         bert_tokenizer, bert_model = load_bert(bert_files)
         bert_model = bert_model.eval()
         bert_model = bert_model.to(target_device)
-        if is_half and str(target_device) != "cpu":
+        if is_half:
             bert_model = bert_model.half()
 
         cnhuhbert_model = CNHubert(hubert_files)
         cnhuhbert_model = cnhuhbert_model.eval()
         cnhuhbert_model = cnhuhbert_model.to(target_device)
-        if is_half and str(target_device) != "cpu":
+        if is_half:
             cnhuhbert_model = cnhuhbert_model.half()
 
         text_preprocessor = TextPreprocessor(
@@ -467,7 +470,7 @@ class TTS:
         self.cnhuhbert_model = CNHubert(files)
         self.cnhuhbert_model = self.cnhuhbert_model.eval()
         self.cnhuhbert_model = self.cnhuhbert_model.to(self.configs.device)
-        if self.configs.is_half and str(self.configs.device) != "cpu":
+        if self.configs.is_half:
             self.cnhuhbert_model = self.cnhuhbert_model.half()
 
     def init_bert_weights(self, files: BertFiles) -> None:
@@ -475,7 +478,7 @@ class TTS:
         self.bert_tokenizer, self.bert_model = load_bert(files)
         self.bert_model = self.bert_model.eval()
         self.bert_model = self.bert_model.to(self.configs.device)
-        if self.configs.is_half and str(self.configs.device) != "cpu":
+        if self.configs.is_half:
             self.bert_model = self.bert_model.half()
 
     def init_vits_weights(
@@ -568,7 +571,7 @@ class TTS:
         vits_model = vits_model.eval()
 
         self.vits_model = vits_model
-        if self.configs.is_half and str(self.configs.device) != "cpu":
+        if self.configs.is_half:
             self.vits_model = self.vits_model.half()
 
     def init_t2s_weights(
@@ -591,7 +594,7 @@ class TTS:
         t2s_model = t2s_model.to(self.configs.device)
         t2s_model = t2s_model.eval()
         self.t2s_model = t2s_model
-        if self.configs.is_half and str(self.configs.device) != "cpu":
+        if self.configs.is_half:
             self.t2s_model = self.t2s_model.half()
 
         codebook = t2s_model.model.ar_audio_embedding.weight.clone()
@@ -664,14 +667,19 @@ class TTS:
         """加载当前架构需要的说话人编码器，不扫描模型目录。"""
         if self.sv_model is not None:
             return
-        self.sv_model = SV(self.configs.device, self.configs.is_half, self.configs.resources.require("speaker_encoder"))
+        weights = self.configs.resources.require("speaker_encoder")
+        frontend = self._shared_frontend_models
+        if frontend is not None:
+            self.sv_model = frontend.speaker_encoders.get(weights)
+        if self.sv_model is None:
+            self.sv_model = SV(self.configs.device, self.configs.is_half, weights)
+            if frontend is not None:
+                frontend.speaker_encoders[weights] = self.sv_model
 
     def enable_half_precision(self, enable: bool = True) -> None:
         """切换当前实例精度，共享前端仍遵守已有精度约束。"""
-        if str(self.configs.device) == "cpu" and enable:
-            print("Half precision is not supported on CPU.")
-            return
-
+        if enable and self.configs.device.type != "cuda":
+            raise ValueError("仅 CUDA 语音运行环境支持 FP16。")
         if self._shared_frontend_models is not None and self._shared_frontend_models.is_half != enable:
             raise ValueError("当前 TTS 借用了共享前端模型，不能单独修改前端精度。")
 
@@ -705,6 +713,8 @@ class TTS:
         if self._shared_frontend_models is not None and str(self._shared_frontend_models.device) != str(device):
             raise ValueError("当前 TTS 借用了共享前端模型，不能单独移动前端设备。")
 
+        if self.configs.is_half and device.type != "cuda":
+            raise ValueError("请先切换到 FP32，再移动到非 CUDA 设备。")
         self.configs.device = device
         if self.t2s_model is not None:
             self.t2s_model = self.t2s_model.to(device)
@@ -1175,7 +1185,7 @@ class TTS:
             if prompt_text[-1] not in splits:
                 prompt_text += "。" if prompt_lang != "en" else "."
             print(i18n("实际输入的参考文本:"), prompt_text)
-            if self.prompt_cache["prompt_text"] != prompt_text:
+            if self.prompt_cache["prompt_text"] != prompt_text or self.prompt_cache["prompt_lang"] != prompt_lang:
                 phones, bert_features, norm_text = self.text_preprocessor.segment_and_extract_feature_for_text(
                     prompt_text, prompt_lang, self.configs.version
                 )

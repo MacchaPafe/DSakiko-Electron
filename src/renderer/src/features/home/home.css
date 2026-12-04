@@ -43,6 +43,18 @@
 }
 .home-tabs > button {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.home-tab-activity-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--primary);
+  animation: home-reply-pulse 1.6s ease-in-out infinite;
 }
 .home-role,
 .home-new-chat,
@@ -122,16 +134,60 @@
   height: 100%;
   object-fit: cover;
 }
-.home-role-name {
+.home-role-name-wrap {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 24px;
+}
+.home-role-name {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-right: 24px;
 }
-.home-role-header:has(.home-role-affiliation[data-unconfirmed]) .home-role-name {
+.home-role-header:has(.home-role-affiliation[data-unconfirmed]) .home-role-name-wrap {
   margin-right: 56px;
+}
+.home-reply-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.75px solid color-mix(in srgb, var(--primary) 24%, transparent);
+  border-top-color: var(--primary);
+  animation: home-reply-spin 0.85s linear infinite;
+}
+.home-role-reply-spinner {
+  width: 12px;
+  height: 12px;
+}
+@keyframes home-reply-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes home-reply-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-reply-spinner {
+    animation: none;
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 35%, transparent);
+  }
+  .home-tab-activity-dot {
+    animation: none;
+  }
 }
 .home-role-chevron {
   flex: none;
@@ -287,9 +343,20 @@
   padding: 10px 6px 10px 13px;
   text-align: left;
   overflow: hidden;
+  font-size: 13px;
+}
+.home-chat-content {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.home-chat-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 13px;
 }
 .home-chat-row > button:first-child:focus-visible {
   outline: 2px solid var(--ring);
@@ -1632,11 +1699,20 @@ section.home-subtitle::before {
   min-width: 0;
   flex: 1;
 }
+.theatre-chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .theatre-chat-title,
 .theatre-chat-preview {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.theatre-chat-title {
+  min-width: 0;
 }
 .theatre-chat-preview {
   font-size: 11px;

@@ -26,8 +26,10 @@ function resourceDetails(option, isVoice) {
 
 function ResourceCard({
   option,
+  gsvReady,
   onDownload,
   onManageStorage,
+  onOpenSpeechSettings,
   onManageCharacter,
   client,
   refresh,
@@ -103,7 +105,16 @@ function ResourceCard({
     if (option.characterId && onManageCharacter) onManageCharacter(option.characterId)
   }
   const canManageCharacterVoice = Boolean(isVoice && option.characterId && onManageCharacter)
+  const canOpenSpeechSettings = Boolean(option.id === 'gsv' && gsvReady && onOpenSpeechSettings)
   const canManageRuntimeStorage = Boolean(!isVoice && onManageStorage)
+  // GSV 就绪后以「语音设置」作为主动作，将「前往卸载」收入更多菜单以与推荐语音包卡片对齐。
+  const showRuntimeUninstallMenu = Boolean(
+    option.ready && canOpenSpeechSettings && canManageRuntimeStorage && menuContainer
+  )
+  const showVoiceCleanupMenu = Boolean(
+    isVoice && option.installed && availableBytes > 0 && !confirm && menuContainer
+  )
+  const showMoreMenu = showRuntimeUninstallMenu || showVoiceCleanupMenu
   return (
     <article
       className="settings-card"
@@ -134,7 +145,18 @@ function ResourceCard({
                   管理语音
                 </Button>
               )}
-              {canManageRuntimeStorage && (
+              {canOpenSpeechSettings && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="settings-resource-manage-action"
+                  onClick={onOpenSpeechSettings}
+                >
+                  语音设置
+                </Button>
+              )}
+              {canManageRuntimeStorage && !showRuntimeUninstallMenu && (
                 <Button
                   type="button"
                   size="sm"
@@ -154,7 +176,7 @@ function ResourceCard({
               {isVoice && '推荐语音包'}
             </Button>
           )}
-          {isVoice && option.installed && availableBytes > 0 && !confirm && menuContainer && (
+          {showMoreMenu && (
             <DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
                 <Button
@@ -177,9 +199,14 @@ function ResourceCard({
                   collisionPadding={8}
                   hideWhenDetached
                 >
-                  <DropdownMenu.Item onSelect={confirmRemoval}>
-                    清理未使用的语音包文件
-                  </DropdownMenu.Item>
+                  {showRuntimeUninstallMenu && (
+                    <DropdownMenu.Item onSelect={onManageStorage}>前往卸载</DropdownMenu.Item>
+                  )}
+                  {showVoiceCleanupMenu && (
+                    <DropdownMenu.Item onSelect={confirmRemoval}>
+                      清理未使用的语音包文件
+                    </DropdownMenu.Item>
+                  )}
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
@@ -227,8 +254,10 @@ const headings = ['speech', 'voices', 'asr']
 export function Resources({
   client,
   target,
+  gsvReady = false,
   onDownload,
   onManageStorage,
+  onOpenSpeechSettings,
   onManageCharacter,
   setupState,
   setup,
@@ -281,11 +310,13 @@ export function Resources({
                 <ResourceCard
                   key={option.id}
                   option={option}
+                  gsvReady={gsvReady}
                   highlighted={target === option.id}
                   client={client}
                   refresh={refresh}
                   onDownload={onDownload}
                   onManageStorage={onManageStorage}
+                  onOpenSpeechSettings={onOpenSpeechSettings}
                   onManageCharacter={onManageCharacter}
                   menuContainer={menuContainer}
                 />

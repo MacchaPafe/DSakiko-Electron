@@ -28,9 +28,15 @@ function completionFetch(connection, reasoning, transport) {
  * @param {typeof fetch} [transport] 请求传输。
  * @returns {import('ai').LanguageModel} SDK 模型。
  */
-export function createModel(connection, apiKey, reasoning = { enabled: false }, transport = fetch) {
+export function createModel(
+  connection,
+  apiKey,
+  reasoning = { enabled: false },
+  transport = fetch,
+  onText
+) {
   const value = normalizeConnection(connection)
-  const provider = createProvider(value, apiKey, reasoning, transport)
+  const provider = createProvider(value, apiKey, reasoning, transport, onText)
   if (value.provider === 'vertex' && value.modelId === 'gemini-4-argon')
     return argonModel(provider(value.modelId))
   if (value.protocol === 'responses') return provider.responses(value.modelId)
@@ -52,7 +58,8 @@ export function createProvider(
   connection,
   apiKey,
   reasoning = { enabled: false },
-  transport = fetch
+  transport = fetch,
+  onText
 ) {
   const value = normalizeConnection(connection)
   if (value.provider === 'vertex') return vertexProvider(value, apiKey, transport)
@@ -60,7 +67,7 @@ export function createProvider(
     return createOpenAI({
       baseURL: value.baseUrl,
       apiKey: 'subscription',
-      fetch: subscriptionFetch(apiKey, transport)
+      fetch: subscriptionFetch(apiKey, transport, onText)
     })
   const options = { apiKey, baseURL: value.baseUrl, fetch: transport }
   if (value.protocol === 'responses') return createOpenAI(options)

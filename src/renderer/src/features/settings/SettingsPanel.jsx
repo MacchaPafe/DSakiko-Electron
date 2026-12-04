@@ -7,16 +7,11 @@ import {
   HardDrive,
   Monitor,
   RefreshCw,
-  RotateCcw,
+  Volume2,
   X
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { Slider } from '../../components/ui/slider.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
-import {
-  DEFAULT_SPEECH_PAUSE_MS,
-  DEFAULT_SPEECH_SPEED
-} from '../../../../shared/contracts/speech.js'
 import { desktopHost } from '../../host/desktop.js'
 import { Connections } from './Connections.jsx'
 import { Resources } from './Resources.jsx'
@@ -25,22 +20,17 @@ import { ApplicationUpdate } from './ApplicationUpdate.jsx'
 import { ChatArchive } from '../home/ChatArchive.jsx'
 import { FeedbackSettings } from './FeedbackSettings.jsx'
 import { StoragePage } from './StoragePage.jsx'
+import { SpeechSettings } from './SpeechSettings.jsx'
 import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings.jsx'
 import './settings.css'
 
-const sections = [
+const coreSections = [
   { id: 'connections', name: '大模型连接', Icon: Cable },
   { id: 'resources', name: '附加资源下载', Icon: Download },
   { id: 'application', name: '应用', Icon: Monitor },
   { id: 'storage', name: '存储空间', Icon: HardDrive },
   { id: 'archive', name: '对话导入 / 导出', Icon: Archive }
 ]
-
-const SPEECH_SPEED_MIN = 0.6
-const SPEECH_SPEED_MAX = 1.4
-const SPEECH_PAUSE_MIN_S = 0.1
-const SPEECH_PAUSE_MAX_S = 0.8
-const SPEECH_SLIDER_STEP = 0.05
 
 const WINDOW_CLOSE_OPTIONS = [
   { value: 'tray', label: '缩小到托盘' },
@@ -51,88 +41,18 @@ const REPLY_LANGUAGE_OPTIONS = [
   { language: 'Chinese', translationLanguage: null, label: '全中文' }
 ]
 
-function roundTwoDecimals(value) {
-  return Math.round(value * 100) / 100
-}
-
-function SpeechSliderCard({
-  title,
-  description,
-  value,
-  defaultValue,
-  min,
-  max,
-  step,
-  formatValue,
-  resetLabel,
-  defaultHint,
-  resetting,
-  problem,
-  onChange,
-  onCommit,
-  onReset
-}) {
-  const isDefault = Math.abs(value - defaultValue) < 0.001
-  return (
-    <article className="settings-card settings-speech-card">
-      <div className="settings-speech-header">
-        <div>
-          <h4>{title}</h4>
-          <p>{description}</p>
-        </div>
-        <div className="settings-speech-controls">
-          <output className="settings-speech-value">{formatValue(value)}</output>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="settings-speech-reset"
-            disabled={resetting || isDefault}
-            aria-label={resetLabel}
-            title={defaultHint}
-            onClick={onReset}
-          >
-            <RotateCcw aria-hidden="true" />
-          </Button>
-        </div>
-      </div>
-      <div className="settings-speech-slider-row">
-        <Slider
-          min={min}
-          max={max}
-          step={step}
-          value={[value]}
-          aria-label={title}
-          aria-valuetext={formatValue(value)}
-          onValueChange={([next]) => onChange(next)}
-          onValueCommit={([next]) => onCommit(next)}
-        />
-        <div className="settings-speech-bounds" aria-hidden="true">
-          <span>{formatValue(min)}</span>
-          <span>{formatValue(max)}</span>
-        </div>
-      </div>
-      {problem && (
-        <p className="settings-error" role="alert">
-          {problem}
-        </p>
-      )}
-    </article>
-  )
-}
-
-function DisplayPreference({ display, client, setting, title, hint }) {
+function SwitchPreference({ settings, section, client, setting, title, hint }) {
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState(null)
   const switchId = useId()
   const hintId = `${switchId}-hint`
-  const checked = display?.[setting] ?? true
+  const checked = settings[section]?.[setting] ?? section === 'display'
 
   async function handleCheckedChange(nextChecked) {
     setSaving(true)
     setProblem(null)
     try {
-      await client.settings.update({ display: { [setting]: nextChecked } })
+      await client.settings.update({ [section]: { [setting]: nextChecked } })
     } catch (error) {
       setProblem(error.message)
     } finally {
@@ -153,7 +73,7 @@ function DisplayPreference({ display, client, setting, title, hint }) {
           id={switchId}
           checked={checked}
           aria-describedby={hintId}
-          disabled={!display || saving}
+          disabled={!settings[section] || saving}
           onCheckedChange={handleCheckedChange}
         />
       </div>
@@ -239,77 +159,11 @@ function ReplyLanguagePreference({ generation, client, focused }) {
   )
 }
 
-function Preferences({ settings, client, focusReplyLanguage }) {
-  const speech = settings?.speech
-  const [speed, setSpeed] = useState(() => speech?.speed ?? DEFAULT_SPEECH_SPEED)
-  const [pauseSeconds, setPauseSeconds] = useState(
-    () => (speech?.sentencePauseMs ?? DEFAULT_SPEECH_PAUSE_MS) / 1000
-  )
-  const [resettingField, setResettingField] = useState(null)
-  const [problems, setProblems] = useState({ speed: null, pause: null })
-  const pendingSpeedRef = useRef(0)
-  const pendingPauseRef = useRef(0)
-  const speedReqRef = useRef(0)
-  const pauseReqRef = useRef(0)
-
-  useEffect(() => {
-    if (speech?.speed !== undefined && pendingSpeedRef.current === 0) setSpeed(speech.speed)
-  }, [speech?.speed])
-
-  useEffect(() => {
-    if (speech?.sentencePauseMs !== undefined && pendingPauseRef.current === 0) {
-      setPauseSeconds(speech.sentencePauseMs / 1000)
-    }
-  }, [speech?.sentencePauseMs])
-
-  if (!speech) return null
-
-  const defaultPauseSeconds = DEFAULT_SPEECH_PAUSE_MS / 1000
-
-  async function saveSpeed(nextValue, isReset = false) {
-    const rounded = roundTwoDecimals(nextValue)
-    const requestId = ++speedReqRef.current
-    pendingSpeedRef.current += 1
-    setSpeed(rounded)
-    if (isReset) setResettingField('speed')
-    setProblems((current) => ({ ...current, speed: null }))
-    try {
-      await client.settings.update({ speech: { speed: rounded } })
-    } catch (error) {
-      if (speedReqRef.current === requestId) {
-        setSpeed(speech.speed)
-        setProblems((current) => ({ ...current, speed: error.message }))
-      }
-    } finally {
-      pendingSpeedRef.current = Math.max(0, pendingSpeedRef.current - 1)
-      if (isReset) setResettingField((current) => (current === 'speed' ? null : current))
-    }
-  }
-
-  async function savePause(nextSeconds, isReset = false) {
-    const roundedMs = Math.round(nextSeconds * 1000)
-    const roundedSeconds = roundedMs / 1000
-    const requestId = ++pauseReqRef.current
-    pendingPauseRef.current += 1
-    setPauseSeconds(roundedSeconds)
-    if (isReset) setResettingField('pause')
-    setProblems((current) => ({ ...current, pause: null }))
-    try {
-      await client.settings.update({ speech: { sentencePauseMs: roundedMs } })
-    } catch (error) {
-      if (pauseReqRef.current === requestId) {
-        setPauseSeconds(speech.sentencePauseMs / 1000)
-        setProblems((current) => ({ ...current, pause: error.message }))
-      }
-    } finally {
-      pendingPauseRef.current = Math.max(0, pendingPauseRef.current - 1)
-      if (isReset) setResettingField((current) => (current === 'pause' ? null : current))
-    }
-  }
-
+function ChatAndDisplayPreferences({ settings, client, focusReplyLanguage }) {
+  if (!settings) return null
   return (
-    <section aria-label="偏好">
-      <h3>偏好</h3>
+    <section aria-label="对话与显示">
+      <h3>对话与显示</h3>
       <div className="settings-stack">
         {settings.generation && (
           <ReplyLanguagePreference
@@ -318,53 +172,21 @@ function Preferences({ settings, client, focusReplyLanguage }) {
             focused={focusReplyLanguage}
           />
         )}
-        <DisplayPreference
-          display={settings.display}
+        <SwitchPreference
+          settings={settings}
+          section="display"
           client={client}
           setting="preferChinesePreview"
           title="侧边栏预览翻译"
           hint="开启时优先显示翻译，关闭后显示原文。"
         />
-        <DisplayPreference
-          display={settings.display}
+        <SwitchPreference
+          settings={settings}
+          section="display"
           client={client}
           setting="showModelThinking"
           title="显示模型思考内容"
           hint="在聊天记录中查看模型的思考。"
-        />
-        <SpeechSliderCard
-          title="回复语速"
-          description="用于单人对话和小剧场"
-          value={speed}
-          defaultValue={DEFAULT_SPEECH_SPEED}
-          min={SPEECH_SPEED_MIN}
-          max={SPEECH_SPEED_MAX}
-          step={SPEECH_SLIDER_STEP}
-          formatValue={(value) => `${value.toFixed(2)}×`}
-          resetLabel="恢复默认语速"
-          defaultHint={`恢复默认（${DEFAULT_SPEECH_SPEED.toFixed(2)}×）`}
-          resetting={resettingField === 'speed'}
-          problem={problems.speed}
-          onChange={setSpeed}
-          onCommit={(next) => void saveSpeed(next)}
-          onReset={() => void saveSpeed(DEFAULT_SPEECH_SPEED, true)}
-        />
-        <SpeechSliderCard
-          title="句间停顿"
-          description="调整语音片段之间的停顿时长"
-          value={pauseSeconds}
-          defaultValue={defaultPauseSeconds}
-          min={SPEECH_PAUSE_MIN_S}
-          max={SPEECH_PAUSE_MAX_S}
-          step={SPEECH_SLIDER_STEP}
-          formatValue={(value) => `${value.toFixed(2)} 秒`}
-          resetLabel="恢复默认句间停顿"
-          defaultHint={`恢复默认（${defaultPauseSeconds.toFixed(2)} 秒）`}
-          resetting={resettingField === 'pause'}
-          problem={problems.pause}
-          onChange={setPauseSeconds}
-          onCommit={(next) => void savePause(next)}
-          onReset={() => void savePause(defaultPauseSeconds, true)}
         />
       </div>
     </section>
@@ -504,7 +326,7 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
           )}
         </div>
       </section>
-      <Preferences
+      <ChatAndDisplayPreferences
         settings={settings}
         client={client}
         focusReplyLanguage={focusTarget === 'reply-language'}
@@ -530,8 +352,12 @@ export function SettingsPanel({
   onManageStoredCharacter,
   realScenarios
 }) {
+  const gsvReady = setupState?.features?.gsvReady === true
   const isApplicationAlias = entry.section === 'mirrors' || entry.section === 'feedback'
-  const initialSection = isApplicationAlias ? 'application' : entry.section
+  let initialSection = isApplicationAlias ? 'application' : entry.section
+  if (initialSection === 'speech' && setupState?.features && !gsvReady) {
+    initialSection = 'application'
+  }
   let initialApplicationTarget
   if (isApplicationAlias) initialApplicationTarget = entry.section
   else if (entry.section === 'application') initialApplicationTarget = entry.target
@@ -540,6 +366,9 @@ export function SettingsPanel({
   const [applicationTarget, setApplicationTarget] = useState(initialApplicationTarget)
   const [menuContainer, setMenuContainer] = useState(null)
   const [diagEnabled, setDiagEnabled] = useState(Boolean(state.settings?.diagnostics?.enabled))
+  useEffect(() => {
+    if (setupState?.features == null) void setup.refreshFeatures?.()
+  }, [setup, setupState?.features])
   useEffect(() => {
     let cancelled = false
     client.diagnostics
@@ -556,13 +385,17 @@ export function SettingsPanel({
       cancelled = true
     }
   }, [client, state.settings?.diagnostics?.enabled])
-  const visibleSections = diagEnabled
-    ? [...sections, { id: 'diagnostics', name: '开发者诊断', Icon: Bug }]
-    : sections
-  const title = visibleSections.find((item) => item.id === section)?.name
+  const extensionSections = gsvReady ? [{ id: 'speech', name: '语音合成', Icon: Volume2 }] : []
+  const diagnosticSections = diagEnabled
+    ? [{ id: 'diagnostics', name: '开发者诊断', Icon: Bug }]
+    : []
+  const allVisibleSections = [...coreSections, ...extensionSections, ...diagnosticSections]
+  // 若语音合成引擎被卸载而当前停留在语音页签，退回应用页签避免出现空白面板。
+  const effectiveSection = section === 'speech' && !gsvReady ? 'application' : section
+  const title = allVisibleSections.find((item) => item.id === effectiveSection)?.name
   useEffect(() => {
-    if (section === 'resources') void setup.refreshManagedCatalog()
-  }, [section, setup])
+    if (effectiveSection === 'resources') void setup.refreshManagedCatalog()
+  }, [effectiveSection, setup])
   function checkUpdates() {
     void setup.refreshManagedCatalog({ force: true })
   }
@@ -573,9 +406,26 @@ export function SettingsPanel({
   function openStorage() {
     setSection('storage')
   }
+  function openSpeechSettings() {
+    setApplicationTarget(undefined)
+    setSection('speech')
+  }
   function handleSelectSection(id) {
     if (id !== 'application') setApplicationTarget(undefined)
     setSection(id)
+  }
+  function renderNavButton({ id, name, Icon }) {
+    return (
+      <button
+        type="button"
+        key={id}
+        aria-current={effectiveSection === id ? 'page' : undefined}
+        onClick={() => handleSelectSection(id)}
+      >
+        <Icon size={17} />
+        {name}
+      </button>
+    )
   }
   return (
     <div className="settings-layout" ref={setMenuContainer}>
@@ -584,23 +434,24 @@ export function SettingsPanel({
           设置
         </h1>
         <nav aria-label="设置分类">
-          {visibleSections.map(({ id, name, Icon }) => (
-            <button
-              type="button"
-              key={id}
-              aria-current={section === id ? 'page' : undefined}
-              onClick={() => handleSelectSection(id)}
-            >
-              <Icon size={17} />
-              {name}
-            </button>
-          ))}
+          <div className="settings-nav-section">{coreSections.map(renderNavButton)}</div>
+          {extensionSections.length > 0 && (
+            <div className="settings-nav-group" role="group" aria-label="扩展功能">
+              <span className="settings-nav-heading" aria-hidden="true">
+                扩展功能
+              </span>
+              {extensionSections.map(renderNavButton)}
+            </div>
+          )}
+          {diagnosticSections.length > 0 && (
+            <div className="settings-nav-group">{diagnosticSections.map(renderNavButton)}</div>
+          )}
         </nav>
       </aside>
       <section className="settings-main" aria-label={title}>
         <header className="settings-topbar">
           <h2>{title}</h2>
-          {section === 'resources' && (
+          {effectiveSection === 'resources' && (
             <Button
               variant="ghost"
               size="sm"
@@ -621,20 +472,22 @@ export function SettingsPanel({
             <X />
           </Button>
         </header>
-        <div className="settings-content" key={section}>
-          {section === 'connections' && (
+        <div className="settings-content" key={effectiveSection}>
+          {effectiveSection === 'connections' && (
             <Connections
               client={client}
               connections={state.connections}
               refresh={() => flow.refresh()}
             />
           )}
-          {section === 'resources' && (
+          {effectiveSection === 'resources' && (
             <Resources
               client={client}
               target={resourceTarget}
+              gsvReady={gsvReady}
               onDownload={onDownload}
               onManageStorage={openStorage}
+              onOpenSpeechSettings={openSpeechSettings}
               onManageCharacter={onManageStoredCharacter}
               setupState={setupState}
               setup={setup}
@@ -642,7 +495,7 @@ export function SettingsPanel({
               menuContainer={menuContainer}
             />
           )}
-          {section === 'application' && (
+          {effectiveSection === 'application' && (
             <Application
               settings={state.settings}
               client={client}
@@ -650,7 +503,7 @@ export function SettingsPanel({
               applicationUpdate={applicationUpdate}
             />
           )}
-          {section === 'storage' && (
+          {effectiveSection === 'storage' && (
             <StoragePage
               client={client}
               flow={flow}
@@ -661,7 +514,7 @@ export function SettingsPanel({
               onManageCharacter={onManageStoredCharacter}
             />
           )}
-          {section === 'archive' && (
+          {effectiveSection === 'archive' && (
             <ChatArchive
               client={client}
               flow={flow}
@@ -670,7 +523,10 @@ export function SettingsPanel({
               currentId={state.target.chatId}
             />
           )}
-          {section === 'diagnostics' && diagEnabled && (
+          {effectiveSection === 'speech' && gsvReady && (
+            <SpeechSettings settings={state.settings} client={client} />
+          )}
+          {effectiveSection === 'diagnostics' && diagEnabled && (
             <DiagnosticsSettings
               client={client}
               settings={state.settings}

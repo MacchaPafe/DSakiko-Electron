@@ -15,6 +15,9 @@ import { diagnosticCommandQuery, unescapeDiagnosticMessage } from '../chat/diagn
  * @property {import('../../../../shared/contracts/persona.js').UserPersonaSummary[]} personas 可供新对话使用的身份。
  * @property {string|null} personaProblem 最近读取身份目录时发生的问题。
  * @property {import('../../../../shared/contracts/conversation.js').ChatSummary[]} chats 正式对话列表。
+ * @property {Record<string, 'generation' | 'speech' | 'presentation'>} activeChats 后端处于首次生成运行态的对话及阶段。
+ * @property {string[]} pendingChatIds 正在等待发送受理的已有对话 ID。
+ * @property {string[]} pendingCharacterIds 正在等待首轮新建对话受理的角色 ID。
  * @property {HomeTarget} target 当前导航身份。
  * @property {import('../../../../shared/contracts/conversation.js').ConversationSnapshot|null} snapshot 当前对话的权威观察快照。
  * @property {import('../../../../shared/contracts/conversation.js').StagePreview|null} restoredStage 首次恢复时已提交的舞台内容。
@@ -57,6 +60,9 @@ export class HomeFlow {
       personas: [],
       personaProblem: null,
       chats: [],
+      activeChats: {},
+      pendingChatIds: [],
+      pendingCharacterIds: [],
       target: { characterId: null, chatId: null, tab: 'single-character' },
       snapshot: null,
       restoredStage: null,
@@ -121,6 +127,9 @@ export class HomeFlow {
           this.update({ questions: data.pending ?? [] })
         ) ?? (() => {}),
         this.client.notices.observe((snapshot) => this.update({ notices: snapshot.notices })),
+        this.client.conversations.observeActivity?.((snapshot) =>
+          this.update({ activeChats: snapshot?.chats ?? {} })
+        ) ?? (() => {}),
         this.client.observe(
           'chat-previews',
           null,
@@ -314,13 +323,24 @@ export class HomeFlow {
     this.select({ chatId: id, characterId: characterIds[0], tab: 'scripted-dialogue' })
   }
 
+  /** 汇总当前正在等待发送受理的对话与新建草稿角色，供侧栏在受理返回前立即反馈。 */
+  pendingState() {
+    const pendingChatIds = []
+    const pendingCharacterIds = []
+    for (const [key, input] of this.inputs) {
+      if (!input.pending) continue
+      if (key.startsWith('chat:')) pendingChatIds.push(key.slice(5))
+      else if (key.startsWith('new:')) pendingCharacterIds.push(key.slice(4))
+    }
+    return { pendingChatIds, pendingCharacterIds }
+  }
   async generateTheatre() {
     const { target, snapshot } = this.state
     const input = this.input()
     if (!snapshot?.admission.canGenerate || input.pending || this.reasoningState().conflict) return
     input.pending = true
     this.liveTheatre = target
-    this.update({ sending: true, problem: null })
+    this.update({ sending: true, problem: null, ...this.pendingState() })
     const options = { requestId: this.randomId() }
     try {
       if (input.savingPreferences) await input.savingPreferences
@@ -330,7 +350,9 @@ export class HomeFlow {
       if (this.state.target === target) this.update({ problem: error.message })
     } finally {
       input.pending = false
-      if (this.input() === input) this.update({ sending: false })
+      const pending = this.pendingState()
+      if (this.input() === input) this.update({ sending: false, ...pending })
+      else this.update(pending)
     }
   }
 
@@ -667,7 +689,7 @@ export class HomeFlow {
       }
     const intent = input.intent
     input.pending = true
-    this.update({ sending: true, problem: null })
+    this.update({ sending: true, problem: null, ...this.pendingState() })
     try {
       if (input.savingPreferences) await input.savingPreferences
       const submission = { text, attachments: files.map((file) => file.attachment) }
@@ -731,7 +753,9 @@ export class HomeFlow {
       if (inputKey(this.state.target) === key) this.update({ problem: error.message })
     } finally {
       input.pending = false
-      if (this.input() === input) this.update({ sending: false, draft: input.text })
+      const pending = this.pendingState()
+      if (this.input() === input) this.update({ sending: false, draft: input.text, ...pending })
+      else this.update(pending)
     }
   }
   stop = async () => {

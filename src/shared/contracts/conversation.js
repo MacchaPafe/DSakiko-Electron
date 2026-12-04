@@ -277,6 +277,13 @@
 /** @typedef {{background: import('./common.js').AssetRef|null, subtitle: StageSubtitle|null}} StagePreview 启动时从存档读取的舞台内容。 */
 
 /**
+ * @typedef {object} ConversationActivitySnapshot
+ * @property {string} runtimeId 本次后端运行身份，用于重连时区分版本序列。
+ * @property {number} revision 活跃状态观察版本号。
+ * @property {Record<string, 'generation' | 'speech' | 'presentation'>} chats 处于首次生成运行态的对话 ID 到当前阶段的映射；不含已停止或历史回放。
+ */
+
+/**
  * @typedef {object} ChatSummary
  * @property {string} id 对话身份。
  * @property {string} title 标题。

@@ -463,7 +463,10 @@ export async function startHttpServer(
           )
         else if (command.topic === 'conversation')
           dispose = await backend.conversations.observe(command.key, listener)
-        else if (command.topic === 'chat-previews')
+        else if (command.topic === 'conversation-activity') {
+          requireValue(command.key == null, 'invalid_activity_subscription')
+          dispose = backend.conversations.observeActivity(listener)
+        } else if (command.topic === 'chat-previews')
           dispose = backend.store.observePreviews(listener)
         else if (command.topic === 'characters')
           dispose = backend.characters.observeChanges(listener)

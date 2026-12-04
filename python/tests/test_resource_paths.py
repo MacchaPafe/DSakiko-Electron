@@ -56,10 +56,11 @@ class ResourcePathsTest(unittest.TestCase):
             parent = MagicMock()
             child = MagicMock()
             context.Pipe.return_value = (parent, child)
-            ProcessWorker(voice, resources, "cpu", directory, "float32", "v2")
+            font_cache = Path(temporary) / "matplotlib"
+            ProcessWorker(voice, resources, "cpu", directory, "float32", "v2", font_cache=font_cache)
             context.Process.assert_called_once_with(
                 target=worker_main,
-                args=(child, voice, resources, "cpu", directory, "float32", "v2"),
+                args=(child, resources, "cpu", directory, "float32", "v2", font_cache),
                 daemon=True,
             )
             context.Process.return_value.start.assert_called_once()

@@ -10,6 +10,7 @@ import {
   prepareRuntimeControls,
   sentDigests
 } from './runtime-controls.js'
+import { firstLineReader } from './first-line.js'
 import { nativeRequest } from './deepseek-chat.js'
 import { chatGPTWebActivity, chatGPTWebSearchTool } from './chatgpt-responses.js'
 import { deepSeekWebActivity } from '../../shared/server-web.js'
@@ -124,6 +125,8 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
 /**
  * 生成过程中的事件接收器，用于按顺序保存模型响应片段和工具执行结果。
  * @typedef {object} GenerationObserver
+ * @property {(line: object) => void} [onFirstLine] 提前准备首句语音。
+ * @property {() => void} [discardFirstLine] 放弃本次尝试的临时首句。
  * @property {(update: ResponseUpdate) => Promise<void>} onResponse 接收模型输出的思考过程、工具调用或台词。
  * @property {(result: import('../../shared/contracts/conversation.js').ToolResultMessage) => Promise<void>} onToolResult 接收单次工具调用的执行结果。
  * @property {() => Promise<AgentPerformance[]>} [readPerformanceCapabilities] 在下一次请求前读取变更后的服装能力。
@@ -186,9 +189,10 @@ export class Agent {
     this.assets = assets
     this.transport = transport
     this.attachments = new AttachmentPreparation({ assets, remoteFiles, credential, transport })
-    this.generate = async (options) => {
+    this.canStream = generate === generateText
+    this.generate = async (options, operation = generate) => {
       try {
-        const result = await loggedOperation('backend', 'model.request', () => generate(options), {
+        const result = await loggedOperation('backend', 'model.request', () => operation(options), {
           notify: false
         })
         const unsupported = result.warnings?.find(
@@ -263,12 +267,13 @@ export class Agent {
    * @param {import('../../shared/contracts/models.js').ResolvedModelConnection} connection 已解析的模型连接快照。
    * @returns {import('ai').LanguageModel} AI SDK 语言模型实例。
    */
-  model(connection, reasoning, transport = this.transport, secretOverride = null) {
+  model(connection, reasoning, transport = this.transport, secretOverride = null, onText) {
     return createModel(
       connection,
       secretOverride ?? this.credential(connection.credentialScope),
       reasoning,
-      transport
+      transport,
+      onText
     )
   }
 
@@ -491,7 +496,7 @@ export class Agent {
   /**
    * 将请求中的生成选项转换为 AI SDK 调用参数。
    */
-  parameters(request, signal, transport) {
+  parameters(request, signal, transport, onText) {
     const options = request.options
     requireValue(Number.isInteger(options.timeoutMs) && options.timeoutMs > 0)
     const signals = [AbortSignal.timeout(options.timeoutMs)]
@@ -507,7 +512,8 @@ export class Agent {
         request.connection,
         options.reasoning,
         transport ?? request.transport ?? this.transport,
-        request.secretOverride ?? null
+        request.secretOverride ?? null,
+        onText
       ),
       providerOptions,
       maxOutputTokens: contextBudget(request).reservedOutputTokens,
@@ -523,38 +529,32 @@ export class Agent {
    * 解析并校验模型输出的 JSON 台词结构，确保发言角色、形态、动作和表情均在本轮允许的范围内。
    */
   lines(text, request) {
+    const invalidMessage = '模型返回了无法解析的内容，请尝试重新生成'
+    const validate = (condition) => requireValue(condition, 'invalid_output', invalidMessage)
     let output
     try {
       output = JSON.parse(text)
     } catch {
-      throw failure('invalid_output', '模型未返回合法 JSON。')
+      throw failure('invalid_output', invalidMessage)
     }
-    requireValue(
-      Array.isArray(output.lines) && output.lines.length > 0 && output.lines.length <= 100,
-      'invalid_output'
-    )
+    validate(Array.isArray(output?.lines) && output.lines.length > 0 && output.lines.length <= 100)
     const speakers = speakerNames(request.characters)
     return output.lines.map((line) => {
-      const character = speakers.find((item) => item.speaker === line.speaker)
-      requireValue(
-        character && typeof line.text === 'string' && line.text.trim().length > 0,
-        'invalid_output'
-      )
+      const character = speakers.find((item) => item.speaker === line?.speaker)
+      validate(character && typeof line.text === 'string' && line.text.trim().length > 0)
       const translation = line.translation ?? null
-      requireValue(
+      validate(
         request.options.translationLanguage
           ? typeof translation === 'string' && translation.trim().length > 0
-          : translation === null,
-        'invalid_output'
+          : translation === null
       )
-      requireValue(
+      validate(
         ['happiness', 'sadness', 'anger', 'surprise', 'fear', 'disgust', 'like'].includes(
           line.emotion
-        ),
-        'invalid_output'
+        )
       )
       const selection = character.modelVersion === 'v3' ? (line.performance ?? {}) : {}
-      requireValue(typeof selection === 'object' && !Array.isArray(selection), 'invalid_output')
+      validate(typeof selection === 'object' && !Array.isArray(selection))
       const performance = { motion: 'auto', expression: 'auto' }
       for (const [key, catalog] of [
         ['motion', character.performances.motions],
@@ -562,10 +562,7 @@ export class Agent {
       ]) {
         const choice = selection[key]
         if (choice == null || (typeof choice === 'string' && choice.trim() === '')) continue
-        requireValue(
-          choice === 'auto' || catalog.some((option) => option.id === choice),
-          'invalid_output'
-        )
+        validate(choice === 'auto' || catalog.some((option) => option.id === choice))
         performance[key] = choice
       }
       return {
@@ -579,6 +576,120 @@ export class Agent {
         performance
       }
     })
+  }
+
+  /** 有语音的轮次允许提前准备一条完整台词，保存和工具执行统一等待最终响应。 */
+  async generateDialogue(request, observer, signal, stepTransport, input) {
+    let toolStarted = false
+    const makeReader = () =>
+      firstLineReader(
+        observer.onFirstLine &&
+          ((object) => {
+            try {
+              const [line] = this.lines('{"lines":[' + object + ']}', request)
+              if (!toolStarted) observer.onFirstLine(line)
+            } catch {
+              // 首句只用于提前合成，完整输出仍按原有规则校验和修复。
+            }
+          })
+      )
+    let readText = makeReader()
+    const parameters = { ...this.parameters(request, signal, stepTransport, readText), ...input }
+    // 部分扩展字段仅在完整响应中提供，保留标题、联网记录和签名的原始交接方式。
+    const provider = request.connection.provider
+    const needsFullMessage =
+      request.deepseek?.title ||
+      request.deepseek?.native.length ||
+      (normalizeConnection(request.connection).protocol === 'chat-completions' &&
+        !['deepseek', 'openai'].includes(provider) &&
+        request.options.reasoning.enabled &&
+        request.connection.capabilities?.reasoning?.status !== 'unsupported')
+    const streamForSpeech =
+      this.canStream && observer.onFirstLine && provider !== 'chatgpt' && !needsFullMessage
+    if (!(request.streaming ?? streamForSpeech)) return this.generate(parameters)
+    // SDK 保留最终响应和工具协议，文本增量只交给临时首句。
+    let streamError
+    let fullResponse
+    const optionalStream = !request.streaming
+    const transport = stepTransport ?? request.transport ?? this.transport
+    let attempted = false
+    const fetchStream = async (url, init) => {
+      if (attempted) {
+        observer.discardFirstLine?.()
+        readText = makeReader()
+        toolStarted = false
+      }
+      attempted = true
+      streamError = undefined
+      fullResponse = undefined
+      const reply = await transport(url, init)
+      // 有些兼容端点会忽略 stream 并交付完整 JSON，交回原解码器，避免重复请求。
+      if (reply.ok && reply.headers.get('content-type')?.includes('application/json')) {
+        fullResponse = reply
+        return new Response('data: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      }
+      return reply
+    }
+    const streamModel = optionalStream
+      ? this.model(
+          request.connection,
+          request.options.reasoning,
+          fetchStream,
+          request.secretOverride
+        )
+      : parameters.model
+    const response = await this.generate(parameters, async (options) => {
+      const stream = streamText({
+        ...options,
+        model: streamModel,
+        onChunk({ chunk }) {
+          if (chunk.type === 'text-delta') readText(chunk.text)
+          if (chunk.type === 'tool-input-start' || chunk.type === 'tool-call') {
+            toolStarted = true
+            observer.discardFirstLine?.()
+          }
+        },
+        onError({ error }) {
+          streamError = error
+        }
+      })
+      let step
+      try {
+        step = await stream.finalStep
+        if (streamError) throw streamError
+      } catch (error) {
+        options.abortSignal.throwIfAborted()
+        const reason = streamError ?? error
+        if (!fullResponse) {
+          // 只有服务端明确拒绝流式参数时才允许改为普通生成，断流不会重复计费。
+          if (
+            optionalStream &&
+            [400, 422, 501].includes(reason.statusCode) &&
+            /(?:stream.*(?:unsupported|not supported)|(?:unsupported|does not support).*stream)/i.test(
+              reason.message
+            )
+          )
+            return generateText(options)
+          logFault(reason, { operation: 'model.stream' })
+          if (request.streaming && !reason?.problem)
+            throw failure('model_stream_failed', '模型流在完整返回台词前结束。', true)
+          throw reason
+        }
+      }
+      if (!fullResponse) return step
+      const model = this.model(
+        request.connection,
+        request.options.reasoning,
+        async () => fullResponse,
+        request.secretOverride
+      )
+      return generateText({ ...options, model, maxRetries: 0 })
+    })
+    signal?.throwIfAborted()
+    requireValue(response, 'empty_response', '模型流未返回完整响应。')
+    return response
   }
 
   /**
@@ -717,39 +828,14 @@ export class Agent {
         request.diagnostics && describeControls(request.runtimeControls, performanceControls)
       let response
       try {
-        const parameters = {
-          ...this.parameters(request, signal, stepTransport),
+        response = await this.generateDialogue(request, observer, signal, stepTransport, {
           system,
           messages: wire.messages,
           ...(request.deepseek ? { include: { responseBody: true } } : {}),
           tools
-        }
-        if (request.streaming) {
-          // 等 SSE 完成后再解析台词和执行工具，半段 JSON 不进入聊天历史。
-          let streamError
-          const stream = streamText({
-            ...parameters,
-            onError({ error }) {
-              streamError = error
-            }
-          })
-          response = await loggedOperation(
-            'backend',
-            'model.stream',
-            () =>
-              stream.finalStep.catch((error) => {
-                signal?.throwIfAborted()
-                const reason = streamError ?? error
-                logFault(reason, { operation: 'model.stream' })
-                if (reason?.problem) throw reason
-                throw failure('model_stream_failed', '模型流在完整返回台词前结束。', true)
-              }),
-            { notify: false }
-          )
-          signal?.throwIfAborted()
-          requireValue(response, 'empty_response', '模型流未返回完整响应。')
-        } else response = await this.generate(parameters)
+        })
       } catch (error) {
+        observer.discardFirstLine?.()
         if (request.diagnostics?.recordStep) {
           const isCancelled = Boolean(signal?.aborted) || error?.name === 'AbortError'
           const stepUsage = extractDiagnosticUsage({
@@ -818,7 +904,14 @@ export class Agent {
       const responseId = uuid()
       const content = responseContent(response, request.chatgptWebSearch)
       const messageOptions = responseOptions(response)
-      const raw = request.deepseek && response.response?.body?.choices?.[0]?.message
+      const reasoningText = content
+        .filter((part) => part.type === 'reasoning')
+        .map((part) => part.text)
+        .join('')
+      const raw =
+        request.deepseek &&
+        (response.response?.body?.choices?.[0]?.message ??
+          (reasoningText && { reasoning_content: reasoningText }))
       const title = request.deepseek?.title && raw?.title?.trim()
       if (title) request.deepseek.title = false
       if (raw) {
@@ -893,6 +986,7 @@ export class Agent {
           formatError = error
         }
       }
+      if (!lines) observer.discardFirstLine?.()
       const parts = []
       let dialogueAdded = false
       for (const part of content) {

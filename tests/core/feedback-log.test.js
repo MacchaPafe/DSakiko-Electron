@@ -1,11 +1,13 @@
-import { mkdtemp, appendFile, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, appendFile, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { unzipSync, strFromU8 } from 'fflate'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { startHttpServer } from '../../src/server/http-server.js'
-import { DAY, FeedbackLog, RollingLog } from '../../src/main/feedback-log.js'
+import { DAY, errorDetails, FeedbackLog, RollingLog } from '../../src/main/feedback-log.js'
 import { exportFeedback } from '../../src/main/feedback-export.js'
+import { SpeechProcess } from '../../src/main/processes/speech-process.js'
+import { testPython } from '../helpers/platform.js'
 import { loggedOperation, setOperationLog } from '../../src/backend/core/operation-log.js'
 import { failure, problem } from '../../src/backend/core/support.js'
 
@@ -22,6 +24,47 @@ beforeEach(async () => {
 afterEach(async () => {
   setOperationLog(null)
   await rm(directory, { recursive: true, force: true })
+})
+
+test('CP936 环境下，Python 语音进程启动失败前的两路中文输出原样落盘', async () => {
+  const packageDir = join(directory, 'speech')
+  await mkdir(packageDir)
+  await writeFile(join(packageDir, '__init__.py'), '')
+  await writeFile(
+    join(packageDir, 'server.py'),
+    'import sys\nprint("正在加载语音模型")\nsys.exit("语音模型加载失败")\n'
+  )
+  const host = new SpeechProcess(
+    directory,
+    directory,
+    async () => ({
+      pythonExecutable: testPython,
+      runtimeEnvironment: { PYTHONIOENCODING: 'cp936' },
+      assetsRoot: directory,
+      gptSovits: { resources: {} },
+      maxConcurrent: 1,
+      maxResident: 1
+    }),
+    speech
+  )
+  try {
+    await expect(host.connect()).rejects.toHaveProperty('problem.code', 'speech_unavailable')
+  } finally {
+    await host.close()
+  }
+  const readRecords = async () =>
+    (await readFile(speech.active, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+  await expect
+    .poll(readRecords)
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stream: 'stdout', text: '正在加载语音模型' }),
+        expect.objectContaining({ stream: 'stderr', text: '语音模型加载失败' })
+      ])
+    )
 })
 
 test('未知异常在后端与反馈卡中共用编号，重复故障计数且不落盘自由文本', async () => {
@@ -65,6 +108,25 @@ test('未知异常在后端与反馈卡中共用编号，重复故障计数且�
   })
   expect(problem(expected, { notify: true }).errorId).toBeUndefined()
   expect(log.notices.size).toBe(1)
+})
+
+test('保留深层调用和原始异常的内部帧，循环原因链只写一次', () => {
+  const cause = new TypeError('private-message')
+  cause.stack =
+    'TypeError: private-message\n    at process.task (node:internal/process/task_queues:1:2)'
+  cause.cause = cause
+  const error = new Error('request failed', { cause })
+  error.stack +=
+    '\n' +
+    Array.from({ length: 20 }, (_, i) => '    at next (/private/worker.js:' + (i + 1) + ':2)').join(
+      '\n'
+    )
+  const details = errorDetails(error)
+  expect(details.frames).toContain('next worker.js:20:2')
+  expect(details.causes).toEqual([
+    { type: 'TypeError', frames: ['node:internal/process/task_queues:1:2'] }
+  ])
+  expect(JSON.stringify(details)).not.toContain('private-message')
 })
 
 test('未知业务异常通过真实 HTTP 返回相同编号，重放原请求只产生一次故障', async () => {
@@ -181,6 +243,7 @@ test('ZIP 对两类日志共用精确的 24 小时边界，跨分卷过滤和脱
     from: new Date(end - DAY).toISOString(),
     to: new Date(end).toISOString(),
     errorId: 'ABCD-1234',
+    rawSpeech: true,
     applicationRecords: 3,
     speechRecords: 3
   })
@@ -189,7 +252,13 @@ test('ZIP 对两类日志共用精确的 24 小时边界，跨分卷过滤和脱
     .split('\n')
     .map((s) => JSON.parse(s))
   expect(records.map((r) => r.i).sort()).toEqual([1, 2, 3])
-  const voice = strFromU8(files['speech.jsonl'])
-  expect(voice).not.toMatch(/private-user|secret-chat-content|legacy-undated-secret/)
-  expect(voice).toContain('worker.py')
+  const raw = strFromU8(files['speech.jsonl'])
+  expect(raw).toContain('private-user')
+  expect(raw).toContain('secret-chat-content')
+  expect(raw).not.toContain('legacy-undated-secret')
+
+  await exportFeedback(file, log, { end, version: '0.1.0', rawSpeech: false })
+  const filtered = strFromU8(unzipSync(await readFile(file))['speech.jsonl'])
+  expect(filtered).not.toMatch(/private-user|secret-chat-content|legacy-undated-secret/)
+  expect(filtered).toContain('worker.py')
 })

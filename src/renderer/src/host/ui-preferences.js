@@ -13,7 +13,7 @@ export function loadUiPreferences() {
     .then((result) => {
       values = result
     })
-    .catch((error) => console.error('读取界面偏好失败', error))
+    .catch((error) => console.error('读取界面偏好失败', error?.stack ?? error))
   return loading
 }
 
@@ -29,7 +29,7 @@ export const uiPreferences = {
     void desktopHost()
       .setUiPreference(key, next)
       .catch((error) => {
-        console.error('保存界面偏好失败', error)
+        console.error('保存界面偏好失败', error?.stack ?? error)
       })
   }
 }

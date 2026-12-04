@@ -1,4 +1,5 @@
 import { dialogueMarkdown } from '../../../shared/dialogue-markdown.js'
+import { REPLY_LINE_PAUSE_MS } from '../../../shared/contracts/presentation.js'
 import { uiPreferences } from '../host/ui-preferences.js'
 /** @typedef {import('./playback-contracts.js').PlaybackOptions} PlaybackOptions */
 /** @typedef {import('../../../shared/contracts/presentation.js').SequenceSnapshot} SequenceSnapshot */
@@ -269,10 +270,10 @@ export class Performance {
   /**
    * 用历史材料启动本地回放；继续接收实时快照但不自动打断回放。
    * @param {import('../../../shared/contracts/presentation.js').ReplayMaterials} materials 已保存的材料，不隐式重合成。
-   * @param {{silent?: boolean, onEnd?: () => void}} [options] 本地静音与结束通知。
+   * @param {{kind?: 'turn'|'line', silent?: boolean, onEnd?: () => void}} [options] 回放范围、本地静音与结束通知。
    * @returns {void} 回放计时与后端 Turn 生命周期独立。
    */
-  replay(materials, { silent = false, onEnd = null } = {}) {
+  replay(materials, { kind = 'turn', silent = false, onEnd = null } = {}) {
     if (this.mode === 'replay') this.resumeLive()
     this.mode = 'replay'
     this.replayEnded = onEnd
@@ -295,7 +296,9 @@ export class Performance {
       refresh: null,
       revealed: false
     }
-    void this.nextReplayGuide()
+    if (kind === 'turn' && this.storyCaptions && this.autoReplay && materials.guides.length)
+      this.scheduleReplayGap(REPLY_LINE_PAUSE_MS)
+    else void this.nextReplayGuide()
   }
 
   /** 保留整场统一的位置；重新取朝向材料时只在下一句采用。 */
@@ -384,6 +387,8 @@ export class Performance {
   }
 
   waitForReplayAdvance() {
+    // 在开场停顿里切换到手动时直接开播首句，只有播过的台词才需要点击翻页。
+    if (this.replaySession.index < 0) return void this.nextReplayGuide()
     this.replaySession.phase = 'waiting'
     this.replaySession.manualPauseStartedAt = this.now()
   }
@@ -391,6 +396,10 @@ export class Performance {
   scheduleReplayGap(ms) {
     if (ms <= 0) return void this.nextReplayGuide()
     this.replaySession.phase = 'gap'
+    if (this.readingLog) {
+      this.replaySession.remaining = ms
+      return
+    }
     this.replaySession.deadline = this.now() + ms
     this.replayTimer = setTimeout(() => void this.nextReplayGuide(), ms)
   }

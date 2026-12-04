@@ -1,13 +1,18 @@
-/** 只向宿主提交错误类型和调用位置，错误信息可能包含用户正文。 */
+function snapshotError(error, depth = 0) {
+  const stack = typeof error?.stack === 'string' ? error.stack.slice(0, 16000) : ''
+  const frames = stack.split('\n').filter((line) => /^\s*at /.test(line))
+  return {
+    name: error?.name || 'Error',
+    stack: '\n' + frames.join('\n'),
+    ...(depth < 5 &&
+      error?.cause instanceof Error && { cause: snapshotError(error.cause, depth + 1) })
+  }
+}
+
+/** @param {string} operation 故障操作名。 @param {Error} error 捕获的原始异常。 @returns {void} */
 export function reportFrontendError(operation, error) {
   if (error?.name === 'AbortError') return
-  const stack = typeof error?.stack === 'string' ? error.stack : ''
-  const frames = stack.split('\n').filter((line) => /^\s*at /.test(line))
   void globalThis.window?.dsakikoHost
-    ?.reportFrontendError?.({
-      operation,
-      name: error?.name || 'Error',
-      stack: '\n' + frames.join('\n').slice(0, 15000)
-    })
+    ?.reportFrontendError?.({ operation, ...snapshotError(error) })
     .catch(() => {})
 }

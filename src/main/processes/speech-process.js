@@ -45,17 +45,17 @@ export class SpeechProcess {
    * 获取就绪连接；并发合成请求共享一次启动，避免启动多个调度器。
    * @returns {Promise<import('../../backend/speech/python-transport.js').SpeechConnection>} 当前 Python 进程的鉴权连接。
    */
-  async connect() {
+  async connect({ warmup = false } = {}) {
     if (this.closed) throw problemError('backend_closed', '语音宿主已关闭。')
     if (this.connection) return this.connection
     if (!this.starting)
-      this.starting = this.start().finally(() => {
+      this.starting = this.start(warmup).finally(() => {
         this.starting = null
       })
     return this.starting
   }
   /** 启动可信解释器并等待握手；端口和运行身份必须来自此次子进程，而非旧缓存。 */
-  async start() {
+  async start(warmup) {
     const settings = await this.getSettings()
     let cleanup = null
     const release = (confirmedPid = null) => {
@@ -68,7 +68,7 @@ export class SpeechProcess {
       return cleanup
     }
     try {
-      return await this.launch(settings, release)
+      return await this.launch(settings, release, warmup)
     } catch (error) {
       if (!this.child) release()
       throw error
@@ -76,7 +76,7 @@ export class SpeechProcess {
   }
 
   /** 资源由启动前创建的 owner 保护，就绪后绑定 PID，退出后再释放。 */
-  async launch(settings, release) {
+  async launch(settings, release, warmup) {
     if (!settings.gptSovits?.resources)
       throw problemError('missing_resources', '请配置 GPT-SoVITS 文件清单。')
     const token = randomBytes(32).toString('hex')
@@ -103,7 +103,8 @@ export class SpeechProcess {
         '--concurrent',
         String(settings.maxConcurrent),
         '--resident',
-        String(settings.maxResident)
+        String(settings.maxResident),
+        ...(warmup ? ['--warmup-engine'] : [])
       ],
       {
         cwd: this.cacheRoot,
@@ -113,6 +114,8 @@ export class SpeechProcess {
           DSAKIKO_SPEECH_TOKEN: token,
           DSAKIKO_SPEECH_HOST_PID: String(process.pid),
           DSAKIKO_HOST_PROBE: settings.hostProbe ? JSON.stringify(settings.hostProbe) : '',
+          // 宿主按 UTF-8 解码两条日志管道，避免继承 Windows 的本地编码。
+          PYTHONIOENCODING: 'utf-8',
           PYTHONUNBUFFERED: '1',
           PYTHONDONTWRITEBYTECODE: '1',
           PYTHONNOUSERSITE: '1',
@@ -199,6 +202,7 @@ export class SpeechProcess {
             url: `http://127.0.0.1:${value.port}`,
             token,
             runId: value.runId,
+            residentLimit: settings.maxResident,
             processId: child.pid,
             processGroupId: process.platform === 'win32' ? undefined : child.pid
           }

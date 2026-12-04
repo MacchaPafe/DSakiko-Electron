@@ -3,7 +3,10 @@ import { HomeFlow, selectedModel } from '../../src/renderer/src/features/home/ho
 import { historyRows } from '../../src/renderer/src/features/home/history.js'
 function fixture() {
   const client = {
-    characters: { list: async () => [{ id: 'sakiko' }, { id: 'anon' }], listPersonas: async () => [] },
+    characters: {
+      list: async () => [{ id: 'sakiko' }, { id: 'anon' }],
+      listPersonas: async () => []
+    },
     conversations: {
       listChats: async () => [],
       observe: vi.fn(() => () => {}),
@@ -121,7 +124,9 @@ test('每个角色草稿保留选择，删除身份只清选择，首发重试�
   expect(flow.state.draft).toBe('另一份草稿')
   flow.newChat('sakiko')
   expect(flow.input().userPersonaId).toBe('me')
-  client.conversations.createChatWithTurn.mockRejectedValueOnce(Error('中断')).mockResolvedValue({ chatId: 'first' })
+  client.conversations.createChatWithTurn
+    .mockRejectedValueOnce(Error('中断'))
+    .mockResolvedValue({ chatId: 'first' })
   await flow.send()
   await flow.send()
   const [first, retry] = client.conversations.createChatWithTurn.mock.calls
@@ -297,5 +302,54 @@ test('在对话与小剧场页签之间切换时恢复各页签上次选中的�
   expect(flow.state.target.chatId).toBe('chat-sakiko')
   flow.setTab('scripted-dialogue')
   expect(flow.state.target.chatId).toBe('chat-theatre')
+  flow.dispose()
+})
+
+test('HomeFlow 订阅全局活跃对话并在发送受理期间跟踪 pending 角色与对话', async () => {
+  const { flow, client } = fixture()
+  let emitActivity
+  let finishCreate
+  let finishTurn
+  client.conversations.observeActivity = vi.fn((listener) => {
+    emitActivity = listener
+    listener({ runtimeId: 'r1', revision: 0, chats: {} })
+    return vi.fn()
+  })
+  client.conversations.createChatWithTurn.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishCreate = resolve
+      })
+  )
+  client.conversations.createTurn = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finishTurn = resolve
+      })
+  )
+  client.settings.observe = vi.fn(() => vi.fn())
+  client.notices = { observe: vi.fn(() => vi.fn()) }
+  client.observe = vi.fn(() => vi.fn())
+
+  await flow.mount()
+  expect(client.conversations.observeActivity).toHaveBeenCalledTimes(1)
+  expect(flow.state.activeChats).toEqual({})
+
+  emitActivity({ runtimeId: 'r1', revision: 1, chats: { 'bg-chat': 'speech' } })
+  expect(flow.state.activeChats).toEqual({ 'bg-chat': 'speech' })
+
+  flow.setDraft('首轮消息')
+  const firstSend = flow.send()
+  expect(flow.state.pendingCharacterIds).toEqual(['sakiko'])
+  finishCreate({ chatId: 'chat-1' })
+  await firstSend
+  expect(flow.state.pendingCharacterIds).toEqual([])
+
+  flow.setDraft('二轮消息')
+  const secondSend = flow.send()
+  expect(flow.state.pendingChatIds).toEqual(['chat-1'])
+  finishTurn('turn-2')
+  await secondSend
+  expect(flow.state.pendingChatIds).toEqual([])
   flow.dispose()
 })

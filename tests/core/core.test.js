@@ -337,9 +337,14 @@ test('真实 HTTP/WS 与前端封装；凭据隔离和路由白名单', async ()
     'method_not_found'
   )
   const snapshots = []
+  const activitySnapshots = []
   const stop = client.conversations.observe(chatId, (snapshot) => snapshots.push(snapshot))
-  cleanups.push(stop)
-  await until(() => snapshots.length > 0)
+  const stopActivity = client.conversations.observeActivity((snapshot) =>
+    activitySnapshots.push(snapshot)
+  )
+  cleanups.push(stop, stopActivity)
+  await until(() => snapshots.length > 0 && activitySnapshots.length > 0)
+  expect(activitySnapshots[0].chats).toEqual({})
   const turnId = await client.conversations.createTurn(
     chatId,
     { text: 'http', attachments: [] },
@@ -350,6 +355,8 @@ test('真实 HTTP/WS 与前端封装；凭据隔离和路由白名单', async ()
       snapshot.executions.some((item) => item.turnId === turnId && item.state === 'finished')
     )
   )
+  await until(() => Object.keys(activitySnapshots.at(-1)?.chats ?? {}).length === 0)
+  expect(activitySnapshots.some((snapshot) => Boolean(snapshot.chats?.[chatId]))).toBe(true)
   expect(JSON.stringify(await client.settings.listConnections())).not.toContain(
     'private-test-secret'
   )
@@ -546,6 +553,88 @@ test('WebSocket 断线重连读取最新快照，不停止后端任务', async (
       sockets.length >= 2 && snapshots.some((value) => value.executions[0]?.state === 'finished')
   )
 })
+test.each([true, false])(
+  '流式首句提前提交，最终朗读输入匹配时才接管临时任务（匹配 %s）',
+  async (matches) => {
+    const finish = Promise.withResolvers()
+    const { backend, chatId } = await fixture(async (request, observer) => {
+      const update = response(request.turnId)
+      const final = update.appendParts[0].lines[0]
+      observer.onFirstLine({ ...final, text: matches ? final.text : '临时台词' })
+      await finish.promise
+      await observer.onResponse(update)
+      return { status: 'completed' }
+    })
+    backend.characters.resolveVoice = async () => ({ voice: {} })
+    backend.speech.submit = vi.fn(async ({ text }) => text)
+    backend.speech.cancel = vi.fn(async () => {})
+    backend.speech.releaseTask = vi.fn(async () => {})
+    const { asset } = await backend.assets.importAsset(
+      { kind: 'bytes', name: 'voice.wav', mediaType: 'audio/wav', bytes: Buffer.from('voice') },
+      'test-source',
+      'audio'
+    )
+    backend.speech.waitForResult = vi.fn(async () => ({
+      status: 'succeeded',
+      audio: { asset, durationMs: 20 }
+    }))
+    const chats = backend.conversations
+    await chats.setSpeechOptions(chatId, { enabled: true })
+    await chats.createTurn(chatId, { text: '你好', attachments: [] }, { requestId: 'first-line' })
+    try {
+      await until(() => backend.speech.submit.mock.calls.length === 1)
+      const snapshot = await chats.getSnapshot(chatId)
+      expect(snapshot.chat.turns[0].messages.some((m) => m.kind === 'assistant')).toBe(false)
+      expect(backend.speech.waitForResult).not.toHaveBeenCalled()
+    } finally {
+      finish.resolve()
+    }
+    await until(async () => !(await chats.getSnapshot(chatId)).activeTurnId)
+    expect(backend.speech.submit).toHaveBeenCalledTimes(matches ? 1 : 2)
+    expect(backend.speech.waitForResult).toHaveBeenCalledTimes(1)
+    if (!matches) expect(backend.speech.cancel).toHaveBeenCalledWith(['临时台词'])
+  }
+)
+
+test('单人对话第二句仍在合成时，首句音频已经进入当前演出', async () => {
+  const { backend, chatId } = await fixture(async (request, observer) => {
+    const update = response(request.turnId)
+    const lines = update.appendParts[0].lines
+    lines.push({ ...lines[0], id: 'second', text: '下一句' })
+    await observer.onResponse(update)
+    return { status: 'completed' }
+  })
+  const { asset } = await backend.assets.importAsset(
+    { kind: 'bytes', name: 'voice.wav', mediaType: 'audio/wav', bytes: Buffer.from('voice') },
+    'test-source',
+    'audio'
+  )
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  backend.characters.resolveVoice = async () => ({ voice: {} })
+  backend.speech.submit = async ({ text }) => text
+  backend.speech.waitForResult = vi.fn((text) => (text === '你好' ? first : second).promise)
+  const chats = backend.conversations
+  await chats.setSpeechOptions(chatId, { enabled: true })
+  await chats.createTurn(chatId, { text: '你好', attachments: [] }, { requestId: 'two-lines' })
+  try {
+    await until(() => backend.speech.waitForResult.mock.calls.length === 2)
+    const { presentation } = await chats.getSnapshot(chatId)
+    const audio = { asset, durationMs: 1000 }
+    first.resolve({ status: 'succeeded', audio })
+    await until(async () => {
+      const progress = await backend.performance.getProgress(presentation.sequenceId)
+      return progress.current?.guide.audio?.asset.id === asset.id
+    })
+    expect(
+      (await backend.performance.getProgress(presentation.sequenceId)).current.guide.text
+    ).toBe('你好')
+  } finally {
+    first.resolve({ status: 'cancelled' })
+    second.resolve({ status: 'cancelled' })
+  }
+})
+
 test('音频失败按无声放行，不终止轮次组', async () => {
   const { backend, chatId } = await fixture()
   backend.characters.resolveVoice = async () => ({ voice: {}, selected: 'default', problems: [] })
@@ -1065,4 +1154,109 @@ test('隐藏思考时新回复仍保存推理，重开后可使用原文', async
   expect(
     (await backend.conversations.getSnapshot(chatId)).chat.turns[0].messages.at(-1).parts[0]
   ).toEqual(reasoning)
+})
+
+test('发送时并行准备权重与 LLM，停止撤回准备和临时首句', async () => {
+  const loading = Promise.withResolvers()
+  const { backend, chatId } = await fixture(async (request, observer, signal) => {
+    observer.onFirstLine(response(request.turnId).appendParts[0].lines[0])
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+    return { status: 'cancelled' }
+  })
+  const preload = vi.fn(() => loading.promise)
+  backend.speech.preload = preload
+  backend.speech.submit = vi.fn(async () => 'temporary')
+  backend.speech.cancel = vi.fn(async () => {})
+  backend.speech.releaseTask = vi.fn(async () => {})
+  const role = await backend.characters.get('sakiko')
+  const asset = async (name, purpose) =>
+    (
+      await backend.assets.importAsset(
+        {
+          kind: 'bytes',
+          name,
+          mediaType: purpose === 'audio' ? 'audio/wav' : 'application/octet-stream',
+          bytes: Buffer.from(name)
+        },
+        'test-source',
+        purpose
+      )
+    ).asset
+  role.forms[0].voice = {
+    gptWeights: await asset('a.ckpt', 'model'),
+    sovitsWeights: await asset('b.pth', 'model'),
+    defaultReference: { audio: await asset('c.wav', 'audio'), language: 'ja', text: '参考' },
+    emotions: {}
+  }
+  await backend.characters.save(role)
+  const chats = backend.conversations
+  await chats.setSpeechOptions(chatId, { enabled: true })
+  expect(preload).not.toHaveBeenCalled()
+  const turn = await chats.createTurn(
+    chatId,
+    { text: '你好', attachments: [] },
+    { requestId: 'prepare' }
+  )
+  try {
+    await until(() => backend.speech.submit.mock.calls.length > 0)
+    expect(preload).toHaveBeenCalledWith(turn, [role.forms[0].voice], expect.any(AbortSignal))
+    await chats.stopTurn(chatId, turn)
+    await until(() => backend.speech.releaseTask.mock.calls.length > 0)
+    expect(preload.mock.calls[0][2].aborted).toBe(true)
+    expect(backend.speech.cancel).toHaveBeenCalledWith(['temporary'])
+  } finally {
+    loading.resolve()
+  }
+})
+
+test('observeActivity 仅推送首次生成运行态阶段，停止立刻撤回且历史回放不触发', async () => {
+  let releaseGeneration
+  const { backend, chatId } = await fixture(async (request, observer, signal) => {
+    await new Promise((resolve) => {
+      releaseGeneration = resolve
+      signal.addEventListener('abort', resolve, { once: true })
+    })
+    if (signal.aborted) return { status: 'cancelled' }
+    await observer.onResponse(response(request.turnId))
+    return { status: 'completed', usage: null }
+  })
+  const snapshots = []
+  const stopObserving = backend.conversations.observeActivity((snapshot) =>
+    snapshots.push(structuredClone(snapshot))
+  )
+  try {
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0].chats).toEqual({})
+
+    const turnId = await backend.conversations.createTurn(
+      chatId,
+      { text: '第一轮', attachments: [] },
+      { requestId: 'activity-1' }
+    )
+    await until(() => snapshots.at(-1)?.chats?.[chatId] === 'generation')
+    expect(snapshots.at(-1).chats).toEqual({ [chatId]: 'generation' })
+
+    releaseGeneration()
+    await until(async () => (await backend.conversations.getSnapshot(chatId)).activity === 'idle')
+    expect(snapshots.at(-1).chats).toEqual({})
+
+    // 历史回放读取不应再次触发首次生成活跃状态。
+    const countBeforeReplay = snapshots.length
+    await backend.conversations.getReplayMaterials(chatId, { kind: 'turn', turnId })
+    expect(snapshots).toHaveLength(countBeforeReplay)
+    expect(snapshots.at(-1).chats).toEqual({})
+
+    // 停止运行中的轮次应立刻从活跃列表中移除。
+    const stoppedTurn = await backend.conversations.createTurn(
+      chatId,
+      { text: '第二轮', attachments: [] },
+      { requestId: 'activity-2' }
+    )
+    await until(() => snapshots.at(-1)?.chats?.[chatId] === 'generation')
+    await backend.conversations.stopTurn(chatId, stoppedTurn)
+    await until(() => !(chatId in (snapshots.at(-1)?.chats ?? {})))
+    expect(snapshots.at(-1).chats).toEqual({})
+  } finally {
+    stopObserving()
+  }
 })

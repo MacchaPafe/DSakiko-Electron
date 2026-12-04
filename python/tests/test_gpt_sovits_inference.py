@@ -53,7 +53,7 @@ class RealInferenceTests(unittest.IsolatedAsyncioTestCase):
                 str(scatter(voice_data["reference_audio_path"])),
                 voice_data["reference_text"], voice_data["reference_language"],
             )
-            worker = ProcessWorker(voice, resources, "cpu", str(root / "runtime"), "float32", startup["architecture"])
+            worker = ProcessWorker(voice, resources, "cpu", str(root / "runtime"), startup.get("precision", "float32"), startup["architecture"])
             try:
                 for index, (text, language) in enumerate((("你好。", "zh"), ("こんにちは。", "ja"))):
                     output = root / f"output-{index}.wav"

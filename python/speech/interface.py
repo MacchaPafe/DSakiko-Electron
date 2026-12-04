@@ -4,19 +4,27 @@ from __future__ import annotations
 
 from typing import Protocol, Sequence
 
-from .contracts import SpeechRequest, TaskSnapshot
+from .contracts import ModelWeights, SpeechRequest, TaskSnapshot
 
 
 class SpeechScheduler(Protocol):
     """唯一持有合成队列、执行槽、模型复用和结果记录的调度模块。
 
-    HTTP 层只负责校验报文、调用这四个方法并序列化结果，不另行调度。
+    HTTP 层只负责校验报文、调用调度接口并序列化结果，不另行调度。
     编号关联、优先级来源和合成失败后的演出策略属于调用方。
     接口不暴露模型池、队列位置、GPU 状态或可修改的内部对象。
     异步方法用于短暂的受理与查询；不能在事件循环内同步执行模型加载或推理。
     同进程公共模型池按版本、设备和精度区分；GPT/SoVITS 角色网络、参考缓存和任务状态隔离。
     不可安全共享的实例独占，取消后实际退出前仍计入资源预算；不向业务暴露池操作。
     """
+
+    def preload(self, owner: str, voices: Sequence[ModelWeights]) -> None:
+        """登记一次可撤回的低优先级权重准备，空序列撤回同一轮次的剩余加载。"""
+        ...
+
+    def set_limit(self, limit: int) -> None:
+        """调整正在运行的服务预算，活动推理继续持有原模型。"""
+        ...
 
     async def submit(self, request: SpeechRequest) -> str:
         """校验并登记完整请求，返回本次运行唯一的 task_id，不等待合成。

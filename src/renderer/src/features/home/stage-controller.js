@@ -351,7 +351,7 @@ export class StageController {
         actor.planKey = null
         actor.desiredPlanKey = null
       })
-      this.player.replay(materials, { onEnd: finish })
+      this.player.replay(materials, { kind, onEnd: finish })
       if (this.player.readingLog) this.syncActorVisibility()
     } catch (error) {
       finish(error)

@@ -5,6 +5,8 @@ import { FeedbackNotices } from './app/FeedbackNotices.jsx'
 import { reportFrontendError } from './host/report-error.js'
 import './styles/globals.css'
 
+Error.stackTraceLimit = 50
+
 window.addEventListener('error', (event) => reportFrontendError('renderer.error', event.error))
 window.addEventListener('unhandledrejection', (event) =>
   reportFrontendError('renderer.promise', event.reason)

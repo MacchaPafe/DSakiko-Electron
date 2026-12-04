@@ -8,8 +8,8 @@ import { Zip, ZipDeflate, strToU8 } from 'fflate'
 import { DAY } from './feedback-log.js'
 import { speechExportText } from './processes/speech-log.js'
 
-/** 丢弃无时间戳的旧行；语音原文仅在本机可见，归档时重新构造允许字段。 */
-function exportLine(kind, line, start, end) {
+/** 两种导出方式共用时间范围，原始模式保留语音进程写入的完整文本。 */
+function exportLine(kind, line, start, end, rawSpeech) {
   let record
   try {
     record = JSON.parse(line)
@@ -31,7 +31,7 @@ function exportLine(kind, line, start, end) {
     }
   }
   if (!['stdout', 'stderr'].includes(record.stream)) return null
-  return { time: stamp, stream: record.stream, text: speechExportText(record.text) }
+  return { time: stamp, stream: record.stream, text: rawSpeech ? record.text : speechExportText(record.text) }
 }
 
 /**
@@ -41,7 +41,7 @@ function exportLine(kind, line, start, end) {
 export async function exportFeedback(
   target,
   log,
-  { end, days = 1, version, errorId, platform = process.platform, arch = process.arch }
+  { end, days = 1, version, errorId, rawSpeech = true, platform = process.platform, arch = process.arch }
 ) {
   if (![1, 7, 30].includes(days)) throw new Error('无效的日志范围')
   log.flush(true)
@@ -55,6 +55,7 @@ export async function exportFeedback(
     to: new Date(end).toISOString(),
     errorId,
     applicationRecords: 0,
+    rawSpeech,
     speechRecords: 0
   }
   const temporary = join(dirname(target), '.dsakiko-feedback-' + randomUUID() + '.tmp')
@@ -88,7 +89,7 @@ export async function exportFeedback(
           const reader = createInterface({ input: stream, crlfDelay: Infinity })
           try {
             for await (const line of reader) {
-              const record = exportLine(kind, line, start, end)
+              const record = exportLine(kind, line, start, end, rawSpeech)
               if (!record) continue
               if (!added) {
                 zip.add(entry)

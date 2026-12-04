@@ -1969,6 +1969,7 @@ export class ResourceSetup {
 
   /** 检查合成引擎与基础模型，角色声音包另行判定。 */
   async gsvReady(installed) {
+    installed ??= await this.installations()
     const executable =
       this.localSpeechExecutable ?? installed['gsv.runtime']?.runtime?.pythonExecutable
     if (!executable || !(await stat(executable).catch(() => null))?.isFile()) return false
@@ -1977,7 +1978,16 @@ export class ResourceSetup {
       !(await this.installedReady({ id: 'gsv.runtime' }, installed))
     )
       return false
-    return this.installedReady({ id: 'gsv.models' }, installed)
+    const ready = await this.installedReady({ id: 'gsv.models' }, installed)
+    if (ready) {
+      await this.settings
+        .recommendSpeechWarmup?.()
+        .catch((error) => this.assets.reportMaintenance(error))
+      await this.settings
+        .recommendResidentLimit?.()
+        .catch((error) => this.assets.reportMaintenance(error))
+    }
+    return ready
   }
 
   /** 判定已安装的语音材料能否供指定形态使用。 */
@@ -2214,8 +2224,7 @@ export class ResourceSetup {
       await this.settings.update({
         speechStartup: {
           gptSovits: {
-            device: component.target.endsWith('-cuda') ? 'cuda' : 'cpu',
-            precision: 'float32'
+            device: component.target.endsWith('-cuda') ? 'cuda' : 'cpu'
           }
         }
       })
@@ -2235,8 +2244,7 @@ export class ResourceSetup {
       await this.settings.update({
         speechStartup: {
           gptSovits: {
-            device: runtime.target.endsWith('-cuda') ? 'cuda' : 'cpu',
-            precision: 'float32'
+            device: runtime.target.endsWith('-cuda') ? 'cuda' : 'cpu'
           }
         }
       })

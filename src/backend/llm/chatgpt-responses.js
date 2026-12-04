@@ -135,7 +135,7 @@ function subscriptionFailure(error, tools, status) {
  * @param {typeof fetch} transport 可注入的网络传输。
  * @returns {typeof fetch} 仅限订阅官方推理端点的传输。
  */
-export function subscriptionFetch(access, transport) {
+export function subscriptionFetch(access, transport, onText) {
   return async (url, options) => {
     requireValue(
       String(url) === resource + '/responses',
@@ -178,6 +178,8 @@ export function subscriptionFetch(access, transport) {
     for await (const event of events) {
       if (event.data === '[DONE]') break
       const data = JSON.parse(event.data)
+      if (data.type === 'response.output_text.delta' && typeof data.delta === 'string')
+        onText?.(data.delta)
       if (data.type === 'response.output_item.done' && Number.isInteger(data.output_index))
         outputItems.set(data.output_index, data.item)
       if (data.type === 'response.completed' && data.response?.status === 'completed') {
