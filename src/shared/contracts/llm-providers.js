@@ -56,36 +56,47 @@ export const providerPresets = [
     baseUrl: 'https://api.openai.com/v1',
     keyPage: 'https://chatgpt.com/settings/usage'
   },
-  { id: 'xai', name: 'Grok', protocol: 'chat-completions', baseUrl: 'https://api.x.ai/v1' },
+  {
+    id: 'xai',
+    name: 'Grok',
+    protocol: 'chat-completions',
+    baseUrl: 'https://api.x.ai/v1',
+    keyPage: 'https://console.x.ai/team/default/api-keys'
+  },
   {
     id: 'openrouter',
     name: 'OpenRouter',
     protocol: 'chat-completions',
-    baseUrl: 'https://openrouter.ai/api/v1'
+    baseUrl: 'https://openrouter.ai/api/v1',
+    keyPage: 'https://openrouter.ai/keys'
   },
   {
     id: 'volcengine',
     name: '火山引擎',
     protocol: 'chat-completions',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    keyPage: 'https://ark.volcengine.com/region:cn-beijing/apiKey'
   },
   {
     id: 'moonshot',
     name: 'Kimi',
     protocol: 'chat-completions',
-    baseUrl: 'https://api.moonshot.cn/v1'
+    baseUrl: 'https://api.moonshot.cn/v1',
+    keyPage: 'https://platform.kimi.com/console/api-keys'
   },
   {
     id: 'dashscope',
     name: '阿里云百炼',
     protocol: 'chat-completions',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    keyPage: 'https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key'
   },
   {
     id: 'modelscope',
     name: '魔搭社区',
     protocol: 'chat-completions',
-    baseUrl: 'https://api-inference.modelscope.cn/v1'
+    baseUrl: 'https://api-inference.modelscope.cn/v1',
+    keyPage: 'https://modelscope.cn/my/myaccesstoken'
   },
   { id: 'vllm', name: 'vLLM', protocol: 'chat-completions', baseUrl: 'http://localhost:8000/v1' },
   {
@@ -94,12 +105,19 @@ export const providerPresets = [
     protocol: 'chat-completions',
     baseUrl: 'http://localhost:11434/v1'
   },
-  { id: 'azure', name: 'Azure（兼容端点）', protocol: 'chat-completions', baseUrl: '' },
+  {
+    id: 'azure',
+    name: 'Azure（兼容端点）',
+    protocol: 'chat-completions',
+    baseUrl: '',
+    keyPage: 'https://portal.azure.com/'
+  },
   {
     id: 'huggingface',
     name: 'Hugging Face（兼容端点）',
     protocol: 'chat-completions',
-    baseUrl: 'https://router.huggingface.co/v1'
+    baseUrl: 'https://router.huggingface.co/v1',
+    keyPage: 'https://huggingface.co/settings/tokens'
   },
   {
     id: 'openai-compatible',
