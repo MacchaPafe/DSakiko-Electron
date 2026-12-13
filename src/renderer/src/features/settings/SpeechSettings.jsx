@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Choice } from '../../components/ui/Choice.jsx'
+import { useSettingDraft } from './use-setting-draft.js'
+import { useSaveAction } from '../../components/ui/use-save-action.js'
 import { RotateCcw } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Slider } from '../../components/ui/slider.jsx'
-import { Switch } from '../../components/ui/switch.jsx'
+import { SwitchSetting } from './SwitchSetting.jsx'
 import {
   DEFAULT_SPEECH_PAUSE_MS,
   DEFAULT_SPEECH_SPEED
@@ -91,65 +93,8 @@ function SpeechSliderCard({
   )
 }
 
-function SpeechSwitchCard({ checked, disabled, title, hint, onChange }) {
-  const [saving, setSaving] = useState(false)
-  const [problem, setProblem] = useState(null)
-  const switchId = useId()
-  const hintId = `${switchId}-hint`
-
-  async function handleCheckedChange(nextChecked) {
-    setSaving(true)
-    setProblem(null)
-    try {
-      await onChange(nextChecked)
-    } catch (error) {
-      setProblem(error.message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <article className="settings-card settings-switch-card">
-      <div className="settings-switch-row">
-        <div className="settings-switch-copy">
-          <label className="settings-switch-title" htmlFor={switchId}>
-            {title}
-          </label>
-          <p id={hintId}>{hint}</p>
-        </div>
-        <Switch
-          id={switchId}
-          checked={checked}
-          aria-describedby={hintId}
-          disabled={disabled || saving}
-          onCheckedChange={handleCheckedChange}
-        />
-      </div>
-      {problem && (
-        <p className="settings-error" role="alert">
-          {problem}
-        </p>
-      )}
-    </article>
-  )
-}
-
 function SpeechChoice({ title, hint, options, value, onSelect }) {
-  const [saving, setSaving] = useState(false)
-  const [problem, setProblem] = useState('')
-
-  async function select(choice) {
-    setSaving(true)
-    setProblem('')
-    try {
-      await onSelect(choice)
-    } catch (error) {
-      setProblem(error.message)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const { saving, problem, save: select } = useSaveAction(onSelect)
 
   return (
     <article className="settings-card settings-switch-card">
@@ -158,20 +103,14 @@ function SpeechChoice({ title, hint, options, value, onSelect }) {
           <h4>{title}</h4>
           <p>{hint}</p>
         </div>
-        <div className="segmented-tabs settings-segment" role="group" aria-label={title}>
-          {options.map((choice) => (
-            <button
-              type="button"
-              key={choice}
-              disabled={saving || options.length === 1}
-              aria-pressed={value === choice}
-              data-state={value === choice ? 'active' : 'inactive'}
-              onClick={() => void select(choice)}
-            >
-              {choice}
-            </button>
-          ))}
-        </div>
+        <Choice
+          segmented
+          label={title}
+          value={value}
+          options={options.map((choice) => ({ value: choice, label: String(choice) }))}
+          disabled={saving}
+          onChange={select}
+        />
       </div>
       {problem && (
         <p className="settings-error" role="alert">
@@ -187,29 +126,15 @@ function SpeechChoice({ title, hint, options, value, onSelect }) {
  * @param {{ settings: import('../../../../shared/contracts/settings.js').GlobalSettings | null, client: import('../../backend/client.js').BackendClient }} props 全局设置与后端客户端。
  * @returns {import('react').ReactElement | null} 语音合成设置视图。
  */
-export function SpeechSettings({ settings, client }) {
+export function SpeechSettings({ settings, client, flow }) {
   const speech = settings?.speech
-  const [speed, setSpeed] = useState(() => speech?.speed ?? DEFAULT_SPEECH_SPEED)
-  const [pauseSeconds, setPauseSeconds] = useState(
-    () => (speech?.sentencePauseMs ?? DEFAULT_SPEECH_PAUSE_MS) / 1000
+  const speed = useSettingDraft(speech?.speed ?? DEFAULT_SPEECH_SPEED, (value) =>
+    flow.saveSpeechSetting('speed', roundTwoDecimals(value))
   )
-  const [resettingField, setResettingField] = useState(null)
-  const [problems, setProblems] = useState({ speed: null, pause: null })
-  const pendingSpeedRef = useRef(0)
-  const pendingPauseRef = useRef(0)
-  const speedReqRef = useRef(0)
-  const pauseReqRef = useRef(0)
-
-  useEffect(() => {
-    if (speech?.speed !== undefined && pendingSpeedRef.current === 0) setSpeed(speech.speed)
-  }, [speech?.speed])
-
-  useEffect(() => {
-    if (speech?.sentencePauseMs !== undefined && pendingPauseRef.current === 0) {
-      setPauseSeconds(speech.sentencePauseMs / 1000)
-    }
-  }, [speech?.sentencePauseMs])
-
+  const pause = useSettingDraft(
+    (speech?.sentencePauseMs ?? DEFAULT_SPEECH_PAUSE_MS) / 1000,
+    (value) => flow.saveSpeechSetting('sentencePauseMs', Math.round(value * 1000))
+  )
   if (!speech) return null
 
   const startup = settings.speechStartup
@@ -238,47 +163,6 @@ export function SpeechSettings({ settings, client }) {
     return client.settings.update({ speechStartup: { maxResidentModels } })
   }
 
-  async function saveSpeed(nextValue, isReset = false) {
-    const rounded = roundTwoDecimals(nextValue)
-    const requestId = ++speedReqRef.current
-    pendingSpeedRef.current += 1
-    setSpeed(rounded)
-    if (isReset) setResettingField('speed')
-    setProblems((current) => ({ ...current, speed: null }))
-    try {
-      await client.settings.update({ speech: { speed: rounded } })
-    } catch (error) {
-      if (speedReqRef.current === requestId) {
-        setSpeed(speech.speed)
-        setProblems((current) => ({ ...current, speed: error.message }))
-      }
-    } finally {
-      pendingSpeedRef.current = Math.max(0, pendingSpeedRef.current - 1)
-      if (isReset) setResettingField((current) => (current === 'speed' ? null : current))
-    }
-  }
-
-  async function savePause(nextSeconds, isReset = false) {
-    const roundedMs = Math.round(nextSeconds * 1000)
-    const roundedSeconds = roundedMs / 1000
-    const requestId = ++pauseReqRef.current
-    pendingPauseRef.current += 1
-    setPauseSeconds(roundedSeconds)
-    if (isReset) setResettingField('pause')
-    setProblems((current) => ({ ...current, pause: null }))
-    try {
-      await client.settings.update({ speech: { sentencePauseMs: roundedMs } })
-    } catch (error) {
-      if (pauseReqRef.current === requestId) {
-        setPauseSeconds(speech.sentencePauseMs / 1000)
-        setProblems((current) => ({ ...current, pause: error.message }))
-      }
-    } finally {
-      pendingPauseRef.current = Math.max(0, pendingPauseRef.current - 1)
-      if (isReset) setResettingField((current) => (current === 'pause' ? null : current))
-    }
-  }
-
   return (
     <>
       <section aria-label="朗读与合成">
@@ -287,7 +171,7 @@ export function SpeechSettings({ settings, client }) {
           <SpeechSliderCard
             title="回复语速"
             description="用于单人对话和小剧场"
-            value={speed}
+            value={speed.value}
             defaultValue={DEFAULT_SPEECH_SPEED}
             min={SPEECH_SPEED_MIN}
             max={SPEECH_SPEED_MAX}
@@ -295,16 +179,16 @@ export function SpeechSettings({ settings, client }) {
             formatValue={(value) => `${value.toFixed(2)}×`}
             resetLabel="恢复默认语速"
             defaultHint={`恢复默认（${DEFAULT_SPEECH_SPEED.toFixed(2)}×）`}
-            resetting={resettingField === 'speed'}
-            problem={problems.speed}
-            onChange={setSpeed}
-            onCommit={(next) => void saveSpeed(next)}
-            onReset={() => void saveSpeed(DEFAULT_SPEECH_SPEED, true)}
+            resetting={speed.resetting}
+            problem={speed.problem}
+            onChange={speed.change}
+            onCommit={(next) => void speed.commit(next)}
+            onReset={() => void speed.commit(DEFAULT_SPEECH_SPEED, true)}
           />
           <SpeechSliderCard
             title="句间停顿"
             description="调整语音片段之间的停顿时长"
-            value={pauseSeconds}
+            value={pause.value}
             defaultValue={defaultPauseSeconds}
             min={SPEECH_PAUSE_MIN_S}
             max={SPEECH_PAUSE_MAX_S}
@@ -312,11 +196,11 @@ export function SpeechSettings({ settings, client }) {
             formatValue={(value) => `${value.toFixed(2)} 秒`}
             resetLabel="恢复默认句间停顿"
             defaultHint={`恢复默认（${defaultPauseSeconds.toFixed(2)} 秒）`}
-            resetting={resettingField === 'pause'}
-            problem={problems.pause}
-            onChange={setPauseSeconds}
-            onCommit={(next) => void savePause(next)}
-            onReset={() => void savePause(defaultPauseSeconds, true)}
+            resetting={pause.resetting}
+            problem={pause.problem}
+            onChange={pause.change}
+            onCommit={(next) => void pause.commit(next)}
+            onReset={() => void pause.commit(defaultPauseSeconds, true)}
           />
           <SpeechChoice
             title="语音采样步数"
@@ -335,7 +219,7 @@ export function SpeechSettings({ settings, client }) {
         <section aria-label="引擎与性能">
           <h3>引擎与性能</h3>
           <div className="settings-stack">
-            <SpeechSwitchCard
+            <SwitchSetting
               checked={Boolean(startup.warmupOnStartup)}
               disabled={!startup}
               title="启动时预热语音"

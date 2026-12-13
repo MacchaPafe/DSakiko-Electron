@@ -177,6 +177,11 @@ export class Settings {
     return this.bus.subscribe('settings', listener, await this.get())
   }
 
+  /** 仅通知目录失效。首次订阅和重连同样触发一次，凭据不进入事件。 */
+  observeConnections(listener) {
+    return this.bus.subscribe('connections', listener, {})
+  }
+
   /** 自动语音只适用于仍与下载意图一致的用户偏好版本。 */
   async voicePreference() {
     const state = await this.state()
@@ -551,6 +556,7 @@ export class Settings {
       await writeJson(this.file, state)
       if (ticket) this.vertexDrafts.discard(ticket)
       this.bus.emit('settings', state.settings)
+      this.bus.emit('connections', {})
       return copy(next)
     })
   }
@@ -708,6 +714,7 @@ export class Settings {
       }
       await writeJson(this.file, state)
       this.bus.emit('settings', state.settings)
+      this.bus.emit('connections', {})
     })
   }
 
@@ -734,6 +741,7 @@ export class Settings {
       state.connectionOrder = copy(connectionIds)
       await writeJson(this.file, state)
       this.bus.emit('settings', state.settings)
+      this.bus.emit('connections', {})
       return connectionIds.map((id) => copy(state.connections[id]))
     })
   }

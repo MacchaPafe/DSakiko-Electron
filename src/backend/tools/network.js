@@ -1,23 +1,14 @@
-import { requireValue, failure } from '../core/support.js'
+import { readLimitedBytes } from '../core/read-limited.js'
+import { failure } from '../core/support.js'
 
 /** 在同一大小限制内读取成功和错误响应，避免信任远端声明的长度。 */
 async function readBoundedJson(response, signal) {
-  const reader = response.body.getReader()
-  const chunks = []
-  let length = 0
-  try {
-    while (true) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      if (done) break
-      length += value.byteLength
-      requireValue(length <= 2 * 1024 * 1024, 'tool_response_too_large')
-      chunks.push(Buffer.from(value))
-    }
-  } finally {
-    await reader.cancel().catch(() => {})
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  const bytes = await readLimitedBytes(response, {
+    limit: 2 * 1024 * 1024,
+    code: 'tool_response_too_large',
+    signal
+  })
+  return JSON.parse(bytes.toString('utf8'))
 }
 
 /**

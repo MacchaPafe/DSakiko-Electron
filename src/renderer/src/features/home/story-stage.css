@@ -255,8 +255,6 @@
   --popover-foreground: var(--foreground);
   --accent-foreground: var(--foreground);
   --ring: var(--ice);
-  --tool-switch-track: var(--border);
-  --tool-switch-thumb: var(--primary-foreground);
   border-radius: 24px;
   padding-inline: 18px;
   border-color: #83869f;

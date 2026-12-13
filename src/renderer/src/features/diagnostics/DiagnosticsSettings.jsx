@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { SwitchSetting } from '../settings/SwitchSetting.jsx'
+import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
 import { ScenarioCatalog } from './ScenarioCatalog.jsx'
@@ -27,9 +28,6 @@ export function DiagnosticsSettings({
   onOpenChat,
   realScenarios
 }) {
-  const enabledSwitchId = useId()
-  const summarySwitchId = useId()
-  const paletteSwitchId = useId()
   const [diagState, setDiagState] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -77,39 +75,15 @@ export function DiagnosticsSettings({
     }
   }
 
-  async function handleToggleEnabled(nextChecked) {
+  async function savePreference(patch) {
     setError('')
     setNotice('')
     setBusy(true)
     try {
-      await client.settings.update({ diagnostics: { enabled: nextChecked } })
+      await client.settings.update({ diagnostics: patch })
       await refreshState()
-    } catch (failure) {
-      setError(failure.message)
     } finally {
       setBusy(false)
-    }
-  }
-
-  async function handleToggleSummary(nextChecked) {
-    setError('')
-    setBusy(true)
-    try {
-      await client.settings.update({ diagnostics: { showUsageSummary: nextChecked } })
-      await refreshState()
-    } catch (failure) {
-      setError(failure.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleTogglePalette(checked) {
-    setError('')
-    try {
-      await client.settings.update({ diagnostics: { commandPalette: checked } })
-    } catch (failure) {
-      setError(failure.message)
     }
   }
 
@@ -197,55 +171,29 @@ export function DiagnosticsSettings({
       <section aria-label="开发者模式开关">
         <h3>开发者模式</h3>
         <div className="settings-stack">
-          <article className="settings-card settings-switch-card">
-            <div className="settings-switch-row">
-              <div className="settings-switch-copy">
-                <label className="settings-switch-title" htmlFor={enabledSwitchId}>
-                  启用开发者诊断模式
-                </label>
-                <p>
-                  开启后可以测试缓存率、查看工具运行情况、检查模型能否使用工具等。
-                  {diagState?.envOverride ? '（当前运行由环境变量强制开启）' : ''}
-                </p>
-              </div>
-              <Switch
-                id={enabledSwitchId}
-                checked={persistedEnabled}
-                disabled={busy}
-                onCheckedChange={handleToggleEnabled}
-              />
-            </div>
-          </article>
-          <article className="settings-card settings-switch-card">
-            <div className="settings-switch-row">
-              <label className="settings-switch-title" htmlFor={paletteSwitchId}>
-                启用输入框 $ 开发者命令
-              </label>
-              <Switch
-                id={paletteSwitchId}
-                checked={settings?.diagnostics?.commandPalette !== false}
-                disabled={busy}
-                onCheckedChange={handleTogglePalette}
-              />
-            </div>
-          </article>
-
-          <article className="settings-card settings-switch-card">
-            <div className="settings-switch-row">
-              <div className="settings-switch-copy">
-                <label className="settings-switch-title" htmlFor={summarySwitchId}>
-                  显示对话缓存率
-                </label>
-                <p>在回复下方显示回复的缓存命中率、输出 Token 与生成次数。</p>
-              </div>
-              <Switch
-                id={summarySwitchId}
-                checked={showUsageSummary}
-                disabled={busy}
-                onCheckedChange={handleToggleSummary}
-              />
-            </div>
-          </article>
+          <SwitchSetting
+            title="启用开发者诊断模式"
+            hint={
+              '开启后可以测试缓存率、查看工具运行情况、检查模型能否使用工具等。' +
+              (diagState?.envOverride ? '（当前运行由环境变量强制开启）' : '')
+            }
+            checked={persistedEnabled}
+            disabled={busy}
+            onChange={(enabled) => savePreference({ enabled })}
+          />
+          <SwitchSetting
+            title="启用输入框 $ 开发者命令"
+            checked={settings?.diagnostics?.commandPalette !== false}
+            disabled={busy}
+            onChange={(commandPalette) => savePreference({ commandPalette })}
+          />
+          <SwitchSetting
+            title="显示对话缓存率"
+            hint="在回复下方显示回复的缓存命中率、输出 Token 与生成次数。"
+            checked={showUsageSummary}
+            disabled={busy}
+            onChange={(showUsageSummary) => savePreference({ showUsageSummary })}
+          />
         </div>
       </section>
 

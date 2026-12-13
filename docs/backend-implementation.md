@@ -20,6 +20,14 @@
 
 宿主分别注入 `appDataRoot`、`resourceLibraryRoot` 和 `cacheRoot`。应用数据保存设置、聊天文本、图片与资源登记，资源库保存模型及音频，缓存保存临时材料、日志和 Chromium 会话数据。三个环境变量分别为 `DSAKIKO_DATA_DIR`、`DSAKIKO_RESOURCE_LIBRARY_DIR`、`DSAKIKO_CACHE_DIR`；Python 解释器仍使用 `DSAKIKO_PYTHON`。旧 `DSAKIKO_RESOURCE_ROOT` 已停用。具体布局与兼容限制见[数据目录设计](data-directories-and-resources.md)。
 
+## 首轮受理与索引通知
+
+`createChatWithTurn` 先按请求 ID 查存档，重试时复用已受理的结果。全新对话直接构造私有状态，跳过旧存档的恢复、迁移和中断处理。首轮校验、演出序列和资源引用准备完成后，才把含首轮和请求回执的候选存档交给 `ChatStore.save`。准备或写入失败时释放临时资源，其他客户端看不到空对话。
+
+`ChatStore.save(snapshot, { onCommitted })` 在存档和索引写入成功后、索引通知前，持有 `index` 队列锁同步调用一次 `onCommitted(saved)`。受理方在这里接收递增版本后的存档，绑定轮次、执行状态与交互组，首次受理还要将状态登记到 `states`。索引通知仍由 ChatStore 发出。拿到新对话 ID 的客户端此时可以订阅同一轮任务。更早开始的 `loadState` 从存储返回时也要复查 `states`，复用已登记的状态并释放多余的资源引用。
+
+回调只允许短小、不会抛错的同步内存操作。禁止直接或间接重入 ChatStore、等待其他锁、做 I/O、发布事件或返回 Promise。需要异步处理的工作放到 `await save(...)` 返回后，例如发布会话更新和启动生成。回调出错时磁盘已经提交，存储层记录维护异常，不能将其当作写入失败重试。受理成功只保证请求已经保存，模型生成仍可能失败或被停止。
+
 ## 已实现
 
 | 模块                        | 当前行为                                                                                                                                                                                                                                                      |
@@ -93,15 +101,15 @@ Models.dev 是社区维护的开源模型元数据目录，提供网站和公开
 
 Agent 向 AI SDK 传入独立的 system、messages 和 tools，SDK 再转换为各供应商的报文。以下是 SDK 层的语义顺序，不保证各协议使用相同的 HTTP 字段名。
 
-| 组成                                       | 实际内容与来源                                                                                                                                                                          | 当前是否随历史累计                                             |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| system                                     | 固定 system.njk：角色扮演原则、上下文标签约定、工具使用和最终 JSON 输出要求。不包含具体角色描述。                                                                                       | 每次发送同一份。                                               |
-| messages 中的人物资料 user 消息            | character_context：参与角色的名称、全部形态的名称与描述、用户人格名称与描述。先按历史 Turn 的人物快照恢复；与上一次资料不同才插入更新，当前资料也会在本轮输入前核对并补入。             | 只保留必要的版本变化；仅切形态且完整人物资料没变时不重复插入。 |
-| messages 中的历史                          | 有效累计摘要，以及之后的完整 Turn；没有摘要时为全部历史。user 包括手动输入、提醒或异步结果；assistant 包括台词、工具调用和符合回传规则的推理／协议块；tool 包括调用身份与完整 outcome。 | 是，受摘要投影和协议有效性限制。                               |
-| messages 中的本轮输入                      | 手动输入文字与图片；或带 scheduled_reminder / async_tool_results 标签的内部输入；小剧场无手动文本时为“请按当前情景开始角色对话。”。                                                     | 受理后保存业务输入；小剧场启动提示在请求构建时生成。           |
-| runtime_controls                           | 按项继承模式、角色与署名、演出目录、工具权限、工作文件、语言与输出格式。情景与当轮背景进入 turn_context。                                                                | 随本轮输入位置记录并按原文回放。                               |
-| tools                                      | 全部内置工具的名称、说明及 JSON 参数 Schema，独立于消息数组。工具执行函数不发送给模型。                                                                                                 | 每步发送本轮固定集合，不逐轮叠加旧定义。                       |
-| 请求参数                                   | 模型、输出上限、推理设置、采样参数、超时等；不是普通聊天消息。                                                                                                                          | 本轮固定。输出预留参与预算，超时等参数本身不作为文本计数。     |
+| 组成                            | 实际内容与来源                                                                                                                                                                          | 当前是否随历史累计                                             |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| system                          | 固定 system.njk：角色扮演原则、上下文标签约定、工具使用和最终 JSON 输出要求。不包含具体角色描述。                                                                                       | 每次发送同一份。                                               |
+| messages 中的人物资料 user 消息 | character_context：参与角色的名称、全部形态的名称与描述、用户人格名称与描述。先按历史 Turn 的人物快照恢复；与上一次资料不同才插入更新，当前资料也会在本轮输入前核对并补入。             | 只保留必要的版本变化；仅切形态且完整人物资料没变时不重复插入。 |
+| messages 中的历史               | 有效累计摘要，以及之后的完整 Turn；没有摘要时为全部历史。user 包括手动输入、提醒或异步结果；assistant 包括台词、工具调用和符合回传规则的推理／协议块；tool 包括调用身份与完整 outcome。 | 是，受摘要投影和协议有效性限制。                               |
+| messages 中的本轮输入           | 手动输入文字与图片；或带 scheduled_reminder / async_tool_results 标签的内部输入；小剧场无手动文本时为“请按当前情景开始角色对话。”。                                                     | 受理后保存业务输入；小剧场启动提示在请求构建时生成。           |
+| runtime_controls                | 按项继承模式、角色与署名、演出目录、工具权限、工作文件、语言与输出格式。情景与当轮背景进入 turn_context。                                                                               | 随本轮输入位置记录并按原文回放。                               |
+| tools                           | 全部内置工具的名称、说明及 JSON 参数 Schema，独立于消息数组。工具执行函数不发送给模型。                                                                                                 | 每步发送本轮固定集合，不逐轮叠加旧定义。                       |
+| 请求参数                        | 模型、输出上限、推理设置、采样参数、超时等；不是普通聊天消息。                                                                                                                          | 本轮固定。输出预留参与预算，超时等参数本身不作为文本计数。     |
 
 人物资料未变化、已有累计摘要时，首个模型请求可表示为：
 
@@ -166,7 +174,12 @@ playback.follow(snapshot.presentation.sequenceId)
 
 // requestId 在同一次业务发送重试时复用。只有受理成功才退出本地回放。
 const requestId = crypto.randomUUID()
-await playback.createTurn(chatId, { text: '你好', attachments: [] }, { requestId })
+await playback.createTurn(
+  chatId,
+  { text: '你好', attachments: [] },
+  { requestId },
+  snapshot.history.hash
+)
 
 const materials = await client.conversations.getReplayMaterials(chatId, {
   kind: 'turn',
@@ -187,6 +200,7 @@ WebUI 使用同一个 `createBackendClient({ baseUrl, token })`，不依赖 `win
 直接调用通常不需要关心传输身份。需要恢复一个结果不确定的非 Turn 命令时，显式保存 `call` 的 requestId：
 
 ```js
+const commandId = client.createCommandId()
 await client.call(
   'interactions',
   'complete',
@@ -195,7 +209,11 @@ await client.call(
 )
 ```
 
-这里 `commandId` 是传输命令身份；`interactionId` 是问题身份，两者用途不同。HTTP 写命令缓存同 ID/材料的结果，异材料拒绝；缓存仅在一次后端运行期内有效，上限 10000 条，满后明确拒绝，不悄悄淘汰后重放副作用。Turn 另有随 Chat 保存的受理记录，重启、重生成或截断历史后相同业务请求也不重新执行。取消 fetch/订阅只取消客户端等待，停止业务须显式 `stopTurn`。
+这里 `commandId` 由当前客户端分配，只有同一次命令的结果不确定时才复用。`interactionId` 标识用户正在回答的问题。取消 fetch 或订阅只取消客户端等待，停止业务须显式调用 `stopTurn`。
+
+第一次写入前，客户端通过已鉴权的 `POST /api/v1/command-session` 取得会话号。并发首写共享这一次握手。后续写请求携带 `commandSession`、`sequence`、`requestId` 和 `acknowledgedThrough`。普通读取也可捎带确认，不分配序号。序号在单个命令会话内唯一，诊断用的 `sessionId` 不参与鉴权或去重。旧版只传 `requestId` 的写请求不能继续使用。当前服务只有一个宿主 Bearer 凭据，命令会话还绑定页面来源。将来接入设备凭据时必须同时绑定已验证的设备身份。
+
+窗口大小、清理和刷新语义见[多客户端并发设计](multi-client-concurrency.md#响应丢了还能不能再发一次)。`command_capacity` 表示暂时没有受理容量。`command_expired`、`command_result_expired`、`command_session_expired` 均要核对最新业务状态，不能自动作为新命令重发。
 
 上传字节使用 `client.assets.upload({ name, mediaType, base64, purpose })`，请求 JSON 上限 8 MiB。`purpose` 必须是已支持的用途，如 `chat-image`、`avatar`、`audio` 或 `model`；不接受目录类别或本机路径。大权重使用 `dsakikoHost.importFiles({ purpose: 'model' })`。模型目录可使用 `{ purpose: 'live2d', directory: true, entry: 'model.model3.json' }` 整包复制，保留包内相对结构；这不包含 ZIP 解包与角色模型配置生成。读取资源使用 `client.assets.access(asset)`，当前地址有效 5 分钟，不持久化 URL。模型包成员可在该地址附加 `file` 查询参数，值为经 URL 编码的包内相对路径；后端校验实际路径仍在包内。
 

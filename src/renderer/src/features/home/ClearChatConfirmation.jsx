@@ -6,7 +6,15 @@ import { usePopoverAbove } from '../../components/ui/use-command-palette.js'
  * @param {{anchor: import('react').RefObject<HTMLElement>, intent: {option: import('./chat-commands.js').ChatCommand, error?: string}|null, pending: boolean, onConfirm: () => void, onCancel: () => void, onDismiss: () => void}} props 已锁定对话和轮数的清空请求。
  * @returns {import('react').ReactElement} 输入框上方的清空确认面板。
  */
-export function ClearChatConfirmation({ anchor, intent, pending, onConfirm, onCancel, onDismiss }) {
+export function ClearChatConfirmation({
+  anchor,
+  intent,
+  pending,
+  changed,
+  onConfirm,
+  onCancel,
+  onDismiss
+}) {
   const popover = useRef(null)
   const confirm = useRef(null)
   const title = useId()
@@ -60,7 +68,7 @@ export function ClearChatConfirmation({ anchor, intent, pending, onConfirm, onCa
               disabled={pending}
               onClick={onConfirm}
             >
-              {pending ? '正在清空…' : '清空对话'}
+              {pending ? '正在清空…' : changed ? '查看更新后的范围' : '清空对话'}
             </Button>
           </div>
         </>

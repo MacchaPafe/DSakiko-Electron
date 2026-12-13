@@ -31,7 +31,7 @@
 
 /**
  * @typedef {{ status: 'loaded', chat: import('./conversation.js').Chat, warnings: ArchiveWarning[] }
- *   | { status: 'missing' } | { status: 'corrupt', recovery: CorruptArchive }} ChatLoadResult
+ *   | { status: 'missing', deleted?:boolean } | { status: 'corrupt', recovery: CorruptArchive }} ChatLoadResult
  */
 
 export {}

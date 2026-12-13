@@ -1,3 +1,4 @@
+import { readLimitedBytes } from '../core/read-limited.js'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { failure, requireValue } from '../core/support.js'
@@ -84,20 +85,20 @@ export class BackgroundSource {
       const total = response.headers.get('content-encoding')
         ? 0
         : Number(response.headers.get('content-length')) || 0
-      const chunks = []
-      let completed = 0
-      for await (const chunk of response.body) {
-        completed += chunk.length
-        requireValue(completed <= limit, 'background_too_large', '图片或目录超过大小限制。')
-        chunks.push(chunk)
-        progress?.({ completed, total })
-      }
+      const bytes = await readLimitedBytes(response, {
+        limit,
+        code: 'background_too_large',
+        message: '图片或目录超过大小限制。',
+        signal: requestSignal,
+        onProgress: (completed) => progress?.({ completed, total })
+      })
+      const completed = bytes.length
       requireValue(
         completed && (!total || total === completed),
         'background_incomplete',
         '背景资源不完整，请重试。'
       )
-      return Buffer.concat(chunks)
+      return bytes
     } catch (error) {
       if (error.problem || signal?.aborted) throw error
       throw failure('background_network', '背景资源连接失败或超时，请重试。')

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useModalDialog } from '../components/ui/use-modal-dialog.js'
+import { useState } from 'react'
 import { X, FolderOpen, UserRound, Check, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/fields'
@@ -11,21 +12,9 @@ import { selectPersonaCharacter } from '../features/personas/source.js'
  * @returns {import('react').ReactElement} 模态框。
  */
 export function Modal({ title, children, onClose, wide = false }) {
-  const ref = useRef(null)
-  useEffect(() => {
-    ref.current.showModal()
-  }, [])
-  function cancel(event) {
-    event.preventDefault()
-    onClose()
-  }
+  const dialog = useModalDialog(onClose)
   return (
-    <dialog
-      ref={ref}
-      className={`modal ${wide ? 'modal-wide' : ''}`}
-      onCancel={cancel}
-      aria-label={title}
-    >
+    <dialog {...dialog} className={`modal ${wide ? 'modal-wide' : ''}`} aria-label={title}>
       <header className="modal-header">
         <h2>{title}</h2>
         <Button variant="ghost" size="icon" onClick={onClose} aria-label="关闭">

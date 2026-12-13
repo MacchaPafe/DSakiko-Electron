@@ -1,3 +1,4 @@
+import { useModalDialog } from '../../components/ui/use-modal-dialog.js'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpenText,
@@ -183,7 +184,7 @@ export function StoryCaption({ state, chat, subtitles, manual, advance }) {
 
 /** @param {object} props 正式存档、角色目录与独立语音试听。 @returns {import('react').ReactElement} 覆盖舞台的只读剧情记录。 */
 export function StoryLog({ snapshot, characters, now, onClose, play, onReplayTurn }) {
-  const dialog = useRef(null)
+  const dialog = useModalDialog(onClose)
   const list = useRef(null)
   const request = useRef(null)
   const [playing, setPlaying] = useState(null)
@@ -193,7 +194,6 @@ export function StoryLog({ snapshot, characters, now, onClose, play, onReplayTur
     [snapshot, now, characters]
   )
   useLayoutEffect(() => {
-    dialog.current.showModal()
     list.current.scrollTop = list.current.scrollHeight
   }, [])
   useEffect(() => () => request.current?.abort(), [])
@@ -213,7 +213,7 @@ export function StoryLog({ snapshot, characters, now, onClose, play, onReplayTur
     })
   }
   return (
-    <dialog ref={dialog} className="story-log" aria-label="剧情记录">
+    <dialog {...dialog} className="story-log" aria-label="剧情记录">
       <button className="story-log-close" aria-label="关闭剧情记录" onClick={onClose} autoFocus>
         <X />
       </button>

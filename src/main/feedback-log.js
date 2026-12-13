@@ -231,7 +231,7 @@ export class FeedbackLog {
     this.general.append({ time: new Date(this.now()).toISOString(), ...record })
   }
 
-  fault(error, { source, operation, operationId, notify = false, durationMs, level }) {
+  fault(error, { source, operation, operationId, origin, notify = false, durationMs, level }) {
     const known = error && typeof error === 'object' && this.seen.get(error)
     if (known) {
       if (notify && known.publishedCount !== known.count) this.publish(known)
@@ -278,6 +278,7 @@ export class FeedbackLog {
         source,
         operation,
         operationId,
+        origin,
         event: 'failed',
         errorId: group.id,
         durationMs,

@@ -16,6 +16,11 @@ export function useComposerCommands({ state, flow, options, diagnosticOptions, i
   const query = diagnosticQuery ?? (available ? slashCommandQuery(state.draft) : null)
   const pending = running?.target === state.target
   const intent = confirmation?.target === state.target ? confirmation : null
+  const currentClear =
+    intent?.option.id === 'clr' ? options.find((item) => item.id === 'clr') : null
+  const changed =
+    intent?.option.id === 'clr' &&
+    JSON.stringify(intent.range) !== JSON.stringify(state.snapshot?.history?.turns)
   const open = query !== null && openFor === state.target && !intent && !pending
 
   function show() {
@@ -33,6 +38,16 @@ export function useComposerCommands({ state, flow, options, diagnosticOptions, i
 
   async function run(request) {
     if (pending || flow.getSnapshot().target !== request.target) return
+    if (changed && request === intent) {
+      if (!currentClear) return cancel()
+      setConfirmation({
+        ...request,
+        option: currentClear,
+        range: state.snapshot?.history?.turns,
+        error: '对话已变化，请核对更新后的清空范围。'
+      })
+      return
+    }
     setRunning(request)
     try {
       await request.option.run()
@@ -56,7 +71,13 @@ export function useComposerCommands({ state, flow, options, diagnosticOptions, i
     const session = flow.input()
     if (pending || flow.getSnapshot().target !== state.target || session.text !== state.draft)
       return
-    const request = { target: state.target, session, text: session.text, option }
+    const request = {
+      target: state.target,
+      session,
+      text: session.text,
+      option,
+      range: state.snapshot?.history?.turns
+    }
     dismiss()
     if (option.confirm) setConfirmation(request)
     else void run(request)
@@ -94,7 +115,8 @@ export function useComposerCommands({ state, flow, options, diagnosticOptions, i
     mode: query !== null,
     diagnosticMode: diagnosticQuery !== null,
     pending,
-    intent,
+    changed,
+    intent: intent?.option.id === 'clr' && !currentClear ? null : intent,
     show,
     dismiss,
     submit,

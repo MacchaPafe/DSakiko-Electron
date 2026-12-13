@@ -256,6 +256,7 @@
 
 /**
  * @typedef {object} ConversationSnapshot
+ * @property {{hash:string,turns:string[]}} history 点击发送时的内容摘要，以及逐轮核对移除范围的依据。
  * @property {Chat} chat 只读权威内容，保存失败时可包含尚未落盘的内容。
  * @property {number} revision 运行态观察版本，与 chat.revision 分开。
  * @property {'idle' | 'generating' | 'presenting' | 'compressing'} activity 当前活动。

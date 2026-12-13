@@ -4,7 +4,7 @@ import Markdown from 'react-markdown'
 import { WebLink } from '../home/DialogueMarkdown.jsx'
 import { formatUpdateStatus } from './update-status.js'
 import { Button } from '../../components/ui/button.jsx'
-import { Switch } from '../../components/ui/switch.jsx'
+import { SwitchSetting } from './SwitchSetting.jsx'
 import { desktopHost } from '../../host/desktop.js'
 import { acceptsPrereleases } from '../../../../shared/contracts/downloads.js'
 
@@ -58,11 +58,8 @@ export function ApplicationUpdate({
 }) {
   const { update, readError } = updateState
   const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
   const [versionClicks, setVersionClicks] = useState(0)
   const [unlockHint, setUnlockHint] = useState('')
-  const prereleaseSwitchId = useId()
-  const prereleaseHintId = `${prereleaseSwitchId}-hint`
   const section = useRef(null)
 
   useEffect(() => {
@@ -84,17 +81,8 @@ export function ApplicationUpdate({
     }
   }
 
-  async function handleTogglePrerelease(nextChecked) {
-    setError('')
-    setSaving(true)
-    try {
-      // 仅持久化预发布偏好，避免切换开关时打断界面，由用户主动点击“检查更新”后再查询。
-      await client.settings.update({ downloads: { prerelease: nextChecked } })
-    } catch (failure) {
-      setError(failure.message)
-    } finally {
-      setSaving(false)
-    }
+  function handleTogglePrerelease(prerelease) {
+    return client.settings.update({ downloads: { prerelease } })
   }
 
   function handleCheckUpdate() {
@@ -179,25 +167,13 @@ export function ApplicationUpdate({
           )}
         </article>
 
-        <article className="settings-card settings-switch-card">
-          <div className="settings-switch-row">
-            <div className="settings-switch-copy">
-              <label className="settings-switch-title" htmlFor={prereleaseSwitchId}>
-                使用预发布版本
-              </label>
-              <p id={prereleaseHintId}>
-                开启后可在检查更新时获取测试版，提前体验新功能，但稳定性可能不如正式版。
-              </p>
-            </div>
-            <Switch
-              id={prereleaseSwitchId}
-              checked={prerelease}
-              aria-describedby={prereleaseHintId}
-              disabled={!preferences || saving}
-              onCheckedChange={handleTogglePrerelease}
-            />
-          </div>
-        </article>
+        <SwitchSetting
+          title="使用预发布版本"
+          hint="开启后可在检查更新时获取测试版，提前体验新功能，但稳定性可能不如正式版。"
+          checked={prerelease}
+          disabled={!preferences}
+          onChange={handleTogglePrerelease}
+        />
       </div>
     </section>
   )

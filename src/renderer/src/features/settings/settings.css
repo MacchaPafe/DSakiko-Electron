@@ -406,9 +406,10 @@
 .settings-segment > button[data-state='active'] {
   font-weight: 600;
 }
-.settings-segment > button:only-child:disabled {
+.settings-segment .choice-single {
+  padding: 4px var(--tab-padding);
   color: var(--muted-foreground);
-  box-shadow: none;
+  font-size: var(--tab-font-size);
 }
 .settings-speech-header {
   display: flex;
@@ -668,8 +669,19 @@
 }
 .settings-form-footer {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   justify-content: flex-end;
+}
+.settings-form-footer .settings-segment {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.settings-form-footer .settings-segment button,
+.settings-form-footer .choice-single {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .settings-form-footer select {
   width: auto;

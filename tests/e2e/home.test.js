@@ -993,12 +993,21 @@ async function verifyHistory(page, application, backend, selected) {
   await replayLine.waitFor()
   await verifyStoryAudio(page, lines[0].text)
   await verifyHistoryActions(page, backend, copyId)
+  const composer = page.getByRole('textbox', { name: '消息', exact: true })
+  await composer.fill('删除之前的草稿')
   await backend.conversations.deleteChat(copyId)
+  await page.getByText(/已删除 · 查看未发送草稿/).click()
+  expect(await composer.inputValue()).not.toContain('删除之前的草稿')
+  await composer.fill('当前聊天草稿')
+  await page.getByRole('button', { name: '追加到当前输入框' }).click()
+  await expect.poll(() => composer.inputValue()).toBe('当前聊天草稿\n删除之前的草稿')
   await application.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0].setSize(1440, 1024)
   })
   await page.reload()
   await expect.poll(() => page.locator('.home-chat-row').count()).toBe(1)
+  await expect.poll(() => composer.inputValue()).toBe('当前聊天草稿\n删除之前的草稿')
+  await composer.fill('')
 }
 
 async function cancelTheatreFilePicker(page, dialog) {
@@ -1652,10 +1661,8 @@ app.on('window-all-closed', () => app.quit())`
         expect(await backend.settings.get('speechStartup.warmupOnStartup')).toBe(enabled)
       }
       const precisionGroup = engineSection.getByRole('group', { name: '语音推理精度' })
-      const fp32 = precisionGroup.getByRole('button', { name: 'FP32', exact: true })
-      expect(await fp32.isDisabled()).toBe(true)
-      expect(await fp32.getAttribute('aria-pressed')).toBe('true')
-      expect(await precisionGroup.getByRole('button', { name: 'FP16' }).count()).toBe(0)
+      expect(await precisionGroup.innerText()).toBe('FP32')
+      expect(await precisionGroup.getByRole('button').count()).toBe(0)
       await backend.settings.set('speechStartup.gptSovits.device', 'cuda')
       for (const [label, precision] of [
         ['FP16', 'float16'],
@@ -1667,7 +1674,8 @@ app.on('window-all-closed', () => app.quit())`
           .toBe(precision)
       }
       await backend.settings.set('speechStartup.gptSovits.device', 'cpu')
-      await expect.poll(() => fp32.isDisabled()).toBe(true)
+      await expect.poll(() => precisionGroup.getByRole('button').count()).toBe(0)
+      expect(await precisionGroup.innerText()).toBe('FP32')
       const sampling = { topK: 7, topP: 0.9, temperature: 0.8, seed: 42, sampleSteps: 8 }
       await backend.settings.update({ speech: { sampling } })
       const stepsGroup = playbackSection.getByRole('group', { name: '语音采样步数' })
@@ -1786,6 +1794,16 @@ app.on('window-all-closed', () => app.quit())`
       await settings.getByRole('textbox', { name: '连接名称' }).fill('备用连接')
       await settings.getByLabel('API Key', { exact: true }).fill('dummy-key')
       await settings.getByLabel('模型 ID 1', { exact: true }).fill('alt-model')
+      const modelChoice = settings.getByRole('group', { name: '测试模型' })
+      await expect.poll(() => modelChoice.innerText()).toBe('alt-model')
+      await settings.getByRole('button', { name: '添加模型', exact: true }).click()
+      await settings.getByLabel('模型 ID 2', { exact: true }).fill('other-model')
+      const otherModel = modelChoice.getByRole('button', { name: 'other-model' })
+      await otherModel.focus()
+      await page.keyboard.press('Space')
+      await expect.poll(() => otherModel.getAttribute('aria-pressed')).toBe('true')
+      await settings.getByRole('button', { name: '移除模型 2', exact: true }).click()
+      await expect.poll(() => modelChoice.innerText()).toBe('alt-model')
       await settings.getByRole('button', { name: '保存连接', exact: true }).click()
       await settings.getByRole('heading', { name: '备用连接', exact: true }).waitFor()
       const altHandle = settings.getByRole('button', { name: '拖动排序：备用连接', exact: true })

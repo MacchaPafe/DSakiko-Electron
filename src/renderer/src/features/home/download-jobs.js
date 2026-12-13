@@ -21,17 +21,24 @@ function applyUpdate(items, event) {
 
 function useJobDetails(client, topic, open, revision) {
   const [items, setItems] = useState(null)
+  const [problem, setProblem] = useState(null)
   useEffect(() => {
     if (!open) return
-    return client.observe(topic, 'details', (event) => {
-      setItems((previous) => {
-        const updated = applyUpdate(previous ?? emptyItems, event)
-        if (topic === 'setup-jobs') return [...updated].sort((a, b) => b.expiresAt - a.expiresAt)
-        return updated
-      })
-    })
+    return client.observe(
+      topic,
+      'details',
+      (event) => {
+        setProblem(null)
+        setItems((previous) => {
+          const updated = applyUpdate(previous ?? emptyItems, event)
+          if (topic === 'setup-jobs') return [...updated].sort((a, b) => b.expiresAt - a.expiresAt)
+          return updated
+        })
+      },
+      { onProblem: (issue) => setProblem(issue.message) }
+    )
   }, [client, topic, open, revision])
-  return items
+  return { items, problem: open ? problem : null }
 }
 
 /**
@@ -43,7 +50,7 @@ export function useDownloadJobs(client, open) {
   const [pendingOutfits, setPendingOutfits] = useState(0)
   const [pendingBackgrounds, setPendingBackgrounds] = useState(0)
   const [pendingResources, setPendingResources] = useState(0)
-  const [error, setError] = useState(null)
+  const [connectionProblem, setError] = useState(null)
   const [revision, setRevision] = useState(0)
   const refresh = useCallback(() => setRevision((value) => value + 1), [])
   const outfits = useJobDetails(client, 'outfit-jobs', open.outfits, revision)
@@ -69,16 +76,17 @@ export function useDownloadJobs(client, open) {
       stopConnection()
     }
   }, [client])
+  const error = connectionProblem ?? outfits.problem ?? backgrounds.problem ?? resources.problem
   return {
-    outfits: outfits ?? emptyItems,
-    resources: resources ?? emptyItems,
-    backgrounds: backgrounds ?? emptyItems,
+    outfits: outfits.items ?? emptyItems,
+    resources: resources.items ?? emptyItems,
+    backgrounds: backgrounds.items ?? emptyItems,
     count: pendingOutfits + pendingResources + pendingBackgrounds,
     loading:
       !error &&
-      ((open.outfits && !outfits) ||
-        (open.resources && !resources) ||
-        (open.backgrounds && !backgrounds)),
+      ((open.outfits && !outfits.items) ||
+        (open.resources && !resources.items) ||
+        (open.backgrounds && !backgrounds.items)),
     error,
     refresh
   }

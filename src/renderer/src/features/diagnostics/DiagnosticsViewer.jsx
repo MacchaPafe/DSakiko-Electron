@@ -1,3 +1,5 @@
+import { useSaveAction } from '../../components/ui/use-save-action.js'
+import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { useCallback, useEffect, useState } from 'react'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import { Bug, Copy, Download, Trash2, X } from 'lucide-react'
@@ -103,6 +105,7 @@ export function ComposerDiagnosticsMenu({
   onOpenViewer
 }) {
   const [open, setOpen] = useState(false)
+  const capture = useSaveAction(onToggleCapture)
 
   function handleOpenViewer() {
     setOpen(false)
@@ -127,10 +130,20 @@ export function ComposerDiagnosticsMenu({
         <Menu.Content className="diag-popover" side="top" align="start" sideOffset={8}>
           <div className="diag-popover-row">
             <span>采集本会话的请求快照</span>
-            <Switch checked={captureEnabled} onCheckedChange={onToggleCapture} />
+            <Switch
+              aria-label="采集本会话的请求快照"
+              checked={captureEnabled}
+              disabled={capture.saving}
+              onCheckedChange={capture.save}
+            />
           </div>
+          {capture.problem && (
+            <p className="settings-error" role="alert">
+              {capture.problem}
+            </p>
+          )}
           <p className="diag-popover-hint">采集结果只保存在内存，关闭开关或退出程序后将清空。</p>
-          <Button size="sm" variant="outline" onClick={handleOpenViewer}>
+          <Button size="sm" variant="outline" disabled={capture.saving} onClick={handleOpenViewer}>
             查看诊断与请求快照
           </Button>
         </Menu.Content>
@@ -157,6 +170,7 @@ export function DiagnosticsViewer({
 }) {
   const [runs, setRuns] = useState([])
   const [captureEnabled, setCaptureEnabled] = useState(false)
+  const capture = useSaveAction(handleToggleCapture)
   const [selectedRunId, setSelectedRunId] = useState(null)
   const [selectedStepIndex, setSelectedStepIndex] = useState(1)
   const [tab, setTab] = useState('overview')
@@ -277,13 +291,9 @@ export function DiagnosticsViewer({
 
   async function handleToggleCapture(next) {
     setError('')
-    try {
-      const updated = await client.diagnostics.setChatCapture(chatId, next)
-      setCaptureEnabled(updated.captureEnabled)
-      await loadRuns()
-    } catch (failure) {
-      setError(failure.message)
-    }
+    const updated = await client.diagnostics.setChatCapture(chatId, next)
+    setCaptureEnabled(updated.captureEnabled)
+    await loadRuns()
   }
 
   async function handleClearChat() {
@@ -339,13 +349,18 @@ export function DiagnosticsViewer({
     setExportScope(event.target.value)
   }
 
-  function handleIncludeContentChange(event) {
+  function handleIncludeContentChange(checked) {
     resetExportFeedback()
-    setIncludeContent(event.target.checked)
+    setIncludeContent(checked === true)
   }
 
   return (
     <div className="diag-viewer-shell">
+      {capture.problem && (
+        <p role="alert" className="settings-error">
+          {capture.problem}
+        </p>
+      )}
       <header className="diag-viewer-header">
         <div>
           <h2 className="diag-viewer-title">
@@ -357,7 +372,11 @@ export function DiagnosticsViewer({
             <>
               <label className="diag-popover-row" style={{ fontSize: 12 }}>
                 <span>采集本会话快照</span>
-                <Switch checked={captureEnabled} onCheckedChange={handleToggleCapture} />
+                <Switch
+                  checked={captureEnabled}
+                  disabled={capture.saving}
+                  onCheckedChange={capture.save}
+                />
               </label>
               <Button
                 size="sm"
@@ -415,11 +434,7 @@ export function DiagnosticsViewer({
                 </div>
               </fieldset>
               <label>
-                <input
-                  type="checkbox"
-                  checked={includeContent}
-                  onChange={handleIncludeContentChange}
-                />
+                <Checkbox checked={includeContent} onCheckedChange={handleIncludeContentChange} />
                 包含裁剪、脱敏后的 Prompt、消息及工具内容
               </label>
             </div>

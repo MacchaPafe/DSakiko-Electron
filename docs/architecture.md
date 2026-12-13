@@ -4,7 +4,9 @@
 
 业务通信统一使用 HTTP/WebSocket。Electron 的 main 装配正式 Node 后端并监听 `127.0.0.1`；前端通过 `backend/client.js` 调用业务方法和订阅完整快照。WebUI 复用同一封装，由自己的授权入口提供连接与凭证。
 
-preload 仅通过 IPC 暴露 `dsakikoHost.getBackendConnection()`、`getRuntimeInfo()` 和 `importFiles()`。主进程验证调用来自当前主窗口顶层页面。文件选择等桌面能力由宿主管理，不为了统一 HTTP 而让后端承担窗口上下文。
+preload 通过 [dsakikoHost](../src/preload/index.js) 提供连接信息、文件选择、窗口管理、偏好、反馈、更新和存储管理等 IPC 接口。主进程验证调用来自当前主窗口顶层页面。
+
+界面偏好归当前桌面安装所有。渲染进程启动时通过 IPC 读取一份，修改时先更新内存，再由 [主进程](../src/main/ui-preferences.js) 逐项校验、串行合并，写入 `appDataRoot/ui-preferences.json`。例如 `navigation` 记录最后打开的角色、聊天和页签。聊天存档不携带它，其他设备也不订阅它。当前桌面只连接本机一个后端。如果以后允许切换后端，导航、最近模型和文字草稿需要按稳定的后端身份隔离。
 
 - main 可以导入 backend、server 和 shared。
 - preload 可以导入 shared，并使用受限的 Electron 能力。
@@ -22,10 +24,10 @@ preload 构建为独立 CommonJS 文件，窗口启用 contextIsolation 和 sand
 | backend/core                          | 公共文件工具、快照通知、固定默认值与输入校验      |
 | backend/conversation                  | 对话运行状态、受理、历史、保存、async 结果和提醒  |
 | backend/performance                   | 无客户端也推进的演出计划，不区分前后台            |
-| backend/characters                    | 角色、角色人格与对话者身份目录                              |
+| backend/characters                    | 角色、角色人格与对话者身份目录                    |
 | backend/llm                           | 固定 Nunjucks 模板、模型请求和工具循环            |
 | backend/settings                      | 共享设置、模型连接及后端私有凭据                  |
-| backend/onboarding、backend/setup      | 初始化、旧版导入、资源计划与持久任务              |
+| backend/onboarding、backend/setup     | 初始化、旧版导入、资源计划与持久任务              |
 | backend/notices                       | 连接与语音就绪通知、来源核对、持久关闭及去重      |
 | backend/storage                       | 原子存档索引、不可变版本文件、归档导入导出        |
 | backend/resources                     | 受管理资源与引用交接                              |
@@ -47,6 +49,8 @@ preload 构建为独立 CommonJS 文件，窗口启用 contextIsolation 和 sand
 
 Conversation 是每个 Chat 的唯一运行时修改所有者。运行材料在受理时固定，页面切换和断线不决定生成是否存活。后端 Performance 只确认计划进度；实际音频、模型实例、回放与音量属于各客户端。
 
+桌面和手机同时修改同一段对话时，哪些操作可以合并、哪些需要重新确认，见[多客户端细粒度并发控制与三方比较](multi-client-concurrency.md)。文中区分了当前实现和拟议规则。
+
 Notices 从 Onboarding、ResourceSetup 等模块的持久业务结果生成通知，在应用数据目录 `notices.json` 保存稳定顺序与关闭证据。前端只通过 `notices.list()`、`notices.dismiss(id)` 和 WS `topic: 'notices'` 读取／确认完整快照，不发布任意通知。启动、业务变化和周期维护补齐通知；通知存储失败不回滚已完成业务。下载进度仍由 Setup 快照提供，展示文案和卡片展开状态仍由前端持有。
 
 普通业务方法返回数据，不透传后端实例给页面。需要跨层访问时注入窄能力；不为单纯转发重复建立第二套业务实现。核心数据结构使用中文 JSDoc `@typedef`，公开入口说明参数和返回值，内部关键位置解释去重、时序、取消和资源所有权。
@@ -59,4 +63,4 @@ Notices 从 Onboarding、ResourceSetup 等模块的持久业务结果生成通�
 
 electron-vite 分别构建 main、preload 和 renderer，输出到 out。固定 Nunjucks 模板复制到构建资源目录；用户数据、大型模型与运行日志位于安装目录外。Python 解释器、工作目录和资源目录由宿主显式提供，不依赖父仓库隐式导入。安装包及不同设备上的真实推理需另行验收。
 
-应用数据、资源库、缓存的分类与统一资源访问见[数据目录与统一资源访问设计](data-directories-and-resources.md)。第一阶段已实现三个根目录注入和统一 `AssetRef` 寻址；目录迁移、容量查看和清理功能暂缓。
+应用数据、资源库、缓存的分类与统一资源访问见[数据目录与统一资源访问设计](data-directories-and-resources.md)。现有 [StorageSpace](../src/main/storage-space.js) 在桌面主进程汇总业务资源、Chromium 会话缓存和应用本体的占用，页面通过 IPC 查看统计或发起清理。后续拆分时，业务资源的统计与清理可迁入后端，应用本体、浏览器缓存和打开本机目录仍由宿主管理。

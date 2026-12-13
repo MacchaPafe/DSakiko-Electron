@@ -1,3 +1,5 @@
+import { pendingDownloads } from './download-jobs.js'
+import { describeDownload } from './download-presentation.js'
 import { characterFormName } from './character-form.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -370,25 +372,6 @@ function DownloadOutfit({ client, target, item, status, tryModel, onDownload, on
   )
 }
 
-const jobLabels = {
-  running: '正在下载',
-  installing: '正在校验和安装',
-  interrupted: '已中断',
-  failed: '下载或安装失败'
-}
-
-function formatJobStatus(job) {
-  if (!job) return null
-  if (job.status === 'running' && job.progress?.total > 0) {
-    if (job.item.version === 'v2') {
-      return `正在下载 ${job.progress.completed}/${job.progress.total}`
-    }
-    const percent = Math.min(100, Math.floor((job.progress.completed * 100) / job.progress.total))
-    return `正在下载 ${percent}%`
-  }
-  return jobLabels[job.status]
-}
-
 function RenameOutfit({ model, onClose, onRename }) {
   const [name, setName] = useState(model.name)
   function change(event) {
@@ -609,7 +592,7 @@ function OutfitForm({
   }
 
   const selectedId = currentChat?.formId === form.id ? currentChat.modelId : null
-  const activeJobs = jobs.filter((job) => !['succeeded', 'cancelled'].includes(job.status))
+  const activeJobs = pendingDownloads(jobs)
   const catalog =
     catalogResult?.revision === revision && catalogResult.affiliation === definition.bangDreamId
       ? catalogResult
@@ -647,7 +630,7 @@ function OutfitForm({
     )
     let status = null
     if (installed) status = '已安装'
-    else if (job) status = formatJobStatus(job)
+    else if (job) status = describeDownload(job).shortStatus
     else if (busy) status = '请稍候'
     const tryModel = currentChat && installed && installed.id !== selectedId ? installed : null
     return (

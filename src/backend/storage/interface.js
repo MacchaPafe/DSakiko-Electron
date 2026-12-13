@@ -56,7 +56,7 @@ export class ChatStore {
     return path.join(this.directory, safeId(id) + '.json')
   }
 
-  /** @param {() => void} listener 通知侧栏重新读取已提交的列表。 @returns {() => void} 取消订阅。 */
+  /** @param {(event:{deletedId?:string}) => void} listener 通知侧栏读取已提交列表，删除时同时告知失效的聊天。 @returns {() => void} 取消订阅。 */
   observePreviews(listener) {
     // 初次订阅及断线重连时也读取列表，补上尚未建立订阅期间的回复。
     return this.previewChanges.subscribe('index', listener, {})
@@ -233,8 +233,13 @@ export class ChatStore {
    * 读取指定对话当前已提交的最新版本存档（调用方需已持有 'index' 队列锁）。
    */
   async loadCurrent(chatId) {
-    const entry = (await this.index()).entries.find((item) => item.id === chatId)
-    if (!entry) return { status: 'missing' }
+    const index = await this.index()
+    const entry = index.entries.find((item) => item.id === chatId)
+    if (!entry)
+      return {
+        status: 'missing',
+        ...(index.deletedFirstChats?.includes(chatId) && { deleted: true })
+      }
     return this.loadEntry(entry)
   }
 
@@ -323,9 +328,10 @@ export class ChatStore {
   /**
    * 保存新建或更新后的对话存档。
    * @param {Chat} snapshot 完整的对话数据快照。新建时 revision 为 0，更新时需传入所基于的 revision 版本号。
+   * @param {{onCommitted?: (saved: Chat) => void}} [options] 索引锁内、通知前同步对齐内存。禁止重入存储、等待锁或执行耗时工作。
    * @returns {Promise<Chat>} 保存成功并递增版本号后的对话数据副本。
    */
-  async save(snapshot) {
+  async save(snapshot, { onCommitted } = {}) {
     snapshot = copy(snapshot)
     // 为什么使用统一的 'index' 锁而不是按 chatId 加锁：
     // 所有对话共享同一个 index.json 且需要校验跨对话提醒 ID 唯一性，统一串行化可防止不同对话并发保存时互相覆盖索引。
@@ -335,6 +341,11 @@ export class ChatStore {
       await this.assets.assertPersistent(snapshot)
       const index = await this.index()
       const previous = index.entries.find((item) => item.id === snapshot.id)
+      requireValue(
+        !index.deletedFirstChats?.includes(snapshot.id),
+        'chat_deleted',
+        '该对话已删除。'
+      )
       requireValue(snapshot.revision === (previous?.revision ?? 0), 'revision_conflict')
       const reminders = new Set(
         index.entries.filter((item) => item.id !== snapshot.id).flatMap((item) => item.reminderIds)
@@ -353,6 +364,19 @@ export class ChatStore {
         await writeJson(this.manifest, index)
       })
       await this.cleanupVersionsUnlocked()
+      const saved = copy(next)
+      // 磁盘已经提交。此处只允许同步登记现有内存对象，回调异常不能让调用方误判为写入失败。
+      if (onCommitted) {
+        try {
+          const result = onCommitted(saved)
+          if (result?.then) {
+            Promise.resolve(result).catch((error) => this.assets.reportMaintenance(error))
+            this.assets.reportMaintenance(new Error('onCommitted 必须同步完成'))
+          }
+        } catch (error) {
+          this.assets.reportMaintenance(error)
+        }
+      }
       if (
         !previous ||
         previous.lastReply !== entry.lastReply ||
@@ -362,7 +386,7 @@ export class ChatStore {
       ) {
         this.previewChanges.emit('index', {})
       }
-      return copy(next)
+      return saved
     })
   }
 
@@ -409,10 +433,15 @@ export class ChatStore {
       const entry = index.entries.find((item) => item.id === chatId)
       requireValue(entry && entry.revision === expectedRevision, 'revision_conflict')
       index.entries = index.entries.filter((item) => item.id !== chatId)
+      // 首轮命令的业务身份决定聊天 ID，删除时在同一次索引提交内阻止迟到的重建。
+      if (/^first-[a-f0-9]{32}$/.test(chatId)) {
+        index.deletedFirstChats ??= []
+        index.deletedFirstChats.push(chatId)
+      }
       await this.assets.commitReferences('chat:' + chatId, null, () =>
         writeJson(this.manifest, index)
       )
-      this.previewChanges.emit('index', {})
+      this.previewChanges.emit('index', { deletedId: chatId })
       await this.cleanupVersionsUnlocked()
     })
   }

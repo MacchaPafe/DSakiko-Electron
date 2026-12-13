@@ -219,7 +219,7 @@ function exportChat(original, includeAudio) {
   const turns = chat.turns
   delete chat.turns
   delete chat.meta.extensions?.portablePython
-  for (const key of ['acceptedRequests', 'reminderCalls', 'fileCalls'])
+  for (const key of ['acceptedRequests', 'firstTurn', 'reminderCalls', 'fileCalls'])
     delete chat.meta.extensions?.[key]
   return {
     source_chat_id: chat.id,

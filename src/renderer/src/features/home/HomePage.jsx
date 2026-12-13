@@ -37,7 +37,7 @@ import logo from '../../assets/welcome/logo.svg'
 import wordmark from '../../assets/welcome/wordmark.svg'
 import { desktopHost } from '../../host/desktop.js'
 import { CharacterAvatar } from './CharacterAvatar.jsx'
-import { HomeFlow, hasConnection, inputKey, selectedModel } from './home-flow.js'
+import { HomeFlow, hasConnection, inputKey, missingModel, selectedModel } from './home-flow.js'
 import { diagnosticCommands } from '../diagnostics/diagnostic-commands.js'
 import { FakeScenarioSelect } from '../diagnostics/FakeScenarioSelect.jsx'
 import { StageController, SubtitleProgress } from './stage-controller.js'
@@ -696,6 +696,41 @@ function Composer({
           )}
         </div>
       )}
+      {missingModel(state) && (
+        <div className="composer-problem" role="status">
+          原模型已不可用，请重新选择模型。
+        </div>
+      )}
+      {state.recoveredDrafts?.map((item) => (
+        <details key={item.id} className="chat-recovery">
+          <summary>
+            「{item.title}」{item.edit ? '原消息已移除 · 查看编辑草稿' : '已删除 · 查看未发送草稿'}
+          </summary>
+          <p>{item.text}</p>
+          {item.files.length > 0 && <p>附件 {item.files.join('、')}</p>}
+          <Button
+            size="sm"
+            disabled={readonly || state.sending}
+            onClick={() => flow.restoreDraft(item.id)}
+          >
+            追加到当前输入框
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => flow.discardRecovery(item.id)}>
+            丢弃草稿
+          </Button>
+        </details>
+      ))}
+      {flow.input().toolConflict && (
+        <div className="composer-problem" role="alert">
+          {flow.input().toolConflict.message}
+          <Button size="sm" variant="ghost" onClick={() => flow.resolveToolConflict(false)}>
+            取消
+          </Button>
+          <Button size="sm" onClick={() => flow.resolveToolConflict(true)}>
+            确认联动
+          </Button>
+        </div>
+      )}
       <ThinkingConflict flow={flow} />
       {!compact && scenarioProgress}
       {!compact && fakeScenarioControl}
@@ -723,6 +758,7 @@ function Composer({
         <ClearChatConfirmation
           anchor={composer}
           intent={commands.intent}
+          changed={commands.changed}
           pending={commands.pending}
           onConfirm={confirmClear}
           onCancel={commands.cancel}
@@ -733,7 +769,7 @@ function Composer({
             <AddAttachments draft={files} disabled={readonly || state.sending} />
             <ToolMenu
               enabled={flow.enabledTools()}
-              onChange={(names) => flow.setTools(names)}
+              onChange={(names, intent) => flow.setTools(names, intent)}
               active={active}
               disabled={readonly || state.sending}
             />
@@ -938,8 +974,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
         captureEnabled: updated.captureEnabled,
         runs: prev?.chatId === activeChatId ? prev.runs : []
       }))
-    } catch {
-      // 忽略界面快速切换时的瞬态错误。
+    } catch (error) {
+      if (flow.getSnapshot().target.chatId === activeChatId) throw error
     }
   }
   const stageElement = useRef(null)
@@ -957,7 +993,19 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [expandedRoleId, setExpandedRoleId] = useState(undefined)
   const [turnReplay, setTurnReplay] = useState(null)
   const [branchLink, setBranchLink] = useState(null)
-  const [deleting, setDeleting] = useState(null)
+  const [deleteTarget, setDeleting] = useState(null)
+  const deleting =
+    deleteTarget && state.chats.some((chat) => chat.id === deleteTarget.id) ? deleteTarget : null
+  // 在另一端删除剧本后，打开的设置页也随目标失效，不能把旧表单套给相邻剧本。
+  useEffect(() => {
+    const frame = frames.at(-1)
+    if (
+      frame?.page.kind === 'theatre' &&
+      frame.page.chat &&
+      frame.page.chat.id !== state.target.chatId
+    )
+      dismiss(frame.id)
+  }, [frames, state.target.chatId, dismiss])
   const rootDialog = frames[0]?.page.kind
   const activeDialog = frames.at(-1)?.page.kind
   const [voiceInstall, setVoiceInstall] = useState(null)
@@ -1155,9 +1203,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       isTheatre ? theatreRoles.findIndex((item) => item.id === role?.id) : undefined
     )
   }
-  function chooseStageOutfit(formId, model, characterId = role?.id) {
+  function chooseStageOutfit(formId, model, characterId = role?.id, checkForm = true) {
     stage.current?.stopReplay()
-    return flow.chooseOutfit(formId, model, characterId)
+    return flow.chooseOutfit(formId, model, characterId, checkForm)
   }
   async function chooseStageForm(formId) {
     stage.current?.stopReplay()
@@ -1216,14 +1264,22 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     })
   }
   function generateTheatre() {
-    if (theatreChat.turns.length && replaceTarget !== state.target) {
-      setReplaceTarget(state.target)
+    if (
+      replaceTarget?.target === state.target &&
+      JSON.stringify(replaceTarget.turns) !== JSON.stringify(state.snapshot.history.turns)
+    ) {
+      setReplaceTarget(null)
+      flow.update({ problem: '剧本已更新，请查看后重新确认。' })
+      return
+    }
+    if (theatreChat.turns.length && replaceTarget?.target !== state.target) {
+      setReplaceTarget({ target: state.target, turns: state.snapshot.history.turns })
       return
     }
     setReplaceTarget(null)
     stage.current?.stopReplay()
     if (stage.current) stage.current.player.suppressScript = false
-    void flow.generateTheatre()
+    void flow.generateTheatre(replaceTarget?.target === state.target ? replaceTarget.turns : [])
   }
   function showReminders() {
     openHistoryPanel('reminders')
@@ -1295,8 +1351,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     setExpandedRoleId(chat.characterIds[0])
     flow.selectChat(chat)
   }
-  async function clearCommandChat(chatId, count) {
-    await client.conversations.rollback(chatId, null, count)
+  async function clearCommandChat(chatId, expected) {
+    try {
+      await client.conversations.rollback(chatId, null, expected)
+    } catch (error) {
+      flow.acceptConflict(error)
+      throw error
+    }
     stage.current?.stopReplay(chatId)
   }
   function changeStageLayout(expanded) {
@@ -1536,7 +1597,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
   async function tryManagedOutfit(characterId, formId, model, onClose) {
     if (characterId !== role?.id) return
-    await chooseStageOutfit(formId, model, characterId)
+    await chooseStageOutfit(formId, model, characterId, false)
     onClose()
   }
   function removeDraftOutfit(target, modelId) {
@@ -1590,8 +1651,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       target: { characterId, formId, tab }
     })
   }
-  async function confirmDelete() {
-    const done = await flow.deleteChat(deleting)
+  async function confirmDelete(chat) {
+    const done = await flow.deleteChat(chat)
     if (done) setDeleting(null)
     return done
   }
@@ -2401,7 +2462,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 snapshot={state.snapshot}
                 sending={state.sending}
                 problem={state.problem ?? currentReplay?.error}
-                confirming={replaceTarget === state.target}
+                confirming={replaceTarget?.target === state.target}
                 canReplay={Boolean(replayTurnId)}
                 replaying={Boolean(currentReplay && !currentReplay.error)}
                 canGenerate={
@@ -2436,6 +2497,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   diagnosticsControl={
                     diagState?.enabled && activeChatId ? (
                       <ComposerDiagnosticsMenu
+                        key={activeChatId}
                         captureEnabled={chatDiag.captureEnabled}
                         disabled={state.sending}
                         onToggleCapture={handleToggleChatCapture}
@@ -2541,6 +2603,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   !!state.settings?.display && state.settings.display.showModelThinking !== false
                 }
                 key={state.target.chatId ?? 'blank'}
+                onConflict={flow.acceptConflict}
+                trackEdit={flow.trackEdit}
                 snapshot={state.snapshot}
                 characters={state.characters}
                 now={now}
@@ -2586,7 +2650,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             ))}
         </section>
         {deleting && (
-          <DeleteDialog chat={deleting} onCancel={cancelDelete} onConfirm={confirmDelete} />
+          <DeleteDialog
+            chat={deleting}
+            current={state.chats.find((chat) => chat.id === deleting.id)}
+            problem={state.problem}
+            onCancel={cancelDelete}
+            onConfirm={confirmDelete}
+          />
         )}
         {voiceInstall && (
           <VoiceInstallDialog

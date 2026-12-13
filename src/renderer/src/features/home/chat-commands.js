@@ -33,7 +33,7 @@ function clearDisabledReason(state) {
 }
 
 /**
- * @param {{state: HomeState, role: object|undefined, activeForm: string|undefined, backgroundReason?: string, wardrobeReason?: string, personaReason?: string, onSwitch: (chat: ChatSummary) => void, onClear: (chatId: string, count: number) => Promise<void>, onBackground: () => void, onWardrobe: () => void, onForm: (formId: string) => Promise<void>, replyVoice: ReplyVoiceControl, onReplyLanguage: () => void}} context 页面状态和已有动作入口。
+ * @param {{state: HomeState, role: object|undefined, activeForm: string|undefined, backgroundReason?: string, wardrobeReason?: string, personaReason?: string, onSwitch: (chat: ChatSummary) => void, onClear: (chatId: string, expected: string[]) => Promise<void>, onBackground: () => void, onWardrobe: () => void, onForm: (formId: string) => Promise<void>, replyVoice: ReplyVoiceControl, onReplyLanguage: () => void}} context 页面状态和已有动作入口。
  * @returns {ChatCommand[]} 当前普通对话的命令。
  */
 export function chatCommands({
@@ -75,7 +75,7 @@ export function chatCommands({
       aliases: ['clear'],
       disabledReason: clearDisabledReason(state),
       confirm: { title: chat?.title || '未命名对话', count },
-      run: () => onClear(chatId, count)
+      run: () => onClear(chatId, state.snapshot?.history?.turns)
     })
 
   if (!role) return options

@@ -19,9 +19,25 @@
  */
 import { API_METHODS } from '../../../shared/contracts/api.js'
 
+/** 诊断用随机标识不参与鉴权。禁用本地存储时只区分当前连接。 */
+function clientIdentity() {
+  const id = globalThis.crypto.randomUUID()
+  try {
+    const storage = globalThis.window?.localStorage
+    const key = 'dsakiko.client-id'
+    const saved = storage?.getItem(key)
+    if (saved && /^[a-f0-9-]{36}$/i.test(saved)) return saved
+    storage?.setItem(key, id)
+  } catch {
+    /* 隐私模式可能不提供持久存储。 */
+  }
+  return id
+}
+
 /** @typedef {import('../../../shared/contracts/api.js').BackendConnection} BackendConnection */
 /**
  * @typedef {object} BackendClient
+ * @property {() => string} createCommandId 为即将发送且可能需要显式重试的写命令分配身份。
  * @property {Pick<import('../../../backend/notices/interface.js').Notices, 'list' | 'dismiss'> & {observe: (listener: (snapshot: import('../../../shared/contracts/notices.js').NoticeSnapshot) => void) => () => void}} notices 持久通知查询、关闭与完整快照观察。
  * @property {Pick<import('../../../backend/onboarding/interface.js').Onboarding, 'getState' | 'begin' | 'returnToWelcome' | 'skipLegacyImport' | 'prepareOptionalResources' | 'finish'> & {getBuiltinPreview: (characterId?: string) => Promise<{characterId: string, formId: string, contentVersion?: string, bounds?: import('../../../shared/contracts/presentation.js').ModelBounds, url: string, expiresAt: string}>}} onboarding 初始化和受控预览，不再包含通知确认状态。
  * @property {Pick<import('../../../backend/setup/interface.js').ResourceSetup, 'getCatalog' | 'getFeatureState' | 'scanLegacy' | 'createPlan' | 'start' | 'getJob' | 'listJobs' | 'controlJob' | 'reviewVoiceUpdate' | 'applyVoiceUpdate' | 'previewVoiceRemoval' | 'removeVoice'>} setup 资源准备与任务查询。
@@ -29,22 +45,24 @@ import { API_METHODS } from '../../../shared/contracts/api.js'
  * @property {Pick<import('../../../backend/live2d-import/outfits.js').Outfits, 'listCharacters'|'setCharacter'|'catalog'|'getThumbnail'|'rename'|'setDefault'|'previewRemoval'|'remove'|'listJobs'|'start'|'control'>} outfits 服装目录、安装任务和管理。
  * @property {{prepare: () => Promise<void>, transcribe: (request: import('../../../backend/recognition/interface.js').RecognitionRequest) => Promise<import('../../../backend/recognition/interface.js').RecognitionResult>, getState: () => Promise<import('../../../backend/recognition/interface.js').RecognitionState>, cancel: (requestId: string) => Promise<boolean>}} recognition 识别候选文本；取消后端任务须显式调用 cancel，取消 HTTP 等待不等于停止推理。
  * @property {(signal?: AbortSignal) => Promise<import('../../../shared/contracts/api.js').BackendHealth>} health 主动探测后端及其运行身份，不依赖 WebSocket 订阅。
- * @property {Pick<import('../../../backend/conversation/interface.js').Conversations, 'listChats' | 'getSnapshot' | 'getReplayMaterials' | 'getStagePresentation' | 'getStageBackground' | 'getStagePreview' | 'inspectContext' | 'listReminders' | 'getReminder' | 'createChat' | 'createChatWithTurn' | 'createTurn' | 'generateScenario' | 'stopTurn' | 'recreateTurn' | 'editAndRecreateTurn' | 'editHistory' | 'truncateFromTurn' | 'rollback' | 'forkChat' | 'regenerateAudio' | 'compressHistory' | 'retrySave' | 'renameChat' | 'setChatOrder' | 'setScenario' | 'setTools' | 'setWorldbookInfo' | 'setCharacterSelection' | 'setGenerationOptions' | 'patchSettings' | 'setSpeechOptions' | 'setPresentation' | 'cancelReminder' | 'removeReminder' | 'deleteChat' | 'exportChats' | 'importChats'> & {observe: (chatId: string, listener: (snapshot: import('../../../shared/contracts/conversation.js').ConversationSnapshot) => void, options?: {historyDeltas?: boolean}) => () => void, observeActivity: (listener: (snapshot: import('../../../shared/contracts/conversation.js').ConversationActivitySnapshot) => void) => () => void}} conversations 仅包含公开业务入口；观察回调保留在客户端。
- * @property {Pick<import('../../../backend/settings/interface.js').Settings, 'get' | 'set' | 'update' | 'listConnections' | 'saveConnection' | 'deleteConnection' | 'reorderConnections' | 'connectionAvailability' | 'listProviderPresets' | 'checkConnectionDraft'> & {observe: (listener: (snapshot: import('../../../shared/contracts/settings.js').GlobalSettings) => void) => () => void, checkConnection: (selection: {connectionId: string, modelId: string}, signal?: AbortSignal) => ReturnType<import('../../../backend/settings/interface.js').Settings['checkConnection']>}} settings 仅包含公开业务入口；观察回调保留在客户端。
+ * @property {Pick<import('../../../backend/conversation/interface.js').Conversations, 'listChats' | 'getSnapshot' | 'getReplayMaterials' | 'getStagePresentation' | 'getStageBackground' | 'getStagePreview' | 'inspectContext' | 'listReminders' | 'getReminder' | 'createChat' | 'createChatWithTurn' | 'createTurn' | 'generateScenario' | 'stopTurn' | 'recreateTurn' | 'editAndRecreateTurn' | 'editHistory' | 'truncateFromTurn' | 'rollback' | 'forkChat' | 'regenerateAudio' | 'compressHistory' | 'retrySave' | 'renameChat' | 'setChatOrder' | 'changeTools' | 'setWorldbookInfo' | 'setCharacterSelection' | 'setGenerationOptions' | 'patchSettings' | 'setSpeechOptions' | 'setPresentation' | 'cancelReminder' | 'removeReminder' | 'deleteChat' | 'exportChats' | 'importChats'> & {observe: (chatId: string, listener: (snapshot: import('../../../shared/contracts/conversation.js').ConversationSnapshot) => void, options?: SubscriptionOptions) => () => void, observeActivity: (listener: (snapshot: import('../../../shared/contracts/conversation.js').ConversationActivitySnapshot) => void) => () => void}} conversations 仅包含公开业务入口；观察回调保留在客户端。
+ * @property {Pick<import('../../../backend/settings/interface.js').Settings, 'get' | 'set' | 'update' | 'listConnections' | 'observeConnections' | 'saveConnection' | 'deleteConnection' | 'reorderConnections' | 'connectionAvailability' | 'listProviderPresets' | 'checkConnectionDraft'> & {observe: (listener: (snapshot: import('../../../shared/contracts/settings.js').GlobalSettings) => void) => () => void, checkConnection: (selection: {connectionId: string, modelId: string}, signal?: AbortSignal) => ReturnType<import('../../../backend/settings/interface.js').Settings['checkConnection']>}} settings 仅包含公开业务入口；观察回调保留在客户端。
  * @property {Pick<import('../../../backend/characters/interface.js').CharacterCatalog, 'list' | 'get' | 'save' | 'delete' | 'previewDeletion' | 'previewFormDeletion' | 'deleteForm' | 'resolveCapabilities' | 'getPresentation' | 'setOrder' | 'deletePersona' | 'formPersonas' | 'listPersonas' | 'getPersona' | 'savePersona' | 'resolvePersona'>} characters 仅包含公开业务入口；观察回调保留在客户端。
  * @property {Pick<import('../../../backend/tools/interface.js').ToolCatalog, 'list'>} tools 仅包含公开业务入口；观察回调保留在客户端。
  * @property {Pick<import('../../../backend/tools/interface.js').Interactions, 'list' | 'complete'> & {observe: (listener: (snapshot: import('../../../backend/tools/interface.js').InteractionSnapshot) => void) => () => void}} interactions 仅包含公开业务入口；观察回调保留在客户端。
  * @property {Pick<import('../../../backend/performance/interface.js').Performance, 'getProgress' | 'getLocalStageMotions' | 'setModelState'> & {observe: (sequenceId: string, listener: (update: import('../../../shared/contracts/presentation.js').PerformanceUpdate) => void) => () => void}} performance 仅包含公开业务入口；观察回调保留在客户端。
  * @property {ResourceClient} assets 草稿导入与可续期的资源访问。
  * @property {(namespace: string, method: string, args?: unknown[], options?: import('../../../shared/contracts/api.js').CallOptions) => Promise<unknown>} call 需要显式传输重试身份或取消等待时使用。
- * @property {(topic: string, key: string | null, listener: (snapshot: object) => void) => () => void} observe 订阅完整快照。
+ * @property {(topic: string, key: string | null, listener: (snapshot: object) => void, options?: SubscriptionOptions) => () => void} observe 订阅完整快照。
  * @property {(listener: (state: ConnectionState) => void) => () => void} observeConnection 观察连接状态。
  * @property {() => void} close 关闭本地连接，不停止服务。
  */
 
 /** @typedef {{connected: boolean, problem: import('../../../shared/contracts/common.js').Problem | null}} ConnectionState 客户端传输状态，不影响后端 Turn 生命周期。 */
 /**
+ * @typedef {{historyDeltas?:boolean,onProblem?:(problem:import('../../../shared/contracts/common.js').Problem)=>void}} SubscriptionOptions 订阅失败交给对应页面，连接继续服务其他订阅。
  * @typedef {object} ClientSubscription
+ * @property {SubscriptionOptions['onProblem']} [onProblem] 本次订阅失败回调。
  * @property {string} topic 后端允许的订阅主题。
  * @property {string | null} key 主题内的对象身份，设置等全局主题为 null。
  * @property {(snapshot: object) => void} listener 完整快照接收者。
@@ -74,6 +92,53 @@ export class BackendError extends Error {
   }
 }
 
+// 每次打开页面或发现旧会话已过期，都换一组身份。序号直接编码在重试标识里，
+// 因此不需要永久保留 requestId 到序号的映射，过期重试也不会被重新编号。
+function commandWindow() {
+  const prefix = globalThis.crypto.randomUUID() + '.'
+  const confirmed = new Set()
+  let issued = 0
+  let ack = 0
+  return {
+    id: null,
+    opening: null,
+    issue: () => prefix + ++issued,
+    sequence(requestId) {
+      const sequence = Number(String(requestId).slice(prefix.length))
+      if (
+        !Number.isSafeInteger(sequence) ||
+        sequence < 1 ||
+        sequence > issued ||
+        requestId !== prefix + sequence
+      )
+        throw new BackendError({
+          code: 'command_expired',
+          message: '请使用当前客户端分配的命令标识。',
+          retryable: false
+        })
+      return sequence
+    },
+    envelope(sequence) {
+      return { commandSession: this.id, acknowledgedThrough: ack, sequence }
+    },
+    confirm(sequence, receipt) {
+      if (
+        !sequence ||
+        receipt?.sequence !== sequence ||
+        !Number.isSafeInteger(receipt.retiredThrough)
+      )
+        return
+      // 未知结果会留下空洞。只有服务端明确放弃该段窗口后才能跳过它。
+      if (receipt.retiredThrough > ack) {
+        ack = receipt.retiredThrough
+        for (const n of confirmed) if (n <= ack) confirmed.delete(n)
+      }
+      if (sequence > ack) confirmed.add(sequence)
+      while (confirmed.delete(ack + 1)) ack++
+    }
+  }
+}
+
 /**
  * 构建 Electron/WebUI 共用的业务客户端；没有 React 或 Electron 依赖。
  * 普通方法直接 await client.conversations.createTurn(...)；取消等待不会撤销已受理命令。
@@ -90,6 +155,9 @@ export function createBackendClient({
 }) {
   /** @type {Map<string, ClientSubscription>} */
   const subscriptions = new Map()
+  const sessionId = globalThis.crypto.randomUUID()
+  const clientId = clientIdentity()
+  let commands = commandWindow()
   const connectionListeners = new Set()
   const accessLeases = new Set()
   const resourceDrafts = new Set()
@@ -114,7 +182,7 @@ export function createBackendClient({
     }
   }
   /** 一次调用对应一次发送，不隐式重试写命令；结果不确定时由调用方复用 requestId。 */
-  async function post(route, body, signal, file) {
+  async function post(route, body, signal, file, windowState) {
     if (closed && !route.endsWith('/releaseAccess') && !route.endsWith('/discardDraft'))
       throw new BackendError({ code: 'client_closed', message: '客户端已关闭。', retryable: false })
     const headers = { Authorization: 'Bearer ' + token }
@@ -132,6 +200,8 @@ export function createBackendClient({
       signal
     })
     const result = await response.json()
+    if (result.problem || (response.ok && Object.hasOwn(result, 'value')))
+      windowState?.confirm(body.sequence, result.command)
     if (result.problem) throw new BackendError(result.problem)
     if (!response.ok)
       throw new BackendError({
@@ -157,18 +227,43 @@ export function createBackendClient({
         message: '接口不存在。',
         retryable: false
       })
-    const requestId = options.requestId ?? randomId()
+    const write = API_METHODS[namespace][method]
+    const current = commands
+    const requestId = options.requestId ?? (write ? current.issue() : randomId())
+    const sequence = write ? current.sequence(requestId) : undefined
     try {
+      if (write && !current.id) {
+        // 握手由整个页面共享，单个调用方取消等待不能取消其他命令的握手。
+        current.opening ??= post('/api/v1/command-session', {})
+          .then((value) => {
+            if (typeof value?.sessionId !== 'string' || !value.sessionId)
+              throw new Error('后端未返回命令会话。')
+            current.id = value.sessionId
+          })
+          .finally(() => {
+            current.opening = null
+          })
+        await current.opening
+      }
       return await post(
         '/api/v1/call/' + namespace + '/' + method,
-        { args, requestId },
+        { args, requestId, clientId, sessionId, ...(current.id && current.envelope(sequence)) },
         options.signal,
-        file
+        file,
+        current
       )
     } catch (error) {
+      if (error.code === 'command_session_expired' && current === commands)
+        commands = commandWindow()
       if (!closed && !error.problem && !options.signal?.aborted) onTransportError?.(error)
       throw error
     }
+  }
+  function closeIfIdle() {
+    if (subscriptions.size) return
+    clearTimeout(retryTimer)
+    retryTimer = null
+    socket?.close()
   }
   function subscribeMessage(id, entry) {
     const message = { kind: 'subscribe', id, topic: entry.topic, key: entry.key }
@@ -227,6 +322,17 @@ export function createBackendClient({
         }
         const entry = subscriptions.get(message.id)
         if (!entry) return
+        if (message.kind === 'subscription-error') {
+          subscriptions.delete(message.id)
+          try {
+            if (entry.onProblem) entry.onProblem(message.problem)
+            else onTransportError?.(new BackendError(message.problem))
+          } catch {
+            /* 单个订阅者的错误处理不能影响其他订阅。 */
+          }
+          closeIfIdle()
+          return
+        }
         let snapshot = message.snapshot
         if (message.kind === 'conversation-delta' && entry.historyDeltas) {
           const base = entry.snapshot
@@ -249,7 +355,7 @@ export function createBackendClient({
             revision: message.chatRevision ?? base.chat.revision,
             turns
           }
-          snapshot = { ...message.state, chat }
+          snapshot = { history: base.history, ...message.state, chat }
         } else if (message.kind !== 'snapshot') return
         const progress = snapshot.snapshot ?? snapshot
         const version = progress.revision ?? 0
@@ -282,27 +388,26 @@ export function createBackendClient({
    * @param {string} topic 白名单主题。
    * @param {string | null} key 主题内身份。
    * @param {(snapshot: object) => void} listener 快照接收者。
-   * @param {boolean} historyDeltas 为只读对话订阅重建相邻版本。
+   * @param {SubscriptionOptions} [options] 增量订阅选项与独立失败回调。
    * @returns {() => void} 释放当前订阅，不撤销后端任务。
    */
-  function observe(topic, key, listener, historyDeltas = false) {
+  function observe(topic, key, listener, { historyDeltas = false, onProblem } = {}) {
     const id = randomId()
-    const entry = { topic, key, listener, historyDeltas, revision: -1, runtime: null }
+    const entry = { topic, key, listener, onProblem, historyDeltas, revision: -1, runtime: null }
     subscriptions.set(id, entry)
     if (socket?.readyState === 1) socket.send(JSON.stringify(subscribeMessage(id, entry)))
     else connect().catch(retry)
     return () => {
+      // 失败后的旧释放函数不能取消后续复用该 ID 的订阅。
+      if (subscriptions.get(id) !== entry) return
       subscriptions.delete(id)
       if (socket?.readyState === 1) socket.send(JSON.stringify({ kind: 'unsubscribe', id }))
-      if (!subscriptions.size) {
-        clearTimeout(retryTimer)
-        retryTimer = null
-        socket?.close()
-      }
+      closeIfIdle()
     }
   }
   const client = {
     call,
+    createCommandId: () => commands.issue(),
     observe,
     /**
      * 获取实时存活状态，不复用命令缓存；重启后的重新连接策略由调用方决定。
@@ -469,14 +574,15 @@ export function createBackendClient({
     if (result.released) resourceDrafts.delete(id)
     return result
   }
-  client.conversations.observe = (chatId, listener, { historyDeltas = false } = {}) =>
-    observe('conversation', chatId, listener, historyDeltas)
+  client.conversations.observe = (chatId, listener, options) =>
+    observe('conversation', chatId, listener, options)
   client.conversations.observeActivity = (listener) =>
     observe('conversation-activity', null, listener)
   client.performance.observe = (sequenceId, listener) =>
     observe('performance', sequenceId, listener)
   client.settings.checkConnection = (selection, signal) =>
     call('settings', 'checkConnection', [selection], { signal })
+  client.settings.observeConnections = (listener) => observe('connections', null, listener)
   client.settings.observe = (listener) => observe('settings', null, listener)
   client.notices.observe = (listener) => observe('notices', null, listener)
   client.interactions.observe = (listener) => observe('interactions', null, listener)

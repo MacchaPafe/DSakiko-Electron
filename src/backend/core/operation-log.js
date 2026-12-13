@@ -31,18 +31,18 @@ export function logFault(error, options = {}) {
  * @param {string} source 操作来源。
  * @param {string} operation 固定的操作名称。
  * @param {() => T | Promise<T>} run 要执行的操作。
- * @param {{trace?: boolean, notify?: boolean, failureLevel?: 'WARN' | 'ERROR'}} [options] 是否记录起止、发布反馈卡，以及异常日志级别。
+ * @param {{trace?: boolean, notify?: boolean, origin?: object, failureLevel?: 'WARN' | 'ERROR'}} [options] 是否记录起止、发布反馈卡，以及异常日志级别。
  * @returns {Promise<T>} 操作结果。
  */
 export async function loggedOperation(
   source,
   operation,
   run,
-  { trace = true, notify = true, failureLevel } = {}
+  { trace = true, notify = true, failureLevel, origin = context.getStore()?.origin } = {}
 ) {
   if (!sink) return run()
   const operationId = context.getStore()?.operationId ?? randomUUID()
-  return context.run({ source, operation, operationId }, async () => {
+  return context.run({ source, operation, operationId, origin }, async () => {
     const start = Date.now()
     if (trace) logEvent(source, 'started')
     try {

@@ -1,3 +1,4 @@
+import { withTemporaryDraft } from '@/backend/temporary-draft.js'
 import { useId, useState } from 'react'
 import {
   AlertCircle,
@@ -181,8 +182,7 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
 
   function importFile() {
     void perform(async () => {
-      const { draftId } = await client.assets.createDraft()
-      try {
+      const result = await withTemporaryDraft(client, async (draftId) => {
         const [file] = await desktopHost().importFiles({
           purpose: 'archive',
           draftId,
@@ -191,19 +191,23 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
         })
         if (!file) return
         setStatus({ tone: 'info', text: '正在导入对话…' })
-        const result = await client.conversations.importChats(file.asset)
+        return client.conversations.importChats(file.asset)
+      })
+      if (!result) return
+      const warnings = result.warnings.map((item) => item.message)
+      // 业务已提交，即使目录或自动选择失败也不能显示成导入失败。
+      try {
         await flow.refreshChats()
         const selected = flow.getSnapshot().chats.find((chat) => chat.id === result.chatIds[0])
         if (result.chatIds.length === 1 && selected) flow.selectChat(selected)
-        const warnings = result.warnings.map((item) => item.message)
-        setStatus({
-          tone: warnings.length ? 'warning' : 'success',
-          text: '已导入 ' + result.chatIds.length + ' 个对话。',
-          ...(warnings.length ? { warnings } : {})
-        })
-      } finally {
-        await client.assets.discardDraft(draftId)
+      } catch {
+        warnings.push('列表刷新失败，请重新打开对话列表，无需再次导入。')
       }
+      setStatus({
+        tone: warnings.length ? 'warning' : 'success',
+        text: '已导入 ' + result.chatIds.length + ' 个对话。',
+        ...(warnings.length ? { warnings } : {})
+      })
     })
   }
 
@@ -328,10 +332,7 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
             </div>
             <div className="chat-archive-import-copy">
               <h4>从归档文件导入对话</h4>
-              <p>
-                选择之前导出的 .zip
-                对话归档。
-              </p>
+              <p>选择之前导出的 .zip 对话归档。</p>
             </div>
             <Button type="button" disabled={busy} onClick={importFile}>
               导入对话…

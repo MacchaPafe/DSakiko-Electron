@@ -1,6 +1,8 @@
-import { forwardRef, useId, useState } from 'react'
+import { Choice } from '../../components/ui/Choice.jsx'
+import { forwardRef } from 'react'
+import { useSaveAction } from '../../components/ui/use-save-action.js'
 import { Tab, TabList, Tabs } from '../../components/ui/segmented-tabs.jsx'
-import { Switch } from '../../components/ui/switch.jsx'
+import { SwitchRow } from './SwitchSetting.jsx'
 import {
   domesticDownloads,
   domesticDownloadState,
@@ -71,28 +73,16 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
   { preferences, client, highlighted = false },
   ref
 ) {
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const presetSwitchId = useId()
-  const presetHintId = `${presetSwitchId}-hint`
-
+  const {
+    saving,
+    problem: error,
+    save
+  } = useSaveAction((downloads) => client.settings.update({ downloads }))
   if (!preferences) return null
 
   const groupState = domesticDownloadState(preferences)
   const mode = preferences.detailed ? 'detailed' : 'simple'
   const presetDescription = buildPresetDescription(preferences, groupState)
-
-  async function save(patch) {
-    setSaving(true)
-    setError('')
-    try {
-      await client.settings.update({ downloads: patch })
-    } catch (failure) {
-      setError(failure.message)
-    } finally {
-      setSaving(false)
-    }
-  }
 
   function handleModeChange(nextMode) {
     const detailed = nextMode === 'detailed'
@@ -104,8 +94,7 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
     void save(groupState === true ? internationalDownloads : domesticDownloads)
   }
 
-  function handleSelectMirror(event) {
-    const { mirror, value } = event.currentTarget.dataset
+  function handleSelectMirror(mirror, value) {
     if (!mirror || !value || preferences[mirror] === value) return
     void save({ [mirror]: value })
   }
@@ -131,25 +120,15 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
         data-highlighted={highlighted ? 'true' : undefined}
       >
         {mode === 'simple' ? (
-          <div className="settings-switch-row">
-            <div className="settings-switch-copy">
-              <div className="settings-switch-heading">
-                <label className="settings-switch-title" htmlFor={presetSwitchId}>
-                  使用国内镜像下载
-                </label>
-                {groupState === 'mixed' && <span className="settings-inline-badge">已自定义</span>}
-              </div>
-              <p id={presetHintId}>{presetDescription}</p>
-            </div>
-            <Switch
-              id={presetSwitchId}
-              checked={groupState === true}
-              mixed={groupState === 'mixed'}
-              aria-describedby={presetHintId}
-              disabled={saving}
-              onCheckedChange={handleTogglePreset}
-            />
-          </div>
+          <SwitchRow
+            title="使用国内镜像下载"
+            badge={groupState === 'mixed' ? '已自定义' : null}
+            hint={presetDescription}
+            checked={groupState === true}
+            mixed={groupState === 'mixed'}
+            disabled={saving}
+            onCheckedChange={handleTogglePreset}
+          />
         ) : (
           <div className="settings-mirror-list">
             {MIRROR_ITEMS.map((item) => {
@@ -163,29 +142,14 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
                       当前从 {label} 下载（{isDomestic ? '国内镜像' : '国际源'}）
                     </p>
                   </div>
-                  <div
-                    className="segmented-tabs settings-segment"
-                    role="group"
-                    aria-label={`${item.title}下载来源`}
-                  >
-                    {choices.map((choice) => {
-                      const active = preferences[item.key] === choice.value
-                      return (
-                        <button
-                          key={choice.value}
-                          type="button"
-                          data-state={active ? 'active' : 'inactive'}
-                          aria-pressed={active}
-                          data-mirror={item.key}
-                          data-value={choice.value}
-                          disabled={saving}
-                          onClick={handleSelectMirror}
-                        >
-                          {choice.label}
-                        </button>
-                      )
-                    })}
-                  </div>
+                  <Choice
+                    segmented
+                    label={`${item.title}下载来源`}
+                    value={preferences[item.key]}
+                    options={choices}
+                    disabled={saving}
+                    onChange={(value) => handleSelectMirror(item.key, value)}
+                  />
                 </div>
               )
             })}

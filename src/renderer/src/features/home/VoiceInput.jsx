@@ -1,3 +1,5 @@
+import { useModalDialog } from '../../components/ui/use-modal-dialog.js'
+import { withTemporaryDraft } from '@/backend/temporary-draft.js'
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Mic, Square, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
@@ -93,41 +95,40 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordi
   async function transcribe(operation, blob) {
     if (active.current !== operation) return
     setStatus('transcribing')
-    let draft
     let asset
     try {
       if (!blob.size) throw new Error('录音太短，请再试一次。')
       const base64 = await wavBase64(blob)
       if (active.current !== operation) return
-      draft = await client.assets.createDraft()
-      if (active.current !== operation) return
-      const audio = await client.assets.upload({
-        name: 'voice-input.wav',
-        mediaType: 'audio/wav',
-        purpose: 'audio',
-        draftId: draft.draftId,
-        base64
+      await withTemporaryDraft(client, async (draftId) => {
+        if (active.current !== operation) return
+        const audio = await client.assets.upload({
+          name: 'voice-input.wav',
+          mediaType: 'audio/wav',
+          purpose: 'audio',
+          draftId,
+          base64
+        })
+        asset = audio.asset
+        if (active.current !== operation) return
+        operation.requested = true
+        const value = await client.recognition.transcribe({
+          audio: audio.asset,
+          sampleRateHz: sampleRate,
+          // 当前 Whisper 运行库在语言留空时会按英语解码。
+          language: 'zh',
+          requestId: operation.id
+        })
+        if (active.current !== operation) return
+        if (value.status === 'succeeded') {
+          if (value.text?.trim()) flow.appendRecognition(operation.input, value.text.trim())
+          else setProblem('没有识别到文字，请再试一次。')
+        } else if (value.status === 'failed') setProblem(value.problem?.message ?? '识别失败。')
+        finish(operation)
       })
-      asset = audio.asset
-      if (active.current !== operation) return
-      operation.requested = true
-      const value = await client.recognition.transcribe({
-        audio: audio.asset,
-        sampleRateHz: sampleRate,
-        // 当前 Whisper 运行库在语言留空时会按英语解码。
-        language: 'zh',
-        requestId: operation.id
-      })
-      if (active.current !== operation) return
-      if (value.status === 'succeeded') {
-        if (value.text?.trim()) flow.appendRecognition(operation.input, value.text.trim())
-        else setProblem('没有识别到文字，请再试一次。')
-      } else if (value.status === 'failed') setProblem(value.problem?.message ?? '识别失败。')
-      finish(operation)
     } catch (error) {
       finish(operation, error.message)
     } finally {
-      if (draft) await client.assets.discardDraft(draft.draftId).catch(() => {})
       if (asset) await client.assets.collectUnused({ resources: [asset] }).catch(() => {})
     }
   }
@@ -226,23 +227,9 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordi
 /** @param {{kind: 'asr'|'gsv', onCancel: () => void, onConfirm: () => void}} props 语音资源类型和确认动作。 @returns {import('react').ReactElement} 当前主页上的原生确认框。 */
 export function VoiceInstallDialog({ kind, onCancel, onConfirm }) {
   const synthesis = kind === 'gsv'
-  const element = useRef(null)
-  useEffect(() => {
-    const dialog = element.current
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  function cancel(event) {
-    event.preventDefault()
-    onCancel()
-  }
+  const dialog = useModalDialog(onCancel)
   return (
-    <dialog
-      ref={element}
-      className="home-delete"
-      onCancel={cancel}
-      aria-labelledby="voice-install-title"
-    >
+    <dialog {...dialog} className="home-delete" aria-labelledby="voice-install-title">
       <h2 id="voice-install-title">{synthesis ? '启用语音合成' : '启用语音输入'}</h2>
       <p>
         {synthesis

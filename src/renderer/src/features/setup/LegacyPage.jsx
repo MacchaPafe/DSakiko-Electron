@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useModalDialog } from '../../components/ui/use-modal-dialog.js'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircle2, CircleAlert, Clock3, FolderOpen, LoaderCircle } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
@@ -266,17 +267,9 @@ function LegacyResults({ state }) {
   )
 }
 function CancelImportDialog({ onClose, onConfirm }) {
-  const dialog = useRef(null)
-  useEffect(() => {
-    dialog.current.showModal()
-  }, [])
+  const dialog = useModalDialog(onClose)
   return (
-    <dialog
-      ref={dialog}
-      className="legacy-confirm"
-      onCancel={onClose}
-      aria-labelledby="cancel-import-title"
-    >
+    <dialog {...dialog} className="legacy-confirm" aria-labelledby="cancel-import-title">
       <h2 id="cancel-import-title">取消导入？</h2>
       <p>将停止剩余内容的导入，已经导入的资料会保留。</p>
       <div>

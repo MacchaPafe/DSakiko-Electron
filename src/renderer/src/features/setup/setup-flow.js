@@ -147,10 +147,19 @@ export class SetupFlow {
         }
         wasConnected ||= connected
       })
-      this.stopOnboarding = client.observe('onboarding', null, (snapshot) => {
-        if (!this.current(generation)) return
-        this.update({ onboarding: snapshot })
-      })
+      this.stopOnboarding = client.observe(
+        'onboarding',
+        null,
+        (snapshot) => {
+          if (!this.current(generation)) return
+          this.update({ onboarding: snapshot })
+        },
+        {
+          onProblem: (problem) => {
+            if (this.current(generation)) this.update({ problem: problem.message })
+          }
+        }
+      )
       if (onboarding.initialized) this.update({ view: 'home' })
       else if (onboarding.stage === 'preparing') await this.quickStart()
       else if (this.state.view === 'import') await this.advanceLegacyIfComplete()
@@ -288,24 +297,34 @@ export class SetupFlow {
     if (this.state.onboarding?.initialized) view = 'home'
     this.update({ job, view })
     const generation = this.generation
-    this.stopJob = this.client.observe('setup', job.id, (snapshot) => {
-      if (!this.current(generation) || this.state.job?.id !== snapshot.id) return
-      this.jobRevision += 1
-      const changed =
-        this.state.job.status !== snapshot.status ||
-        this.state.job.download?.components.filter((item) => item.status === 'ready').length !==
-          snapshot.download?.components.filter((item) => item.status === 'ready').length
-      this.update({ job: snapshot })
-      if (snapshot.kind === 'legacy') void this.advanceLegacyIfComplete()
-      else if (changed) {
-        void this.refreshFeatures()
-        if (
-          this.state.managedCatalog &&
-          ['succeeded', 'failed', 'cancelled'].includes(snapshot.status)
-        )
-          void this.refreshManagedCatalog({ localChanged: true })
+    this.stopJob = this.client.observe(
+      'setup',
+      job.id,
+      (snapshot) => {
+        if (!this.current(generation) || this.state.job?.id !== snapshot.id) return
+        this.jobRevision += 1
+        const changed =
+          this.state.job.status !== snapshot.status ||
+          this.state.job.download?.components.filter((item) => item.status === 'ready').length !==
+            snapshot.download?.components.filter((item) => item.status === 'ready').length
+        this.update({ job: snapshot })
+        if (snapshot.kind === 'legacy') void this.advanceLegacyIfComplete()
+        else if (changed) {
+          void this.refreshFeatures()
+          if (
+            this.state.managedCatalog &&
+            ['succeeded', 'failed', 'cancelled'].includes(snapshot.status)
+          )
+            void this.refreshManagedCatalog({ localChanged: true })
+        }
+      },
+      {
+        onProblem: (problem) => {
+          if (this.current(generation) && this.state.job?.id === job.id)
+            this.update({ problem: problem.message })
+        }
       }
-    })
+    )
   }
 
   /** @returns {Promise<void>} 先生成持久计划再受理；丢失计划响应时复用命令身份，避免创建两份任务。 */
@@ -338,7 +357,7 @@ export class SetupFlow {
         return
       }
       this.planRequest ??= {
-        requestId: this.randomId(),
+        requestId: this.client.createCommandId?.() ?? this.randomId(),
         selection: [...this.state.selection],
         accelerator: this.state.catalog?.accelerator
       }
@@ -589,7 +608,10 @@ export class SetupFlow {
     const generation = this.generation
     this.update({ pending: 'import', problem: null })
     try {
-      this.legacyPlan ??= { requestId: this.randomId(), job: null }
+      this.legacyPlan ??= {
+        requestId: this.client.createCommandId?.() ?? this.randomId(),
+        job: null
+      }
       if (!this.legacyPlan.job)
         this.legacyPlan.job = await this.client.call(
           'setup',

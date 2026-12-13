@@ -1,3 +1,4 @@
+import { CommandSessions } from './command-sessions.js'
 import { ResourceImports } from '../backend/resources/imports.js'
 import { Blob, Buffer } from 'node:buffer'
 import { URL } from 'node:url'
@@ -21,12 +22,6 @@ const previewContentTypes = {
   '.webp': 'image/webp'
 }
 
-/**
- * @typedef {object} CommandRecord
- * @property {string} material 方法与参数的语义摘要；同身份不同材料拒绝。
- * @property {Promise<{value?: unknown, problem?: import('../shared/contracts/common.js').Problem}>} result 共享的在途或已完成结果，失败也被记录。
- * @property {number} createdAt 本次运行的登记时间；记录不自动过期，以免重试再次执行副作用。
- */
 /** @typedef {{expiresAt: number, origin: string | null}} EventTicket 一次性 WebSocket 握手票据，绑定获取时的页面来源。 */
 /** @typedef {{owner: string, asset: import('../shared/contracts/common.js').AssetRef, expiresAt: number}} AssetGrant 仅允许读取一个资源的短期凭证。 */
 /** @typedef {{dispose?: () => void}} ServerSubscription 先占位，再异步取得后端取消能力，防止订阅中途断线漏释放。 */
@@ -79,8 +74,7 @@ export async function startHttpServer(
   backend,
   { port = 0, origins = [], token = randomBytes(32).toString('base64url') } = {}
 ) {
-  /** @type {Map<string, CommandRecord>} */
-  const commands = new Map()
+  const commands = new CommandSessions()
   const imports = backend.imports ?? new ResourceImports(backend.assets)
   /** @type {Map<string, EventTicket>} */
   const tickets = new Map()
@@ -129,7 +123,11 @@ export async function startHttpServer(
     requireValue(matches('Bearer ' + token, request.headers.authorization), 'unauthorized')
   }
   /** 仅分派已由路由白名单核准的方法；资源上传将传输数据转换为后端材料。 */
-  function dispatch(namespace, method, args, file) {
+  function dispatch(namespace, method, command, file) {
+    const { args, clientId, sessionId, requestId } = command
+    // 日志只关联短摘要，不能把外部请求提供的任意文字写入反馈文件。
+    const tag = (value) =>
+      typeof value === 'string' && value.length <= 200 ? fingerprint(value).slice(0, 16) : undefined
     const operation = namespace + '.' + method
     const trace =
       (API_METHODS[namespace][method] && !['assets', 'performance'].includes(namespace)) ||
@@ -138,11 +136,32 @@ export async function startHttpServer(
     const backgroundPreview = operation === 'backgrounds.preview'
     return loggedOperation('backend', operation, () => invoke(namespace, method, args, file), {
       trace,
+      origin: { client: tag(clientId), session: tag(sessionId), request: tag(requestId) },
       notify: !backgroundPreview,
       failureLevel: backgroundPreview ? 'WARN' : undefined
     })
   }
   async function invoke(namespace, method, args, file) {
+    // 公开写接口不能绕过确认。进程内导入和初始化可直接构造新存档。
+    if (namespace === 'conversations') {
+      const [, , range] = args
+      const guards = {
+        createTurn: typeof args[3] === 'string',
+        recreateTurn: typeof args[3] === 'string',
+        editAndRecreateTurn: typeof args[4] === 'string',
+        generateScenario: (range === null || typeof range === 'string') && Array.isArray(args[3]),
+        deleteChat: Number.isSafeInteger(args[1]),
+        rollback: Array.isArray(range),
+        truncateFromTurn: Array.isArray(range),
+        editHistory: Boolean(args[1]?.previousContent),
+        renameChat: typeof args[2] === 'string',
+        patchSettings:
+          !(Object.hasOwn(args[1] ?? {}, 'tools') || Object.hasOwn(args[1] ?? {}, 'scenario')) ||
+          Boolean(args[2]?.base)
+      }
+      if (Object.hasOwn(guards, method))
+        requireValue(guards[method], 'precondition_required', '请刷新后再提交这次修改。')
+    }
     if (namespace === 'notices') {
       requireValue(args.length === (method === 'list' ? 0 : 1))
       return backend.notices[method](...args)
@@ -335,6 +354,10 @@ export async function startHttpServer(
       }
       authorize(request)
       requireValue(request.method === 'POST', 'method_not_allowed')
+      if (url.pathname === '/api/v1/command-session') {
+        send(response, 200, { value: { sessionId: commands.open(eventOrigin(request)) } }, request)
+        return
+      }
       // 浏览器 WebSocket 也不能设置鉴权头，使用短期单次票据，避免把长期 token 放进 URL。
       if (url.pathname === '/api/v1/events-ticket') {
         const ticket = randomBytes(24).toString('base64url')
@@ -369,31 +392,23 @@ export async function startHttpServer(
             command.requestId.length > 0 &&
             command.requestId.length <= 200
         )
-        // 在启动副作用前登记共享 Promise，并发重试共同等待同一结果。容量满后拒绝，不淘汰旧身份。
         const fileHash = file && createHash('sha256').update(file).digest('hex')
-        const material = fingerprint({ namespace, method, args: command.args, fileHash })
-        const previous = commands.get(command.requestId)
-        if (previous) {
-          requireValue(previous.material === material, 'request_conflict')
-          pending = previous.result
-        } else {
-          requireValue(
-            commands.size < 10000,
-            'command_capacity',
-            '命令去重记录达到本次运行上限，请重启服务。'
-          )
-          pending = Promise.resolve()
-            .then(() => dispatch(namespace, method, command.args, file))
-            .then(
-              (value) => ({ value: value ?? null }),
-              (error) => ({ problem: problem(error) })
-            )
-          commands.set(command.requestId, { material, result: pending, createdAt: Date.now() })
-        }
-      } else
+        const material = fingerprint({
+          namespace,
+          method,
+          args: command.args,
+          fileHash,
+          requestId: command.requestId
+        })
+        pending = commands.execute(eventOrigin(request), command, material, () =>
+          dispatch(namespace, method, command, file)
+        )
+      } else {
+        commands.acknowledge(eventOrigin(request), command)
         pending = Promise.resolve()
-          .then(() => dispatch(namespace, method, command.args))
+          .then(() => dispatch(namespace, method, command))
           .then((value) => ({ value: value ?? null }))
+      }
       const result = await pending
       send(response, result.problem ? 409 : 200, result, request)
     } catch (error) {
@@ -440,6 +455,7 @@ export async function startHttpServer(
       client.send(JSON.stringify(value))
     }
     client.on('message', async (raw) => {
+      let id, registration
       try {
         const command = JSON.parse(raw.toString())
         requireValue(typeof command.id === 'string' && command.id.length <= 100)
@@ -449,17 +465,25 @@ export async function startHttpServer(
           previous?.dispose?.()
           return
         }
+        requireValue(command.kind === 'subscribe' && !subscriptions.has(command.id))
+        id = command.id
         requireValue(
-          command.kind === 'subscribe' && !subscriptions.has(command.id) && subscriptions.size < 64
+          subscriptions.size < 64,
+          'subscription_capacity',
+          '订阅数量已达上限，请关闭部分页面后重试。'
         )
         // observe 可能需要读盘；先登记占位，退订或断线才能让迟到的订阅立即释放。
-        const registration = {}
-        subscriptions.set(command.id, registration)
-        const listener = (snapshot) => deliver({ kind: 'snapshot', id: command.id, snapshot })
+        registration = {}
+        subscriptions.set(id, registration)
+        // 退订后同一个 ID 可以再次使用，旧订阅的快照或失败不能落到新订阅上。
+        const publish = (event) => {
+          if (subscriptions.get(id) === registration) deliver({ id, ...event })
+        }
+        const listener = (snapshot) => publish({ kind: 'snapshot', snapshot })
         let dispose
         if (command.topic === 'conversation' && command.updates === 'turns-v1')
           dispose = await backend.conversations.observeUpdates(command.key, (update) =>
-            deliver({ id: command.id, ...update })
+            publish(update)
           )
         else if (command.topic === 'conversation')
           dispose = await backend.conversations.observe(command.key, listener)
@@ -472,6 +496,8 @@ export async function startHttpServer(
           dispose = backend.characters.observeChanges(listener)
         else if (command.topic === 'performance')
           dispose = await backend.performance.observe(command.key, listener)
+        else if (command.topic === 'connections')
+          dispose = backend.settings.observeConnections(listener)
         else if (command.topic === 'settings') dispose = await backend.settings.observe(listener)
         else if (command.topic === 'setup')
           dispose = await backend.setup.observe(command.key, listener)
@@ -498,7 +524,13 @@ export async function startHttpServer(
         if (client.readyState !== 1 || subscriptions.get(command.id) !== registration) dispose()
         else registration.dispose = dispose
       } catch (error) {
-        deliver({ kind: 'problem', problem: problem(error) })
+        if (id === undefined) {
+          deliver({ kind: 'problem', problem: problem(error) })
+          return
+        }
+        if (registration && subscriptions.get(id) !== registration) return
+        subscriptions.delete(id)
+        deliver({ kind: 'subscription-error', id, problem: problem(error) })
       }
     })
     client.on('error', () => {})
@@ -513,6 +545,7 @@ export async function startHttpServer(
   })
   baseUrl = 'http://127.0.0.1:' + server.address().port
   const cleanup = setInterval(() => {
+    commands.sweep()
     for (const [key, entry] of tickets) if (entry.expiresAt <= Date.now()) tickets.delete(key)
     for (const [key, entry] of previews) if (entry.expiresAt <= Date.now()) previews.delete(key)
     for (const [key, entry] of grants) {
@@ -532,6 +565,7 @@ export async function startHttpServer(
     async close() {
       closing = true
       clearInterval(cleanup)
+      commands.sweep(true)
       for (const grant of grants.values()) await backend.assets.releaseWhenPossible(grant.owner)
       grants.clear()
       previews.clear()

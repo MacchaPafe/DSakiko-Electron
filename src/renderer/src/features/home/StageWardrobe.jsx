@@ -175,12 +175,28 @@ export function StageWardrobe({
     try {
       await onChoose(form.id, model)
     } catch (error) {
-      setSaveError({ id: model.id, message: error.message })
+      setSaveError({
+        id: model.id,
+        message: error.message,
+        previous: error.code === 'form_changed' ? { form, model, roleId: role.id } : null
+      })
     } finally {
       setSavingId(null)
     }
   }
 
+  async function switchBack() {
+    const { form, model, roleId } = saveError.previous
+    setSavingId(model.id)
+    setSaveError(null)
+    try {
+      await onChoose(form.id, model, roleId, false)
+    } catch (error) {
+      setFormError(error.message)
+    } finally {
+      setSavingId(null)
+    }
+  }
   function retryCatalog() {
     setRetry((value) => value + 1)
   }
@@ -296,6 +312,17 @@ export function StageWardrobe({
               对话中切换人格可能导致身份混淆与缓存率下降
             </p>
           )}
+        </div>
+      )}
+      {saveError?.previous?.roleId === role.id && (
+        <div className="stage-wardrobe-hint" role="alert">
+          {saveError.message}
+          <Button variant="outline" size="sm" disabled={personaBusy} onClick={switchBack}>
+            切回{saveError.previous.form.displayName}并换上{saveError.previous.model.name}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setSaveError(null)}>
+            保留当前人格
+          </Button>
         </div>
       )}
       <div className="stage-wardrobe-list">

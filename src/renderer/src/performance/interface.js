@@ -501,10 +501,16 @@ export class Performance {
    * @param {string} chatId 目标对话。
    * @param {import('../../../shared/contracts/conversation.js').UserSubmission} submission 用户输入。
    * @param {import('../../../shared/contracts/settings.js').TurnOptions} options 本轮覆盖值与稳定业务请求身份。
+   * @param {string} expectedHistory 点击发送时的历史指纹。
    * @returns {Promise<string>} 后端已受理的 Turn 身份。
    */
-  async createTurn(chatId, submission, options) {
-    const turnId = await this.client.conversations.createTurn(chatId, submission, options)
+  async createTurn(chatId, submission, options, expectedHistory) {
+    const turnId = await this.client.conversations.createTurn(
+      chatId,
+      submission,
+      options,
+      expectedHistory
+    )
     this.resumeLive()
     return turnId
   }

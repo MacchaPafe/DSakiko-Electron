@@ -56,6 +56,39 @@ function chat(resources) {
   }
 }
 
+test('提交回调先于索引通知，只在成功时调用，回调异常不改变存档结果', async () => {
+  const { store, assets } = await fixture()
+  const events = []
+  cleanups.push(store.observePreviews(() => events.push('index')))
+  events.length = 0
+  const draft = chat([])
+  const onCommitted = (saved) => {
+    events.push(saved.revision)
+    throw new Error('提交后异常')
+  }
+  const saved = await store.save(draft, { onCommitted })
+  expect(events).toEqual([1, 'index'])
+  expect(assets.maintenanceProblems).toHaveLength(1)
+  expect((await store.load(draft.id)).chat).toEqual(saved)
+  await expect(store.save(draft, { onCommitted })).rejects.toHaveProperty(
+    'problem.code',
+    'revision_conflict'
+  )
+  expect(events).toEqual([1, 'index'])
+})
+
+test('提交回调误返回 Promise 时记录异常并释放索引锁', async () => {
+  const { store, assets } = await fixture()
+  const pending = Promise.withResolvers()
+  try {
+    const saved = await store.save(chat([]), { onCommitted: () => pending.promise })
+    expect((await store.load(saved.id)).chat).toEqual(saved)
+    expect(assets.maintenanceProblems).toHaveLength(1)
+  } finally {
+    pending.resolve()
+  }
+})
+
 test('首屏舞台读取同一版本的背景和可见末句，兼容旧索引和未揭晓抽签', async () => {
   const { assets, store } = await fixture()
   const { asset } = await assets.importAsset(source('stage.png'), 'draft', 'chat-image')
@@ -279,7 +312,19 @@ test('附件表单保留原始字节，并按请求身份和文件内容去重',
   const { assets } = await fixture()
   const server = await startHttpServer({ assets })
   cleanups.push(() => server.close())
-  const client = createBackendClient(server)
+  let drop = true
+  const client = createBackendClient({
+    ...server,
+    fetch: async (url, options) => {
+      const response = await fetch(url, options)
+      if (drop && url.endsWith('/upload')) {
+        drop = false
+        await response.text()
+        throw new Error('上传结果丢失')
+      }
+      return response
+    }
+  })
   cleanups.push(() => client.close())
   const { draftId } = await client.assets.createDraft()
   const metadata = {
@@ -288,16 +333,18 @@ test('附件表单保留原始字节，并按请求身份和文件内容去重',
     mediaType: 'application/octet-stream',
     purpose: 'attachment'
   }
-  const options = { requestId: 'same-upload' }
+  const options = { requestId: client.createCommandId() }
   const bytes = Uint8Array.of(0, 1, 255)
   const upload = () => client.assets.uploadFile(new Blob([bytes]), metadata, options)
+  await expect(upload()).rejects.toThrow('上传结果丢失')
+  await expect(
+    client.assets.uploadFile(new Blob(['changed']), metadata, options)
+  ).rejects.toHaveProperty('code', 'request_conflict')
   const [first, retry] = await Promise.all([upload(), upload()])
   expect(first).toEqual(retry)
   const access = await client.assets.access(first.asset)
   expect(new Uint8Array(await (await fetch(access.url)).arrayBuffer())).toEqual(bytes)
-  await expect(
-    client.assets.uploadFile(new Blob(['changed']), metadata, options)
-  ).rejects.toHaveProperty('code', 'request_conflict')
+  await expect(upload()).rejects.toHaveProperty('code', 'command_expired')
 })
 
 test('系统默认目录与三个独立覆盖值，安装包和重叠路径被拒绝', async () => {

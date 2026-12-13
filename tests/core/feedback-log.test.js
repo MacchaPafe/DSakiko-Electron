@@ -139,13 +139,19 @@ test('未知业务异常通过真实 HTTP 返回相同编号，重放原请求�
     }
   })
   try {
+    const session = await fetch(server.baseUrl + '/api/v1/command-session', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + server.token }
+    }).then((response) => response.json())
     const request = () =>
       fetch(server.baseUrl + '/api/v1/call/settings/saveConnection', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + server.token, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           args: [{ id: 'example', key: 'PRIVATE_API_KEY' }],
-          requestId: 'same-command'
+          requestId: 'same-command',
+          commandSession: session.value.sessionId,
+          sequence: 1
         })
       }).then((response) => response.json())
     const first = await request()

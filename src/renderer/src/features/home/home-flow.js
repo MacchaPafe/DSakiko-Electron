@@ -1,4 +1,8 @@
-import { defaultToolNames, webConflict } from '../../../../shared/tool-options.js'
+import {
+  applyToolSelection,
+  defaultToolNames,
+  webConflict
+} from '../../../../shared/tool-options.js'
 import { AttachmentDraft } from './attachments.js'
 import { uiPreferences } from '../../host/ui-preferences.js'
 import { slashCommandQuery, unescapeSlashMessage } from '../chat/slash-command.js'
@@ -24,6 +28,7 @@ import { diagnosticCommandQuery, unescapeDiagnosticMessage } from '../chat/diagn
  * @property {import('../../../../shared/contracts/settings.js').GlobalSettings|null} settings 全局设置。
  * @property {import('../../../../shared/contracts/models.js').ConnectionDefinition[]} connections 不含凭据的连接目录。
  * @property {import('../../../../shared/contracts/notices.js').Notice[]} notices 按持久顺序排列的通知。
+ * @property {Array<{id:string,title:string,text:string,files:string[],edit:boolean}>} recoveredDrafts 仅本窗口可取回的草稿。
  * @property {string} draft 当前输入会话文本。
  * @property {import('../../../../shared/contracts/common.js').AssetRef|null} draftBackground 草稿中选择的背景。
  * @property {DraftOutfit|null} draftOutfit 新对话暂选的服装，首轮受理时交给正式对话。
@@ -31,6 +36,14 @@ import { diagnosticCommandQuery, unescapeDiagnosticMessage } from '../chat/diagn
  * @property {string|null} problem 可展示的命令错误。
  */
 const NAVIGATION_KEY = 'navigation'
+const DRAFT_PREFIX = 'dsakiko.home.draft.v1.'
+function pageStorage() {
+  try {
+    return globalThis.window?.sessionStorage
+  } catch {
+    return null
+  }
+}
 const RECENT_MODEL_KEY = 'recentModel'
 
 /** @param {HomeTarget} target 导航目标。 @returns {string} 草稿身份，不依赖展示名称。 */
@@ -42,14 +55,24 @@ export function inputKey(target) {
 
 /** 主页业务状态，负责命令身份和迟到结果隔离；不包含 React、模型 SDK 或声音。 */
 export class HomeFlow {
-  /** @param {import('../../backend/client.js').BackendClient} client 应用共享的业务连接。 @param {{storage?: Pick<Storage, 'getItem' | 'setItem'>, randomId?: () => string}} options 导航存储和命令身份。 */
-  constructor(client, { storage = uiPreferences, randomId = () => crypto.randomUUID() } = {}) {
-    Object.assign(this, { client, storage, randomId })
+  /** @param {import('../../backend/client.js').BackendClient} client 应用共享的业务连接。 @param {{storage?: Pick<Storage, 'getItem' | 'setItem'>, draftStorage?: Storage|null, randomId?: () => string}} options 导航存储和命令身份。 */
+  constructor(
+    client,
+    {
+      storage = uiPreferences,
+      draftStorage = pageStorage(),
+      randomId = () => crypto.randomUUID()
+    } = {}
+  ) {
+    Object.assign(this, { client, storage, draftStorage, randomId })
     this.listeners = new Set()
     this.inputs = new Map()
     this.tabChats = new Map()
+    this.recoveries = new Map()
+    this.activeEdits = new Map()
     this.epoch = 0
     this.refreshEpoch = 0
+    this.connectionEpoch = 0
     this.personaEpoch = 0
     this.chatListEpoch = 0
     this.mountEpoch = 0
@@ -62,6 +85,7 @@ export class HomeFlow {
       chats: [],
       activeChats: {},
       pendingChatIds: [],
+      recoveredDrafts: [],
       pendingCharacterIds: [],
       target: { characterId: null, chatId: null, tab: 'single-character' },
       snapshot: null,
@@ -87,6 +111,14 @@ export class HomeFlow {
     if (this.closed) return
     this.state = { ...this.state, ...value }
     for (const listener of this.listeners) listener()
+  }
+  /** 订阅和保存响应共用一个版本检查。 */
+  acceptSettings(settings) {
+    if (settings && !(settings.revision < this.state.settings?.revision)) this.update({ settings })
+  }
+  async saveSpeechSetting(field, value) {
+    const saved = await this.client.settings.update({ speech: { [field]: value } })
+    this.acceptSettings(saved)
   }
   async mount() {
     // StrictMode 会清理后复用同一实例；恢复可用状态，同时隔离上次挂载未完成的查询。
@@ -122,7 +154,11 @@ export class HomeFlow {
         target.tab = 'single-character'
       if (this.epoch === restoredEpoch && this.state.target !== target) this.select(target)
       this.stops = [
-        this.client.settings.observe((settings) => this.update({ settings })),
+        this.client.settings.observe((settings) => this.acceptSettings(settings)),
+        this.client.settings.observeConnections?.(
+          () =>
+            void this.refreshConnections().catch((error) => this.update({ problem: error.message }))
+        ) ?? (() => {}),
         this.client.interactions?.observe?.((data) =>
           this.update({ questions: data.pending ?? [] })
         ) ?? (() => {}),
@@ -130,11 +166,10 @@ export class HomeFlow {
         this.client.conversations.observeActivity?.((snapshot) =>
           this.update({ activeChats: snapshot?.chats ?? {} })
         ) ?? (() => {}),
-        this.client.observe(
-          'chat-previews',
-          null,
-          () => void this.refreshChats().catch((error) => this.update({ problem: error.message }))
-        ),
+        this.client.observe('chat-previews', null, (event) => {
+          if (event?.deletedId) this.forgetChats([event.deletedId])
+          void this.refreshChats().catch((error) => this.update({ problem: error.message }))
+        }),
         this.client.observe(
           'characters',
           null,
@@ -159,20 +194,14 @@ export class HomeFlow {
     const epoch = ++this.refreshEpoch
     void this.refreshPersonas()
     const observingSettings = Boolean(this.stops)
-    const [characters, settings, connections, availability] = await Promise.all([
+    const [characters, settings] = await Promise.all([
       this.client.characters.list(),
       this.client.settings.get(),
-      this.client.settings.listConnections(),
-      this.client.settings.connectionAvailability?.(),
+      this.refreshConnections(),
       this.refreshChats()
     ])
     if (epoch === this.refreshEpoch) {
-      const next = {
-        characters,
-        connections: connections.filter((item) => item.id !== 'builtin-up'),
-        builtinConnection:
-          availability?.builtin ?? connections.some((item) => item.id === 'builtin-up')
-      }
+      const next = { characters }
       // 后续列表刷新不以一次 HTTP 查询覆盖已在观察的设置快照。
       if (!observingSettings && !this.stops) next.settings = settings
       for (const character of characters) {
@@ -188,13 +217,33 @@ export class HomeFlow {
         }
       }
       this.update(next)
-      void this.loadReasoningModels(epoch)
     }
+  }
+  /** 目录刷新和角色刷新可以同时发生，只有最新一次目录查询能更新模型选项。 */
+  async refreshConnections() {
+    const epoch = ++this.connectionEpoch
+    const [connections, availability] = await Promise.all([
+      this.client.settings.listConnections(),
+      this.client.settings.connectionAvailability?.()
+    ])
+    if (this.closed || epoch !== this.connectionEpoch) return
+    this.update({
+      connections: connections.filter((item) => item.id !== 'builtin-up'),
+      builtinConnection:
+        availability?.builtin ?? connections.some((item) => item.id === 'builtin-up'),
+      reasoningModels: []
+    })
+    void this.loadReasoningModels(epoch)
   }
   async refreshChats() {
     const epoch = ++this.chatListEpoch
     const chats = await this.client.conversations.listChats()
-    if (epoch === this.chatListEpoch) this.update({ chats })
+    if (epoch !== this.chatListEpoch || this.closed) return
+    // 初次订阅和重连都会取完整目录。只用成功返回的目录核对原先已知的聊天。
+    const available = new Set(chats.map((c) => c.id))
+    const missing = this.state.chats.filter((c) => !available.has(c.id)).map((c) => c.id)
+    if (missing.length) this.forgetChats(missing, chats)
+    else this.update({ chats })
   }
   /** 刷新可选身份。只有目录读取成功，才可清除已删除的草稿选择。 */
   refreshPersonas = async () => {
@@ -223,10 +272,25 @@ export class HomeFlow {
     for (const refresh of [false, true]) {
       try {
         const reasoningModels = await this.client.settings.listReasoningModels(refresh)
-        if (epoch !== this.refreshEpoch || this.closed) return
+        if (epoch !== this.connectionEpoch || this.closed) return
         this.update({ reasoningModels })
       } catch {
         return
+      }
+    }
+  }
+  // 仅保存本标签页的输入框文本。刷新后附件租约、待执行的意图和命令身份都不能复用。
+  saveText(key, text) {
+    if (this.closed) return
+    try {
+      if (text) this.draftStorage?.setItem(DRAFT_PREFIX + key, text)
+      else this.draftStorage?.removeItem(DRAFT_PREFIX + key)
+    } catch {
+      // 存储已满时也不要在下一次刷新后展示旧内容。
+      try {
+        this.draftStorage?.removeItem(DRAFT_PREFIX + key)
+      } catch {
+        /* 隐私模式下仅保留内存输入。 */
       }
     }
   }
@@ -240,6 +304,11 @@ export class HomeFlow {
         intent: null,
         model,
         attachments: new AttachmentDraft(this.client)
+      }
+      try {
+        input.text = this.draftStorage?.getItem(DRAFT_PREFIX + key) ?? ''
+      } catch {
+        /* 禁用存储不影响编辑。 */
       }
       input.attachments.subscribe(() => {
         if (this.inputs.get(inputKey(this.state.target)) === input) this.update({})
@@ -277,9 +346,17 @@ export class HomeFlow {
       target.chatId,
       (snapshot) => {
         if (epoch !== this.epoch) return
-        this.update({ snapshot, restoredStage: null })
+        this.acceptSnapshot(snapshot, true)
       },
-      { historyDeltas: true }
+      {
+        historyDeltas: true,
+        onProblem: (problem) => {
+          if (epoch !== this.epoch || this.closed) return
+          this.update({ problem: problem.message })
+          // 对话可能已在另一端删除，仅由成功获取的目录决定是否切换聊天。
+          if (problem.code === 'chat_unavailable') void this.refreshChats().catch(() => {})
+        }
+      }
     )
   }
   selectChat = (chat) =>
@@ -334,7 +411,7 @@ export class HomeFlow {
     }
     return { pendingChatIds, pendingCharacterIds }
   }
-  async generateTheatre() {
+  async generateTheatre(expectedScript) {
     const { target, snapshot } = this.state
     const input = this.input()
     if (!snapshot?.admission.canGenerate || input.pending || this.reasoningState().conflict) return
@@ -345,8 +422,14 @@ export class HomeFlow {
     try {
       if (input.savingPreferences) await input.savingPreferences
       const turn = snapshot.chat.turns.at(-1)
-      await this.client.conversations.generateScenario(target.chatId, options, turn?.id ?? null)
+      await this.client.conversations.generateScenario(
+        target.chatId,
+        options,
+        turn?.id ?? null,
+        expectedScript ?? snapshot.history?.turns
+      )
     } catch (error) {
+      this.acceptConflict(error)
       if (this.state.target === target) this.update({ problem: error.message })
     } finally {
       input.pending = false
@@ -393,15 +476,30 @@ export class HomeFlow {
     }
   }
 
+  acceptConflict = (error) => {
+    if (error.code === 'history_changed') this.acceptSnapshot(error.problem?.snapshot)
+  }
+
+  /** HTTP 可以先于推送返回。相同运行实例只前进，重连建立新基线。 */
+  acceptSnapshot(snapshot, fromSubscription = false) {
+    if (!snapshot || snapshot.chat.id !== this.state.target.chatId) return
+    const current = this.state.snapshot
+    if (
+      current &&
+      (snapshot.runtimeId === current.runtimeId
+        ? snapshot.revision < current.revision
+        : !fromSubscription)
+    )
+      return
+    this.recoverMissingEdits(snapshot.chat.id, snapshot.chat.turns)
+    this.update({ snapshot, restoredStage: null, recoveredDrafts: this.recoveryList() })
+  }
+
   /** 只接收当前会话的版本，避免一次查询覆盖更新的观察快照。 */
   async refreshSnapshot(chatId) {
     if (this.state.target.chatId !== chatId) return
     const snapshot = await this.client.conversations.getSnapshot(chatId)
-    if (
-      this.state.target.chatId === chatId &&
-      snapshot.revision >= (this.state.snapshot?.revision ?? 0)
-    )
-      this.update({ snapshot })
+    this.acceptSnapshot(snapshot)
   }
 
   /** 连续点击按顺序保存，读取已提交版本后才撤下对应的乐观显示。 */
@@ -419,20 +517,47 @@ export class HomeFlow {
       this.update({})
     }
   }
-  async setTools(enabled) {
+  async setTools(enabled, intent) {
     const input = this.input()
     const id = this.state.target.chatId
+    input.toolConflict = null
     input.tools = enabled
     this.update({})
     if (id)
       await this.saveToolPreference(
         input,
         id,
-        () => this.client.conversations.setTools(id, { enabled }),
+        async () => {
+          try {
+            await this.client.conversations.changeTools(id, intent)
+          } catch (error) {
+            if (error.code !== 'tool_conflict') throw error
+            if (input.tools === enabled)
+              input.toolConflict = {
+                ...intent,
+                expected: error.problem.expected,
+                message: error.message
+              }
+          }
+        },
         () => {
           if (input.tools === enabled) delete input.tools
         }
       )
+  }
+  resolveToolConflict(accept) {
+    const input = this.input()
+    if (!accept) {
+      input.toolConflict = null
+      this.update({})
+      return
+    }
+    const { names, expected, enabled } = input.toolConflict
+    void this.setTools(applyToolSelection(this.enabledTools(), names, enabled), {
+      names,
+      expected,
+      enabled
+    })
   }
   reasoningState() {
     const state = this.state
@@ -468,12 +593,14 @@ export class HomeFlow {
   }
   setDraft = (text) => {
     this.input().text = text
+    this.saveText(inputKey(this.state.target), text)
     this.update({ draft: text })
   }
   /** @param {InputSession} input 命令选中时的原始草稿。 @param {string} text 选中时的查询。 @returns {void} 仅清除原查询，保留该会话的附件和执行期间的新输入。 */
   consumeCommandText(input, text) {
     if (input.text !== text) return
     input.text = ''
+    for (const [key, current] of this.inputs) if (current === input) this.saveText(key, '')
     if (input === this.input()) this.update({ draft: '' })
   }
   recentModel() {
@@ -565,20 +692,22 @@ export class HomeFlow {
    * @param {import('../../../../shared/contracts/characters.js').CharacterModel} model 选中的服装。
    * @returns {Promise<void>} 正式对话只覆盖当前形态的服装，草稿保留到首轮提交。
    */
-  chooseOutfit = async (formId, model, actorId) => {
+  chooseOutfit = async (formId, model, actorId, checkForm = false) => {
     const { chatId, tab } = this.state.target
     const characterId = tab === 'scripted-dialogue' ? actorId : this.state.target.characterId
     if (!characterId || (!chatId && tab !== 'single-character')) return
     if (chatId) {
-      // 部分更新在后端与最新配置合并，保留其他形态的服装覆盖。
-      await this.client.conversations.patchSettings(chatId, {
+      const patch = {
         characters: {
           [characterId]: {
             formId,
             modelOverrides: { [formId]: model.id }
           }
         }
-      })
+      }
+      if (checkForm)
+        await this.client.conversations.patchSettings(chatId, patch, { expectedFormId: formId })
+      else await this.client.conversations.patchSettings(chatId, patch)
     } else {
       const input = this.input()
       if (input.pending) return
@@ -626,6 +755,7 @@ export class HomeFlow {
   appendRecognition(input, text) {
     if (![...this.inputs.values()].includes(input)) return
     input.text += input.text && !/\s$/.test(input.text) ? '\n' + text : text
+    for (const [key, current] of this.inputs) if (current === input) this.saveText(key, input.text)
     if (input === this.input()) this.update({ draft: input.text })
   }
   /** @param {(chatId: string) => void} [onAccepted] 确认受理后通知舞台。 @param {boolean} [diagnosticCommands] 当前是否使用美元命令。 @returns {Promise<void>} 失败重试复用业务身份，迟到响应仅修改原会话。 */
@@ -633,6 +763,9 @@ export class HomeFlow {
     const target = { ...this.state.target }
     const input = this.input(target)
     const draft = input.text
+    // 草稿不限历史。点击发送后即使还需等待偏好设置，也不能悄悄换成新历史。
+    const expectedHistory = this.state.snapshot?.history?.hash
+    if (missingModel(this.state)) return
     if (
       input.pending ||
       input.savingReplyVoice ||
@@ -701,7 +834,7 @@ export class HomeFlow {
           intent.model && !modelExists(this.state.connections, chatGeneration)
             ? { ...options, generation: intent.model }
             : options
-        await this.client.conversations.createTurn(chatId, submission, turnOptions)
+        await this.client.conversations.createTurn(chatId, submission, turnOptions, expectedHistory)
       } else {
         const settings = {}
         if (intent.background) settings.presentation = { background: intent.background }
@@ -742,14 +875,28 @@ export class HomeFlow {
       if (input.text === draft) input.text = ''
       input.intent = null
       input.pending = false
+      if (target.chatId && this.inputs.get(key) !== input) {
+        // 删除通知可能先于已受理的发送响应到达，迟到响应不得复活旧输入框。
+        if (!input.text && !input.attachments.items.length) this.recoveries.delete(chatId)
+        this.update({ recoveredDrafts: this.recoveryList() })
+        return
+      }
       this.inputs.set('chat:' + chatId, input)
       // 新建占位草稿交给正式聊天后，下一次“新对话”必须得到新的会话身份。
-      if (!target.chatId) this.inputs.delete(key)
+      if (!target.chatId) {
+        this.inputs.delete(key)
+        this.saveText(key, '')
+      }
+      this.saveText('chat:' + chatId, input.text)
       onAccepted?.(chatId)
       // 已打开的对话会收到本轮更新，重新选择会丢掉订阅基线和已加载的舞台。
       if (!target.chatId && inputKey(this.state.target) === key) this.select({ ...target, chatId })
       await this.refreshChats()
     } catch (error) {
+      if (error.code === 'history_changed') {
+        input.intent = null
+        this.acceptConflict(error)
+      }
       if (inputKey(this.state.target) === key) this.update({ problem: error.message })
     } finally {
       input.pending = false
@@ -769,27 +916,126 @@ export class HomeFlow {
   }
   deleteChat = async (chat) => {
     try {
-      const collection = await this.client.conversations.deleteChat(chat.id)
+      const collection = await this.client.conversations.deleteChat(chat.id, chat.revision)
       await this.applyDeletedChats([chat.id])
       if (collection?.failed?.length || collection?.aborted)
         this.update({ problem: '聊天已删除，部分文件未能回收。可在存储空间再次清理。' })
       return true
     } catch (error) {
+      if (['revision_conflict', 'chat_unavailable'].includes(error.code))
+        await this.refreshChats().catch(() => {})
       this.update({ problem: error.message })
       return false
     }
   }
   /** @param {string[]} ids 确认已删除的聊天。清理页面的选择与主页应同步离开这些存档。 */
   async applyDeletedChats(ids) {
+    this.forgetChats(ids)
+    await this.refreshChats().catch((error) => this.update({ problem: error.message }))
+  }
+
+  /** 删除通知与本机响应可能先后到达。按旧侧栏顺序选相邻对话，不等待网络也不抢回导航。 */
+  forgetChats(ids, available) {
     const deleted = new Set(ids)
+    const { chats, target, characters } = this.state
+    const next = available ?? chats.filter((c) => !deleted.has(c.id))
+    ++this.chatListEpoch
     for (const id of deleted) {
-      this.inputs.get('chat:' + id)?.attachments.clear()
+      this.recoverMissingEdits(id, [])
+      const input = this.inputs.get('chat:' + id)
       this.inputs.delete('chat:' + id)
+      this.saveText('chat:' + id, '')
+      if (!input) continue
+      if (input.text || input.attachments.items.length) {
+        this.recoveries.set(id, {
+          input,
+          title: chats.find((c) => c.id === id)?.title || '已删除的对话'
+        })
+      }
     }
     for (const [mode, id] of this.tabChats) if (deleted.has(id)) this.tabChats.set(mode, null)
-    if (deleted.has(this.state.target.chatId)) this.select({ ...this.state.target, chatId: null })
-    this.update({ chats: this.state.chats.filter(({ id }) => !deleted.has(id)) })
-    await this.refresh().catch((error) => this.update({ problem: error.message }))
+    if (deleted.has(target.chatId)) {
+      const index = chats.findIndex((c) => c.id === target.chatId)
+      const old = chats[index]
+      const eligible = next.filter(
+        (c) =>
+          !c.participantIssue &&
+          c.mode === target.tab &&
+          (target.tab === 'single-character'
+            ? c.characterIds[0] === target.characterId
+            : old &&
+              old.characterIds.length === c.characterIds.length &&
+              old.characterIds.every((id) => c.characterIds.includes(id)))
+      )
+      const ordered = [...chats.slice(index + 1), ...chats.slice(0, Math.max(0, index)).reverse()]
+      const neighbor =
+        ordered.map((c) => eligible.find((item) => item.id === c.id)).find(Boolean) ?? eligible[0]
+      if (neighbor) this.selectChat(neighbor)
+      else
+        this.select({
+          ...target,
+          chatId: null,
+          characterId:
+            characters.length && !characters.some((c) => c.id === target.characterId)
+              ? characters[0].id
+              : target.characterId
+        })
+    }
+    this.update({ chats: next, recoveredDrafts: this.recoveryList() })
+  }
+  /** 编辑器只在内容改过且仍打开时登记，正常关闭或开始提交即取消登记。 */
+  trackEdit = (chatId, turnId, text) => {
+    const key = JSON.stringify([chatId, turnId])
+    this.activeEdits.set(key, { chatId, turnId, text })
+    return () => {
+      this.activeEdits.delete(key)
+    }
+  }
+
+  recoverMissingEdits(chatId, turns) {
+    for (const [key, edit] of this.activeEdits) {
+      if (edit.chatId !== chatId || turns?.some((turn) => turn.id === edit.turnId)) continue
+      this.activeEdits.delete(key)
+      // 原附件随原消息归档，不能复制已失去资源引用的文件。
+      this.recoveries.set('edit:' + key, {
+        edit: true,
+        title: this.state.snapshot?.chat.title || '原对话',
+        input: { text: edit.text, attachments: new AttachmentDraft(this.client) }
+      })
+    }
+  }
+
+  recoveryList() {
+    return [...this.recoveries].map(([id, { input, title, edit = false }]) => ({
+      edit,
+      id,
+      title,
+      text: input.text,
+      files: input.attachments.items.map((f) => f.name)
+    }))
+  }
+  /** 用户主动恢复时追加到当前输入框。转移附件租约，避免提前释放或重复上传。 */
+  restoreDraft(id) {
+    const record = this.recoveries.get(id)
+    if (!record || this.state.target.tab !== 'single-character') return
+    const from = record.input
+    const to = this.input()
+    if (from.pending || to.pending || from.attachments.items.some((f) => f.state === 'importing')) {
+      this.update({ problem: '请等待发送或附件导入完成后再恢复。' })
+      return
+    }
+    to.text = [to.text, from.text].filter(Boolean).join('\n')
+    this.saveText(inputKey(this.state.target), to.text)
+    to.intent = null
+    to.attachments.items.push(...from.attachments.items.splice(0))
+    to.attachments.publish()
+    this.recoveries.delete(id)
+    this.update({ draft: to.text, problem: null, recoveredDrafts: this.recoveryList() })
+  }
+  discardRecovery(id) {
+    this.recoveries.get(id)?.input.attachments.clear()
+    this.recoveries.delete(id)
+    this.update({ recoveredDrafts: this.recoveryList() })
   }
   retrySave = async () => {
     const chatId = this.state.target.chatId
@@ -812,6 +1058,7 @@ export class HomeFlow {
     this.closed = true
     this.mountEpoch += 1
     this.refreshEpoch += 1
+    this.connectionEpoch += 1
     this.chatListEpoch += 1
     this.epoch += 1
     this.stopChat?.()
@@ -822,8 +1069,25 @@ export class HomeFlow {
       input.attachments.clear()
       this.clearBackground(input)
     }
+    for (const { input } of this.recoveries.values()) input.attachments.clear()
+    this.activeEdits.clear()
+    this.recoveries.clear()
     this.listeners.clear()
   }
+}
+
+/** @param {HomeState} state 主页快照。 @returns {boolean} 已明确选择的自有模型失效，不得改用另一个自有连接。 */
+export function missingModel(state) {
+  if (state.snapshot?.diagnosticConnection || state.builtinConnection) return false
+  const pair = state.target.chatId
+    ? state.snapshot?.chat.meta.settings.generation
+    : state.draftModel
+  return Boolean(
+    pair?.connectionId &&
+    pair.modelId &&
+    pair.connectionId !== 'builtin-up' &&
+    !modelExists(state.connections, pair)
+  )
 }
 
 /** @param {object} state 主页快照。 @returns {boolean} 当前选择是否指向确实存在的连接和模型；不推断凭据或网络可用性。 */
@@ -874,6 +1138,7 @@ function validUserSelection(connections, selection) {
 
 /** @param {HomeState} state 当前对话或待发送的草稿。 @returns {ModelSelection|null} 生效的自有模型。 */
 export function selectedModel(state) {
+  if (missingModel(state)) return null
   if (!state.target.chatId) {
     return (
       validUserSelection(state.connections, state.draftModel) ??

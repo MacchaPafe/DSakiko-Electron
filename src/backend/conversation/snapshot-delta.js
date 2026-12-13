@@ -25,6 +25,8 @@ export function conversationDelta(previous, next) {
     tail++
 
   const update = { kind: 'conversation-delta', baseRevision: previous.revision, state }
+  // 纯进度更新沿用客户端已有的指纹，避免每次重复传输全量列表。
+  if (isDeepStrictEqual(state.history, previous.history)) delete state.history
   if (revision !== previousChatRevision) update.chatRevision = revision
   if (!isDeepStrictEqual(header, previousHeader)) update.header = header
   if (start !== before.length || start !== turns.length)

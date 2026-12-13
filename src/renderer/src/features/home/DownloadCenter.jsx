@@ -10,7 +10,8 @@ import {
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Progress } from '../../components/ui/progress.jsx'
-import { formatBytes, statusLabel, taskRows } from '../setup/presentation.js'
+import { describeDownload } from './download-presentation.js'
+import { formatBytes, taskRows } from '../setup/presentation.js'
 import { pendingDownloads } from './download-jobs.js'
 import './download-center.css'
 
@@ -20,15 +21,6 @@ const categories = [
   { id: 'backgrounds', label: '舞台背景' },
   { id: 'resources', label: '附加资源' }
 ]
-
-const outfitStatus = {
-  running: '正在下载',
-  installing: '正在校验和安装',
-  paused: '已暂停',
-  interrupted: '等待继续',
-  failed: '下载或安装失败',
-  succeeded: '已安装'
-}
 
 function resourceDescription(job) {
   return (
@@ -56,37 +48,6 @@ function outfitTargetName(job, roles, definitions) {
     .join(' · ')
 }
 
-function describeProgress(job, media) {
-  if (media) {
-    if (!job.progress?.total) return null
-    const { completed, total } = job.progress
-    const description =
-      job.item?.version === 'v2'
-        ? `${completed} / ${total} 个文件`
-        : formatBytes(completed) + ' / ' + formatBytes(total)
-    return { completed, total, description }
-  }
-  const { bytes, totalBytes } = job.download ?? {}
-  if (!totalBytes) return null
-  return {
-    completed: bytes,
-    total: totalBytes,
-    description: formatBytes(bytes) + ' / ' + formatBytes(totalBytes)
-  }
-}
-
-const downloadSources = {
-  'gsv-huggingface': 'Hugging Face',
-  'voices-r2': 'R2',
-  voices: 'ModelScope',
-  gsv: 'ModelScope',
-  asr: 'ModelScope',
-  runtimes: 'ModelScope',
-  bestdori: 'Bestdori',
-  modelscope: 'ModelScope',
-  r2: 'R2'
-}
-
 function DownloadRow({
   job,
   roles,
@@ -110,22 +71,18 @@ function DownloadRow({
     Icon = Picture
     title = job.source.name
   }
-  const completed = job.status === 'succeeded'
-  const installing =
-    job.status === 'installing' ||
-    (job.status === 'running' && ['validating', 'installing', 'committing'].includes(job.phase))
-  const status = media
-    ? outfitStatus[job.status]
-    : statusLabel(job.status === 'running' ? job.phase : job.status)
-  const progress = completed ? null : describeProgress(job, media)
-  const pause = job.status === 'running' && !installing
-  const resume = ['paused', 'failed', 'interrupted'].includes(job.status)
+  const {
+    completed,
+    installing,
+    status,
+    progress,
+    pause,
+    resume,
+    sourceLabel,
+    selectable,
+    resumeLabel
+  } = describeDownload(job)
   const problem = error ?? job.problem?.message
-  let source = job.download?.source
-  if (outfit) source = job.item.mirror ?? job.item.source
-  if (background) source = 'r2'
-  const selectable =
-    (outfit && job.item.version === 'v3') || ['gsv', 'gsv-huggingface'].includes(source)
 
   let destinationLabel = '查看资源'
   if (outfit) destinationLabel = '查看已安装'
@@ -147,17 +104,13 @@ function DownloadRow({
         <div className="download-center-progress-label">
           <span>
             {status}
-            {downloadSources[source] && ` · ${downloadSources[source]}`}
+            {sourceLabel && ` · ${sourceLabel}`}
           </span>
           {progress && <span>{progress.description}</span>}
         </div>
         {!completed && (progress || pause || installing) && (
           <Progress
-            value={
-              progress
-                ? Math.min(100, Math.floor((progress.completed * 100) / progress.total))
-                : null
-            }
+            value={progress?.percent ?? null}
             className="download-center-progress"
             aria-label={title + '下载进度'}
             aria-valuetext={progress?.description}
@@ -187,7 +140,7 @@ function DownloadRow({
         )}
         {resume && (
           <Button size="sm" variant="outline" disabled={pending} value="resume" onClick={control}>
-            {job.status === 'failed' ? '重试' : '继续'}
+            {resumeLabel}
           </Button>
         )}
         {(pause || resume) && (

@@ -353,3 +353,170 @@ test('HomeFlow 订阅全局活跃对话并在发送受理期间跟踪 pending �
   expect(flow.state.pendingChatIds).toEqual([])
   flow.dispose()
 })
+test('跨端删除选择相邻同角色对话，保留两个输入框的文字和附件，迟到刷新不抢导航', async () => {
+  const { flow, client } = fixture()
+  const [a, b, c] = ['a', 'b', 'c'].map((id) => ({
+    id,
+    title: id,
+    mode: 'single-character',
+    characterIds: ['sakiko']
+  }))
+  flow.update({ chats: [a, b, c] })
+  flow.selectChat(c)
+  flow.setDraft('已有内容')
+  flow.selectChat(b)
+  flow.setDraft('还没发')
+  flow.input().attachments.attachExisting({ asset: { id: 'file' }, name: '附件' })
+  client.conversations.listChats = async () => [a, c]
+  await flow.applyDeletedChats(['b'])
+  expect(flow.state.target.chatId).toBe('c')
+  expect(flow.state.draft).toBe('已有内容')
+  expect(flow.state.recoveredDrafts).toHaveLength(1)
+  flow.restoreDraft(flow.state.recoveredDrafts[0].id)
+  expect(flow.state.draft).toBe('已有内容\n还没发')
+  expect(flow.input().attachments.items[0].name).toBe('附件')
+  expect(flow.state.recoveredDrafts).toHaveLength(0)
+  const delayed = Promise.withResolvers()
+  client.conversations.listChats = () => delayed.promise
+  const refresh = flow.refreshChats()
+  flow.selectChat(a)
+  delayed.resolve([a])
+  await refresh
+  expect(flow.state.target.chatId).toBe('a')
+})
+test('语速保存响应迟于另一端推送时保留最新值，停顿失败也不回滚快照', async () => {
+  const { flow, client } = fixture()
+  const gate = Promise.withResolvers()
+  client.settings.update = vi
+    .fn()
+    .mockReturnValueOnce(gate.promise)
+    .mockRejectedValueOnce(new Error('失败'))
+  const request = flow.saveSpeechSetting('speed', 1.2)
+  const latest = { revision: 12, speech: { speed: 1.4, sentencePauseMs: 300 } }
+  flow.acceptSettings(latest)
+  gate.resolve({ revision: 11, speech: { speed: 1.2 } })
+  await request
+  await expect(flow.saveSpeechSetting('sentencePauseMs', 400)).rejects.toThrow()
+  expect(flow.state.settings).toEqual(latest)
+  expect(client.settings.update).toHaveBeenLastCalledWith({ speech: { sentencePauseMs: 400 } })
+})
+test('发送取点击时的历史，冲突后带回快照且保留草稿，迟到推送不倒退', async () => {
+  const { flow, client } = fixture()
+  flow.selectChat({ id: 'c', mode: 'single-character', characterIds: ['sakiko'] })
+  const snap = (revision) => ({
+    revision,
+    runtimeId: 'r',
+    history: { hash: 'h' + revision },
+    chat: { id: 'c', meta: { settings: { generation: {} } } }
+  })
+  flow.acceptSnapshot(snap(1))
+  flow.setDraft('继续')
+  const pending = Promise.withResolvers()
+  flow.input().savingPreferences = pending.promise
+  client.conversations.createTurn = vi.fn().mockRejectedValue({
+    code: 'history_changed',
+    problem: { snapshot: snap(3) },
+    message: '未发送'
+  })
+  const sending = flow.send()
+  flow.acceptSnapshot(snap(2))
+  pending.resolve()
+  await sending
+  flow.acceptSnapshot(snap(2), true)
+  expect(client.conversations.createTurn.mock.calls[0][3]).toBe('h1')
+  expect(flow.state.snapshot.revision).toBe(3)
+  expect(flow.state.draft).toBe('继续')
+  expect(flow.input().intent).toBeNull()
+})
+test('回溯关闭编辑器时可取回改过的文字，不能把文字套给新轮次', () => {
+  const { flow } = fixture()
+  const chat = {
+    id: 'a',
+    mode: 'single-character',
+    characterIds: ['sakiko'],
+    title: '排练',
+    turns: [{ id: 'old' }]
+  }
+  flow.selectChat(chat)
+  flow.acceptSnapshot({ chat, revision: 1 })
+  flow.setDraft('输入框')
+  const stop = flow.trackEdit(chat.id, 'old', '编辑了一半')
+  flow.acceptSnapshot({ chat: { ...chat, turns: [{ id: 'new' }] }, revision: 2 })
+  stop()
+  expect(flow.state.draft).toBe('输入框')
+  expect(flow.state.recoveredDrafts).toHaveLength(1)
+  flow.restoreDraft(flow.state.recoveredDrafts[0].id)
+  expect(flow.state.draft).toBe('输入框\n编辑了一半')
+})
+test('连接查询乱序返回时只使用最后一次的目录和内置连接状态', async () => {
+  const { flow, client } = fixture()
+  const delayed = Promise.withResolvers()
+  client.settings.listConnections = vi
+    .fn()
+    .mockReturnValueOnce(delayed.promise)
+    .mockResolvedValue([])
+  client.settings.connectionAvailability = vi
+    .fn()
+    .mockResolvedValueOnce({ builtin: false })
+    .mockResolvedValue({ builtin: true })
+  const first = flow.refreshConnections()
+  await flow.refreshConnections()
+  delayed.resolve([{ id: 'old' }])
+  await first
+  expect(flow.state.connections).toEqual([])
+  expect(flow.state.builtinConnection).toBe(true)
+})
+
+test('刷新只恢复分对话的文字，首轮受理时新输入移入正式聊天，删除后不再恢复', async () => {
+  const { client } = fixture()
+  const values = new Map()
+  const draftStorage = {
+    getItem: (key) => values.get(key),
+    setItem: (key, text) => values.set(key, text),
+    removeItem: (key) => values.delete(key)
+  }
+  const open = () => new HomeFlow(client, { storage: null, draftStorage })
+  const first = open()
+  first.newChat('anon')
+  first.setDraft('另一个角色')
+  first.newChat('sakiko')
+  first.setDraft('正要发送')
+  const gate = Promise.withResolvers()
+  client.conversations.createChatWithTurn.mockReturnValue(gate.promise)
+  const sending = first.send()
+  first.setDraft('等待时写下的')
+  gate.resolve({ chatId: 'first' })
+  await sending
+  first.dispose()
+  const next = open()
+  next.newChat('sakiko')
+  expect(next.input().text).toBe('')
+  next.newChat('anon')
+  expect(next.input().text).toBe('另一个角色')
+  const target = { chatId: 'first', characterId: 'sakiko', tab: 'single-character' }
+  next.select(target)
+  expect(next.input()).toMatchObject({ text: '等待时写下的', intent: null, pending: false })
+  expect(next.input().attachments.items).toEqual([])
+  next.forgetChats(['first'])
+  expect(open().input(target).text).toBe('')
+  expect(client.conversations.createChatWithTurn).toHaveBeenCalledTimes(1)
+})
+
+test('订阅失败只提示当前聊天，不把暂时无法读取的目录当作已删除', async () => {
+  const { client, flow } = fixture()
+  const select = (chatId) => flow.select({ chatId, characterId: 'sakiko', tab: 'single-character' })
+  select('old')
+  const old = client.conversations.observe.mock.lastCall[2]
+  select('current')
+  const current = client.conversations.observe.mock.lastCall[2]
+  client.conversations.listChats = vi.fn(async () => {
+    throw Error('目录暂不可用')
+  })
+  old.onProblem({ code: 'chat_unavailable', message: '旧页面' })
+  expect(client.conversations.listChats).not.toHaveBeenCalled()
+  current.onProblem({ code: 'chat_unavailable', message: '重新检查对话' })
+  await Promise.resolve()
+  expect(client.conversations.listChats).toHaveBeenCalledTimes(1)
+  expect(flow.state.target.chatId).toBe('current')
+  expect(flow.state.problem).toBe('重新检查对话')
+})

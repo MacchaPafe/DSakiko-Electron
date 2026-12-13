@@ -129,6 +129,7 @@ test('正式客户端续期活动访问与草稿，关闭后释放且停止续�
     baseUrl: 'http://localhost',
     token: 'test',
     fetch: async (url) => {
+      if (url.endsWith('/command-session')) return Response.json({ value: { sessionId: 'test' } })
       const method = url.split('/').at(-1)
       methods.push(method)
       const value = method === 'access' ? { url: 'audio', leaseId: 'lease' } : { draftId: 'draft' }
@@ -155,6 +156,7 @@ test('客户端关闭后才返回的访问凭证也会释放', async () => {
     baseUrl: 'http://localhost',
     token: 'test',
     fetch: async (url) => {
+      if (url.endsWith('/command-session')) return Response.json({ value: { sessionId: 'test' } })
       const method = url.split('/').at(-1)
       methods.push(method)
       if (method === 'access')
@@ -178,6 +180,7 @@ test('租约失效向调用方报告，停止无效续期，并允许显式申�
     baseUrl: 'http://localhost',
     token: 'test',
     fetch: async (url, options) => {
+      if (url.endsWith('/command-session')) return Response.json({ value: { sessionId: 'test' } })
       const method = url.split('/').at(-1)
       calls.push({ method, args: JSON.parse(options.body).args })
       if (method === 'renewDraft')

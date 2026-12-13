@@ -292,6 +292,8 @@ export function HistoryPanel({
   characters,
   onClose,
   onBranch,
+  onConflict,
+  trackEdit,
   returnFromBranch,
   onPlayAudio,
   onPlayTurn,
@@ -535,6 +537,9 @@ export function HistoryPanel({
                 remaining={groups.length - index - 1}
                 rows={rows}
                 onBranch={onBranch}
+                onConflict={onConflict}
+                trackEdit={trackEdit}
+                now={now}
                 diagnosticSummary={summaryText}
                 onInspectDiagnostics={diagnostics?.onInspect ?? null}
                 renderRow={(row, actions, editor) => (

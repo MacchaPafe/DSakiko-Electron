@@ -1,3 +1,4 @@
+import { acceptedTurn, compactReceipts, replacementMaterial, snapshotChat } from './receipts.js'
 import { characterContext } from '../llm/context.js'
 import { spokenText } from '../speech/spoken-text.js'
 import { historicalCharacterNames, participantIssue, requireParticipants } from './participants.js'
@@ -24,6 +25,8 @@ import {
 } from '../core/support.js'
 import { chatSettings } from '../core/defaults.js'
 import { randomInt } from 'node:crypto'
+import { mergeTheatre, resolveTools } from './setting-conditions.js'
+import { historyBasis, checkHistory, matchesRange } from './history-conditions.js'
 import { conversationDelta } from './snapshot-delta.js'
 import { isReplayableDialogue, lastDialogue } from '../../shared/chat-history.js'
 import { REPLY_LINE_PAUSE_MS } from '../../shared/contracts/presentation.js'
@@ -98,11 +101,13 @@ function generationPerformance(character, direction) {
  */
 
 /**
- * @typedef {{ kind: 'user', turnId: string, messageId: string, content: UserSubmission, previousContent?: UserSubmission }} HistoryEdit
+ * @typedef {{ kind: 'user', turnId: string, messageId: string, content: UserSubmission, previousContent: UserSubmission }} HistoryEdit
  */
 
 /**
  * @typedef {object} PreparedTurn
+ * @property {import('../../shared/contracts/presentation.js').Scene} scene 已通过角色和服装校验的场景。
+ * @property {string} resourceOwner 本轮执行期间持有资源的临时持有者 ID。
  * @property {import('../llm/interface.js').GenerationRequest} request 已组装好的模型生成请求，在轮次正式受理时补齐 turnId。
  * @property {import('../../shared/contracts/settings.js').GenerationOptions} generation 本轮生效的生成参数。
  * @property {import('../../shared/contracts/settings.js').SpeechOptions} speech 本轮生效的语音合成参数。
@@ -143,13 +148,13 @@ function generationPerformance(character, direction) {
  * @property {import('../../shared/contracts/conversation.js').AsyncResultItem[]} pending 等待下一轮自动消费的异步交互结果队列。
  * @property {Set<string>} acceptedResults 已接收过的异步交互请求 ID 集合，用于去重。
  * @property {Map<string, {line: LineRef, guideId: string}>} guides 台词 ID 到演出计划项的映射表。
- * @property {Map<string, string>} audioTokens 每句台词当前最新的语音合成令牌，用于丢弃被覆盖的旧合成结果。
+ * @property {Map<string, {ref:LineRef,controller:AbortController}>} audioTokens 每句台词只允许一个任务交付。
  * @property {import('../../shared/contracts/conversation.js').ConversationSnapshot['audioProblems']} audioProblems 单句语音合成失败记录。
  * @property {import('../../shared/contracts/conversation.js').ConversationSnapshot['persistence']} persistence 当前存档保存状态与错误信息。
  * @property {import('../../shared/contracts/common.js').Problem | null} problem 最近一次发生的业务错误。
  * @property {boolean} compressing 是否正在执行历史上下文压缩。
  * @property {import('../../shared/contracts/conversation.js').ParticipantIssue | null} participantIssue 当前历史阅读状态。
- * @property {string} sequenceId 该对话在演出模块中对应的演出序列 ID。
+ * @property {string | null} sequenceId 演出序列 ID，仅在私有状态准备期间为空。
  * @property {import('../../shared/contracts/conversation.js').ConversationSnapshot} [published] 最近一次对外发布的完整快照。
  * @property {boolean} [deleted] 标记该对话是否已被删除，用于拦截迟到的异步任务回写。
  */
@@ -254,9 +259,37 @@ export class Conversations {
     if (!this.loading.has(chatId))
       this.loading.set(
         chatId,
-        this.load(chatId).finally(() => this.loading.delete(chatId))
+        this.loadState(chatId).finally(() => this.loading.delete(chatId))
       )
     return this.loading.get(chatId)
+  }
+
+  /**
+   * 构造私有状态。恢复存档和首轮受理各自在准备完成后登记。
+   * @param {ConversationState['chat']} chat 对话数据。
+   * @param {string} resourceOwner 临时资源持有者。
+   * @param {ConversationState['participantIssue']} [participantIssue] 旧存档的角色问题。
+   * @returns {ConversationState} 尚未对外可见的状态。
+   */
+  createState(chat, resourceOwner, participantIssue = null) {
+    return {
+      chat,
+      sequenceId: null,
+      resourceOwner,
+      revision: 0,
+      active: null,
+      executions: new Map(),
+      group: null,
+      pending: [],
+      acceptedResults: new Set(),
+      guides: new Map(),
+      audioProblems: [],
+      audioTokens: new Map(),
+      persistence: { state: 'saved', problem: null },
+      problem: null,
+      participantIssue,
+      compressing: false
+    }
   }
 
   /**
@@ -264,46 +297,38 @@ export class Conversations {
    * @param {string} chatId 对话 ID。
    * @returns {Promise<ConversationState>} 初始化完成的运行时状态对象。
    */
-  async load(chatId, initialChat = null) {
+  async loadState(chatId) {
     const resourceOwner = await this.assets.createTemporaryOwner('chat-memory')
     let state
     try {
-      const loaded = initialChat
-        ? { status: 'loaded', chat: initialChat }
-        : await this.store.loadProtected(chatId, resourceOwner)
-      requireValue(loaded.status === 'loaded', 'chat_unavailable', '对话不存在或需要恢复存档。')
-      /** @type {ConversationState} */
-      state = {
-        chat: loaded.chat,
-        resourceOwner,
-        revision: 0,
-        active: null,
-        executions: new Map(),
-        group: null,
-        pending: [],
-        acceptedResults: new Set(),
-        guides: new Map(),
-        audioProblems: [],
-        audioTokens: new Map(),
-        persistence: { state: 'saved', problem: null },
-        problem: null,
-        participantIssue: await this.checkParticipants(loaded.chat),
-        compressing: false
+      const loaded = await this.store.loadProtected(chatId, resourceOwner)
+      // 读盘排队期间，首轮可能已在同一索引锁内提交。迟到的读取不能覆盖活跃任务。
+      const current = this.states.get(chatId)
+      if (current) {
+        await this.assets.releaseWhenPossible(resourceOwner)
+        return current
       }
+      requireValue(loaded.status === 'loaded', 'chat_unavailable', '对话不存在或需要恢复存档。')
+      compactReceipts(loaded.chat)
+      state = this.createState(
+        loaded.chat,
+        resourceOwner,
+        await this.checkParticipants(loaded.chat)
+      )
       state.sequenceId = await this.withScene(state.chat, (scene) =>
         this.performance.createSequence(scene, {
           timedDialogue: state.chat.mode === 'single-character'
         })
       )
       // 重启后只恢复存档记录，不自动续跑中断前的生成任务；若有缺少结果的工具调用，直接补记为已中断。
-      const migrated = !initialChat && (await this.migrateModelSelection(state.chat))
+      const migrated = await this.migrateModelSelection(state.chat)
       // 可核实来源的旧版导入选择在补填时落盘，其他旧聊天保留原来的惰性保存策略。
       if (
         this.interruptMissing(state.chat) ||
         (migrated && state.chat.meta.extensions.pythonImport)
       )
         await this.persist(state)
-      if (!initialChat) this.states.set(chatId, state)
+      this.states.set(chatId, state)
       return state
     } catch (error) {
       if (state?.sequenceId) await this.performance.closeSequence(state.sequenceId)
@@ -540,7 +565,8 @@ export class Conversations {
     if (state.participantIssue) reasons.push(state.participantIssue.code)
     return {
       runtimeId: this.runtimeId,
-      chat: copy(state.chat),
+      chat: snapshotChat(state.chat),
+      history: historyBasis(state.chat),
       revision: state.revision,
       activity: state.compressing ? 'compressing' : (state.active?.activity ?? 'idle'),
       activeTurnId: state.active?.turnId ?? null,
@@ -865,7 +891,7 @@ export class Conversations {
    * @param {import('../../shared/contracts/conversation.js').Chat} chat 对话数据。
    * @param {import('../../shared/contracts/conversation.js').UserMessage | null} input 本轮的用户输入消息；情景生成或仅预览历史时为 null。
    * @param {Partial<TurnOptions>} options 本轮的覆盖配置。
-   * @returns {Promise<PreparedTurn & {resourceOwner: string}>} 准备就绪的轮次执行材料及临时资源持有者 ID。
+   * @returns {Promise<PreparedTurn>} 准备就绪的轮次执行材料及临时资源持有者 ID。
    */
   async prepare(chat, input, options, preview = false) {
     requireParticipants(await this.checkParticipants(chat))
@@ -1066,7 +1092,7 @@ export class Conversations {
    * @param {ConversationState} state 对话的运行时状态（调用方需已持有该对话的串行队列锁）。
    * @param {import('../../shared/contracts/conversation.js').UserMessage | null} input 本轮的用户输入消息；情景生成时为 null。
    * @param {TurnOptions} options 本轮的请求 ID 与覆盖配置。
-   * @param {{ replaceId?: string | null, wholeScript?: boolean, automatic?: boolean, delivery?: string | null }} [flags] 受理附加标志：replaceId 指定要替换的最后一轮 ID，automatic 标记是否为工具/提醒触发的自动轮次，delivery 指定本次投递的提醒 ID。
+   * @param {{ replaceId?: string | null, wholeScript?: boolean, kind?:string, requestMaterial?:string, automatic?: boolean, delivery?: string | null }} [flags] 受理附加标志：replaceId 指定要替换的最后一轮 ID，automatic 标记是否为工具/提醒触发的自动轮次，delivery 指定本次投递的提醒 ID。
    * @returns {Promise<string>} 已受理并持久化的新轮次 ID（TurnId）。
    */
   async admit(
@@ -1077,8 +1103,13 @@ export class Conversations {
       replaceId = null,
       wholeScript = false,
       automatic = false,
+      kind = input ? 'createTurn' : 'generateScenario',
+      requestMaterial,
       delivery = null,
-      lotteryDelivery = null
+      lotteryDelivery = null,
+      expectedHistory,
+      expectedTurn,
+      expectedScript
     } = {}
   ) {
     fields(options, ['requestId', 'generation', 'speech', 'excludedTools'])
@@ -1093,26 +1124,39 @@ export class Conversations {
         options.requestId.length > 0 &&
         !['__proto__', 'constructor', 'prototype'].includes(options.requestId)
     )
-    // 只保留原始提交的摘要，避免去重账本继续持有已复制到 workspace 的临时上传原件。
-    const submissionFingerprint =
-      input?.source.kind === 'manual' ? fingerprint(input.content) : null
-    const material = fingerprint({
-      input: input ? { ...input, id: null } : null,
-      options,
-      replaceId,
-      ...(wholeScript && { wholeScript })
-    })
-    // 独立受理账本不随历史截断消失；否则重试旧 requestId 会重新执行已发生的副作用。
-    const receipt = state.chat.meta.extensions.acceptedRequests?.[options.requestId]
-    if (receipt) {
-      requireValue(receipt.material === material, 'request_conflict')
-      return receipt.turnId
-    }
+    // 附件进入工作区后引用会变化，因此按受理前的原始材料计算。
+    if (automatic) kind = 'automatic'
+    const material =
+      requestMaterial ??
+      fingerprint({
+        input: input ? { ...input, id: null } : null,
+        options,
+        replaceId,
+        ...(wholeScript && { wholeScript })
+      })
+    const priorTurn = acceptedTurn(state.chat, options.requestId, kind, material)
+    if (priorTurn) return priorTurn
     const existing = state.chat.turns.find((turn) => turn.meta.requestId === options.requestId)
     if (existing) {
       requireValue(existing.meta.extensions.requestFingerprint === material, 'request_conflict')
       return existing.id
     }
+    // 受理回执优先。断线重试不能因上次发送已改变历史而被当成新请求。
+    const latest = () => this.snapshot(state)
+    if (expectedHistory !== undefined)
+      checkHistory(
+        expectedHistory === historyBasis(state.chat).hash,
+        latest,
+        '对话已更新，这条消息还没发出。'
+      )
+    if (expectedTurn !== undefined)
+      checkHistory(
+        state.chat.turns.at(-1)?.id === replaceId &&
+          historyBasis(state.chat).turns.at(-1) === expectedTurn,
+        latest
+      )
+    if (expectedScript !== undefined)
+      checkHistory(matchesRange(state.chat, 0, expectedScript), latest)
     this.assertIdle(state)
     const candidate = copy(state.chat)
     if (!automatic) for (const lottery of candidate.meta.lotteries ?? []) lottery.cancelled = true
@@ -1268,7 +1312,6 @@ export class Conversations {
           worldbookDiagnostics: [],
           extensions: {
             deepseekReminder: prepared.request.deepseek?.reminder ?? null,
-            requestFingerprint: material,
             contextPreparation: { removedTurnIds: trimmed.removedTurnIds, compressionProblem }
           }
         },
@@ -1279,46 +1322,13 @@ export class Conversations {
       if (scriptDraft) candidate.turns = copy(state.chat.turns)
       else candidate.turns.push(turn)
       candidate.meta.extensions.acceptedRequests ??= {}
-      candidate.meta.extensions.acceptedRequests[options.requestId] = {
-        material,
-        turnId,
-        replaceId,
-        options: copy(options),
-        input: input ? { ...copy(input), id: null } : null,
-        submissionFingerprint
-      }
+      candidate.meta.extensions.acceptedRequests[options.requestId] = { kind, material, turnId }
       if (delivery)
         candidate.meta.reminders.find((item) => item.id === delivery).state = 'delivered'
       if (lotteryDelivery)
         candidate.meta.lotteries.find((item) => item.id === lotteryDelivery).deliveredTurnId =
           turnId
-      // 这是受理点：保存成功之前不替换内存 Chat、消费自动输入或启动 Agent。
-      const saved = await this.characters.withExistingCharacters(
-        candidate.characterIds,
-        () => this.store.save(candidate),
-        candidate.meta.settings.characters
-      )
-      state.chat = saved
-      if (fakeSession) {
-        fakeSession.accept()
-        if (!this.diagnosticOrigins.has(candidate.id))
-          this.diagnosticOrigins.set(candidate.id, new Map())
-        const origins = this.diagnosticOrigins.get(candidate.id)
-        if (replaceId) origins.delete(replaceId)
-        origins.set(turnId, {
-          ...prepared.fakeBinding,
-          runModelId: fakeSession.connection.modelId,
-          scenarioId: fakeSession.scenarioId
-        })
-      }
-      await this.assets
-        .replaceReferences(state.resourceOwner, extractAssetReferences(saved))
-        .catch((error) => this.assets.reportMaintenance(error))
-      if (!automatic || !state.group) {
-        state.group = uuid()
-        state.pending = []
-        this.interactions?.publish()
-      }
+      const resetGroup = !automatic || !state.group
       const execution = { turnId, state: 'running', phase: 'generation', problem: null }
       /** @type {TurnRun} */
       const run = {
@@ -1326,7 +1336,7 @@ export class Conversations {
         scriptDraft: scriptDraft ? turn : null,
         wholeScript,
         replaceId,
-        group: state.group,
+        group: resetGroup ? uuid() : state.group,
         execution,
         activity: 'generating',
         controller: fakeSession?.controller ?? new AbortController(),
@@ -1340,15 +1350,23 @@ export class Conversations {
         diagCallback,
         fakeRelease: fakeSession?.release ?? null
       }
-      state.executions.set(turnId, execution)
-      state.active = run
-      state.problem = null
-      state.participantIssue = null
-      await this.performance
-        .setScene(state.sequenceId, prepared.scene)
-        .catch((error) => this.assets.reportMaintenance(error))
-      this.publish(state)
+      await this.commitAdmission(state, candidate, run, resetGroup)
       accepted = true
+      if (replaceId && !scriptDraft) this.pruneSpeech(state)
+      if (fakeSession) {
+        fakeSession.accept()
+        if (!this.diagnosticOrigins.has(candidate.id))
+          this.diagnosticOrigins.set(candidate.id, new Map())
+        const origins = this.diagnosticOrigins.get(candidate.id)
+        if (replaceId) origins.delete(replaceId)
+        origins.set(turnId, {
+          ...prepared.fakeBinding,
+          runModelId: fakeSession.connection.modelId,
+          scenarioId: fakeSession.scenarioId
+        })
+      }
+      if (resetGroup) this.interactions?.publish()
+      this.publish(state)
       run.done = Promise.resolve()
         .then(() => this.execute(state, run))
         .catch((error) => {
@@ -1363,6 +1381,49 @@ export class Conversations {
         await this.assets.releaseWhenPossible(prepared.resourceOwner)
       }
     }
+  }
+
+  /**
+   * 提交已准备好的轮次。首轮在保存前完成所有初始化，已公开的旧对话则等提交后再更新场景。
+   * @param {ConversationState} state 持有对话队列的运行时状态。
+   * @param {ConversationState['chat']} candidate 含受理凭据的候选存档。
+   * @param {TurnRun} run 尚未启动的任务。
+   * @param {boolean} resetGroup 是否开始新的异步交互组。
+   * @returns {Promise<void>}
+   */
+  async commitAdmission(state, candidate, run, resetGroup) {
+    const first = state.sequenceId === null
+    if (first) {
+      state.sequenceId = await this.performance.createSequence(run.prepared.scene, {
+        timedDialogue: candidate.mode === 'single-character'
+      })
+      await this.assets.replaceReferences(state.resourceOwner, extractAssetReferences(candidate))
+    }
+    // 这里仍持有索引锁，只同步对齐内存。发布事件、更新旧场景和启动任务必须留在锁外。
+    const onCommitted = (saved) => {
+      state.chat = saved
+      if (resetGroup) {
+        state.group = run.group
+        state.pending = []
+      }
+      state.executions.set(run.turnId, run.execution)
+      state.active = run
+      state.problem = null
+      state.participantIssue = null
+      if (first) this.states.set(saved.id, state)
+    }
+    await this.characters.withExistingCharacters(
+      candidate.characterIds,
+      () => this.store.save(candidate, { onCommitted }),
+      candidate.meta.settings.characters
+    )
+    if (first) return
+    await this.assets
+      .replaceReferences(state.resourceOwner, extractAssetReferences(state.chat))
+      .catch((error) => this.assets.reportMaintenance(error))
+    await this.performance
+      .setScene(state.sequenceId, run.prepared.scene)
+      .catch((error) => this.assets.reportMaintenance(error))
   }
 
   /**
@@ -1588,15 +1649,7 @@ export class Conversations {
     await this.assets
       .replaceReferences(state.resourceOwner, extractAssetReferences(state.chat))
       .catch((error) => this.assets.reportMaintenance(error))
-    if (run.replaceId) {
-      const retained = new Set(next.turns.map((turn) => turn.id))
-      for (const [id, entry] of state.guides) {
-        if (retained.has(entry.line.turnId)) continue
-        state.guides.delete(id)
-        state.audioTokens.delete(id)
-      }
-      state.audioProblems = state.audioProblems.filter((entry) => retained.has(entry.line.turnId))
-    }
+    if (run.replaceId) this.pruneSpeech(state)
     run.scriptDraft = null
     for (const { line, ref } of lines) await this.enqueueLine(state, run, line, ref)
   }
@@ -1721,6 +1774,19 @@ export class Conversations {
       ?.lines.find((item) => item.id === ref.lineId)
   }
 
+  /** 仅取消失去来源的任务。保留部分的合成即使晚于回溯完成，也可以正常交付。 */
+  pruneSpeech(state) {
+    for (const [id, token] of state.audioTokens) {
+      if (!state.deleted && this.locate(state.chat, token.ref)) continue
+      state.audioTokens.delete(id)
+      token.controller.abort()
+    }
+    for (const [id, entry] of state.guides) {
+      if (!this.locate(state.chat, entry.line)) state.guides.delete(id)
+    }
+    state.audioProblems = state.audioProblems.filter((entry) => this.locate(state.chat, entry.line))
+  }
+
   /**
    * 为指定台词启动异步语音合成，并在合成期间保护角色声音资源。
    * @param {ConversationState} state 对话的运行时状态。
@@ -1736,14 +1802,23 @@ export class Conversations {
     const signal = run
       ? AbortSignal.any([controller.signal, run.controller.signal])
       : controller.signal
+    // 在聊天队列内同步占用，保护资源的异步准备阶段也不能抢占。
+    const token = { ref, controller }
+    state.audioTokens.set(ref.lineId, token)
+    state.audioProblems = state.audioProblems.filter((item) => item.line.lineId !== ref.lineId)
+    if (!run) this.publish(state)
     this.synthesisControllers.add(controller)
     const pending = this.assets.using(prepared.capabilities, () =>
-      this.synthesizeProtected(state, ref, prepared, run, guideId, signal)
+      this.synthesizeProtected(state, ref, prepared, run, guideId, signal, token)
     )
     this.synthesizing.add(pending)
     try {
       return await pending
     } finally {
+      if (state.audioTokens.get(ref.lineId) === token) {
+        state.audioTokens.delete(ref.lineId)
+        if (!state.deleted) this.publish(state)
+      }
       this.synthesizing.delete(pending)
       this.synthesisControllers.delete(controller)
     }
@@ -1757,13 +1832,10 @@ export class Conversations {
    * @param {TurnRun | null} run 所属轮次的运行控制对象；手动重合成单句音频时为 null。
    * @param {string | null} guideId 关联的演出计划项 ID；手动重合成单句音频时为 null。
    * @param {AbortSignal} signal 用于取消语音合成等待的中断信号。
+   * @param {{ref:LineRef,controller:AbortController}} token 在队列内占用的任务。
    * @returns {Promise<void>}
    */
-  async synthesizeProtected(state, ref, prepared, run, guideId, signal) {
-    const token = uuid()
-    state.audioTokens.set(ref.lineId, token)
-    state.audioProblems = state.audioProblems.filter((item) => item.line.lineId !== ref.lineId)
-    if (!run) this.publish(state)
+  async synthesizeProtected(state, ref, prepared, run, guideId, signal, token) {
     const original = copy(this.locate(state.chat, ref))
     let taskId = null
     let audio = null
@@ -1818,8 +1890,10 @@ export class Conversations {
           state.audioTokens.get(ref.lineId) !== token ||
           fingerprint(line.spoken) !== fingerprint(original.spoken) ||
           signal.aborted
-        )
+        ) {
+          if (guideId) await this.performance.removeGuides([guideId])
           return
+        }
         if (audio) await this.assets.addReferences(state.resourceOwner, [audio.asset])
         state.audioTokens.delete(ref.lineId)
         if (audio || run) line.audio = audio
@@ -1833,10 +1907,6 @@ export class Conversations {
         await this.persist(state)
       })
     } finally {
-      if (state.audioTokens.get(ref.lineId) === token) {
-        state.audioTokens.delete(ref.lineId)
-        if (!state.deleted) this.publish(state)
-      }
       if (taskId) {
         if (run) run.speechTasks = run.speechTasks.filter((id) => id !== taskId)
         await this.speech.releaseTask?.(taskId)
@@ -1890,8 +1960,8 @@ export class Conversations {
   /**
    * 修改指定对话的数据并持久化保存。
    * @param {string} chatId 对话 ID。
-   * @param {(chat: import('../../shared/contracts/conversation.js').Chat) => Promise<void> | void} mutation 对话数据的修改函数，在副本上执行。
-   * @param {boolean} [semantic=false] 是否属于改变对话历史语义的修改。若为 true，会同时作废未消费的异步交互结果与旧音频合成资格。
+   * @param {(chat: import('../../shared/contracts/conversation.js').Chat, state: ConversationState) => Promise<void|false> | void | false} mutation 在副本上修改，明确返回 false 表示目标已满足，跳过保存和副作用。
+   * @param {boolean} [semantic=false] 是否属于改变对话历史语义的修改。若为 true，会同时作废未消费的异步交互结果与失去台词来源的音频合成资格。
    * @returns {Promise<void>}
    */
   async update(chatId, mutation, semantic = false) {
@@ -1902,7 +1972,7 @@ export class Conversations {
         requireParticipants(await this.checkParticipants(state.chat))
       } else requireValue(state.persistence.state !== 'failed', 'save_failed')
       const candidate = copy(state.chat)
-      await mutation(candidate)
+      if ((await mutation(candidate, state)) === false) return
       if (semantic) for (const lottery of candidate.meta.lotteries ?? []) lottery.cancelled = true
       const saved = await this.store.save(candidate)
       state.chat = saved
@@ -1912,10 +1982,10 @@ export class Conversations {
       if (semantic) {
         state.group = null
         state.pending = []
-        state.audioTokens.clear()
         this.interactions?.publish()
         await this.performance.removeGuides([...state.guides.values()].map((item) => item.guideId))
         state.guides.clear()
+        this.pruneSpeech(state)
       }
       this.publish(state)
     })
@@ -2446,24 +2516,30 @@ export class Conversations {
     const material = fingerprint({ chatOptions, submission, options })
     return this.queue.run(chatId, async () => {
       const loaded = await this.store.load(chatId)
+      requireValue(!loaded.deleted, 'chat_deleted', '该对话已删除，旧请求不能再次创建它。')
       if (loaded.status !== 'missing') {
         const receipt = loaded.chat?.meta.extensions?.firstTurn
-        requireValue(receipt?.material === material, 'request_conflict')
-        const accepted = loaded.chat.meta.extensions.acceptedRequests?.[options.requestId]
+        const accepted = loaded.chat?.meta.extensions.acceptedRequests?.[options.requestId]
         requireValue(accepted, 'chat_unavailable')
+        const original =
+          accepted.kind === 'createChatWithTurn' ? accepted.material : receipt?.material
+        requireValue(original === material, 'request_conflict')
         return { chatId, turnId: accepted.turnId }
       }
       return this.assets.using(chatOptions, async (owner) => {
         const chat = await this.newChat(chatOptions, chatId, owner)
-        chat.meta.extensions.firstTurn = { material }
-        const state = await this.load(chatId, chat)
+        const state = this.createState(chat, await this.assets.createTemporaryOwner('chat-memory'))
         try {
-          const turnId = await this.admit(state, this.manualInput(submission), options)
-          this.states.set(chatId, state)
+          const turnId = await this.admit(state, this.manualInput(submission), options, {
+            kind: 'createChatWithTurn',
+            requestMaterial: material
+          })
           return { chatId, turnId }
         } catch (error) {
-          await this.performance.closeSequence(state.sequenceId)
-          await this.assets.releaseWhenPossible(state.resourceOwner)
+          if (this.states.get(chatId) !== state) {
+            if (state.sequenceId) await this.performance.closeSequence(state.sequenceId)
+            await this.assets.releaseWhenPossible(state.resourceOwner)
+          }
           throw error
         }
       })
@@ -2485,12 +2561,15 @@ export class Conversations {
    * @param {string} chatId 目标对话 ID。
    * @param {UserSubmission} submission 用户发送的消息文本与附件。
    * @param {TurnOptions} options 请求标识与本轮临时覆盖的生成选项。
+   * @param {string} [expectedHistory] 客户端发送时的历史摘要。
    * @returns {Promise<string>} 新创建的轮次 ID。
    */
-  async createTurn(chatId, submission, options) {
+  async createTurn(chatId, submission, options, expectedHistory) {
     this.validateSubmission(submission)
     return this.queue.run(chatId, async () =>
-      this.admit(await this.state(chatId), this.manualInput(submission), options)
+      this.admit(await this.state(chatId), this.manualInput(submission), options, {
+        expectedHistory
+      })
     )
   }
 
@@ -2499,9 +2578,10 @@ export class Conversations {
    * @param {string} chatId 目标对话 ID。
    * @param {TurnOptions} options 请求标识与本轮临时覆盖的生成选项。
    * @param {string|null} [expectedLastTurnId] 首页用 null 首次生成，用确认时的末轮 ID 整场替换；省略时沿用原接口。
+   * @param {string[]} [expectedScript] 确认替换的整场轮次摘要。
    * @returns {Promise<string>} 新创建的轮次 ID。
    */
-  async generateScenario(chatId, options, expectedLastTurnId) {
+  async generateScenario(chatId, options, expectedLastTurnId, expectedScript) {
     return this.queue.run(chatId, async () => {
       const state = await this.state(chatId)
       requireValue(state.chat.mode === 'scripted-dialogue', 'scenario_required')
@@ -2514,10 +2594,11 @@ export class Conversations {
         requireValue(typeof expectedLastTurnId === 'string' && expectedLastTurnId.length > 0)
         return this.admit(state, null, options, {
           replaceId: expectedLastTurnId,
+          expectedScript,
           wholeScript: true
         })
       }
-      return this.admit(state, null, options)
+      return this.admit(state, null, options, { expectedScript })
     })
   }
 
@@ -2634,19 +2715,16 @@ export class Conversations {
    * @param {string} chatId 目标对话 ID。
    * @param {string} turnId 要重新生成的最后一轮 ID。
    * @param {TurnOptions} options 请求标识与本轮临时覆盖的生成选项。
+   * @param {string} [expectedTurn] 客户端确认替换的轮次摘要。
    * @returns {Promise<string>} 替换后的新轮次 ID。
    */
-  async recreateTurn(chatId, turnId, options) {
+  async recreateTurn(chatId, turnId, options, expectedTurn) {
     return this.queue.run(chatId, async () => {
       const state = await this.state(chatId)
-      const receipt = state.chat.meta.extensions.acceptedRequests?.[options.requestId]
-      if (receipt) {
-        requireValue(
-          receipt.replaceId === turnId && fingerprint(receipt.options) === fingerprint(options),
-          'request_conflict'
-        )
-        return receipt.turnId
-      }
+      const kind = 'recreateTurn'
+      const requestMaterial = replacementMaterial(turnId, options)
+      const priorTurn = acceptedTurn(state.chat, options.requestId, kind, requestMaterial)
+      if (priorTurn) return priorTurn
       const turn = state.chat.turns.find((item) => item.id === turnId)
       requireValue(turn, 'turn_missing')
       const input =
@@ -2654,7 +2732,12 @@ export class Conversations {
           ? copy(turn.messages.find((message) => message.id === turn.input.messageId))
           : null
       if (input) input.id = uuid()
-      return this.admit(state, input, options, { replaceId: turnId })
+      return this.admit(state, input, options, {
+        kind,
+        requestMaterial,
+        replaceId: turnId,
+        expectedTurn
+      })
     })
   }
 
@@ -2664,23 +2747,17 @@ export class Conversations {
    * @param {string} turnId 要修改并重生成的最后一轮 ID。
    * @param {UserSubmission} submission 修改后的用户消息内容。
    * @param {TurnOptions} options 请求标识与本轮临时覆盖的生成选项。
+   * @param {string} [expectedTurn] 客户端确认替换的轮次摘要。
    * @returns {Promise<string>} 替换后的新轮次 ID。
    */
-  async editAndRecreateTurn(chatId, turnId, submission, options) {
+  async editAndRecreateTurn(chatId, turnId, submission, options, expectedTurn) {
     this.validateSubmission(submission)
     return this.queue.run(chatId, async () => {
       const state = await this.state(chatId)
-      const receipt = state.chat.meta.extensions.acceptedRequests?.[options.requestId]
-      if (receipt) {
-        requireValue(
-          receipt.replaceId === turnId &&
-            fingerprint(receipt.options) === fingerprint(options) &&
-            (receipt.submissionFingerprint ?? fingerprint(receipt.input?.content)) ===
-              fingerprint(submission),
-          'request_conflict'
-        )
-        return receipt.turnId
-      }
+      const kind = 'editAndRecreateTurn'
+      const requestMaterial = replacementMaterial(turnId, options, fingerprint(submission))
+      const priorTurn = acceptedTurn(state.chat, options.requestId, kind, requestMaterial)
+      if (priorTurn) return priorTurn
       const turn = state.chat.turns.find((item) => item.id === turnId)
       requireValue(
         turn?.messages.find((message) => message.id === turn.input.messageId)?.source?.kind ===
@@ -2697,7 +2774,7 @@ export class Conversations {
           extensions: {}
         },
         options,
-        { replaceId: turnId }
+        { kind, requestMaterial, replaceId: turnId, expectedTurn }
       )
     })
   }
@@ -2711,21 +2788,23 @@ export class Conversations {
   async editHistory(chatId, edit) {
     return this.update(
       chatId,
-      async (chat) => {
+      async (chat, state) => {
         requireValue(edit.kind === 'user', 'not_manual_input')
         this.validateSubmission(edit.content)
         const index = chat.turns.findIndex((turn) => turn.id === edit.turnId)
         const message = chat.turns[index]?.messages.find((item) => item.id === edit.messageId)
         requireValue(message?.source?.kind === 'manual', 'not_manual_input')
-        if (edit.previousContent)
-          requireValue(
-            fingerprint([message.content.text, message.content.attachments ?? []]) ===
-              fingerprint([edit.previousContent.text, edit.previousContent.attachments ?? []]),
-            'revision_conflict',
-            '这条消息已在其他窗口修改，请取消后重新编辑。'
-          )
+        requireValue(edit.previousContent, 'precondition_required')
+        const contentHash = (content) => fingerprint([content.text, content.attachments ?? []])
+        const current = contentHash(message.content)
+        if (current === contentHash(edit.content)) return false
+        checkHistory(
+          current === contentHash(edit.previousContent),
+          () => this.snapshot(state),
+          '这条消息已在其他窗口修改，请查看新内容。'
+        )
         message.content = copy(edit.content)
-        await this.prepareWorkFiles(chat, message, (await this.state(chatId)).resourceOwner)
+        await this.prepareWorkFiles(chat, message, state.resourceOwner)
         // 清除被编辑轮次及其后续轮次中的压缩摘要，避免摘要与修改后的原文不一致。
         for (const turn of chat.turns.slice(index))
           turn.messages = turn.messages.filter((message) => message.kind !== 'abstract')
@@ -2738,14 +2817,16 @@ export class Conversations {
    * 删除指定轮次及其之后的所有历史记录。
    * @param {string} chatId 目标对话 ID。
    * @param {string} turnId 起始删除的轮次 ID（该轮次也会被删除）。
+   * @param {string[]} expected 将被移除的轮次摘要，按原顺序排列。
    * @returns {Promise<void>}
    */
-  async truncateFromTurn(chatId, turnId) {
+  async truncateFromTurn(chatId, turnId, expected) {
     return this.update(
       chatId,
-      (chat) => {
+      (chat, state) => {
         const index = chat.turns.findIndex((turn) => turn.id === turnId)
         requireValue(index >= 0, 'turn_missing')
+        checkHistory(matchesRange(chat, index, expected), () => this.snapshot(state))
         chat.turns = chat.turns.slice(0, index)
       },
       true
@@ -2756,20 +2837,18 @@ export class Conversations {
    * 将对话历史回退到指定轮次结束处，删除其后的所有轮次。
    * @param {string} chatId 目标对话 ID。
    * @param {string | null} throughTurnId 要保留的最后一轮 ID（包含该轮）；传 null 时清空全部历史轮次。
+   * @param {string[]} expected 将被移除的轮次摘要，按原顺序排列。
    * @returns {Promise<void>}
    */
-  async rollback(chatId, throughTurnId, expectedRemaining) {
+  async rollback(chatId, throughTurnId, expected) {
     return this.update(
       chatId,
-      (chat) => {
+      (chat, state) => {
         const index =
           throughTurnId === null ? -1 : chat.turns.findIndex((turn) => turn.id === throughTurnId)
         requireValue(throughTurnId === null || index >= 0, 'turn_missing')
-        requireValue(
-          expectedRemaining == null || expectedRemaining === chat.turns.length - index - 1,
-          'history_changed',
-          '后续轮次已变化，请重新确认。'
-        )
+        checkHistory(matchesRange(chat, index + 1, expected), () => this.snapshot(state))
+        if (index + 1 === chat.turns.length) return false
         chat.turns = chat.turns.slice(0, index + 1)
       },
       true
@@ -2805,10 +2884,14 @@ export class Conversations {
       requireParticipants(await this.checkParticipants(state.chat))
       const target = this.locate(state.chat, line)
       requireValue(target?.formId, 'line_missing')
+      requireValue(
+        !state.audioTokens.has(line.lineId),
+        'speech_busy',
+        '这句台词正在合成，请稍后再试。'
+      )
       // 老朗读稿可能已丢失链接名称，重新合成时始终从保存的台词派生。
       target.spoken.text = spokenText(target.text)
       if (!target.spoken.text) {
-        state.audioTokens.delete(line.lineId)
         target.audio = null
         await this.persist(state)
         return
@@ -2955,11 +3038,17 @@ export class Conversations {
    * 修改对话的显示标题。
    * @param {string} chatId 目标对话 ID。
    * @param {string} title 新标题。
+   * @param {string} [previousTitle] 客户端开始改名时的标题。
    * @returns {Promise<void>}
    */
-  async renameChat(chatId, title) {
+  async renameChat(chatId, title, previousTitle) {
     requireValue(typeof title === 'string')
     return this.update(chatId, (chat) => {
+      requireValue(
+        previousTitle === undefined || chat.title === previousTitle || chat.title === title,
+        'revision_conflict',
+        '标题已在其他窗口修改。'
+      )
       chat.meta.extensions.manualTitle = true
       chat.title = title
     })
@@ -2982,6 +3071,21 @@ export class Conversations {
    */
   async setScenario(chatId, options) {
     return this.setting(chatId, 'scenario', options)
+  }
+
+  /** @param {string} chatId 对话。 @param {object} intent 工具选择意图。 @returns {Promise<void>} 合并并保存。 */
+  async changeTools(chatId, intent) {
+    await this.update(chatId, async (chat) => {
+      const selection = chat.meta.settings.tools
+      const next = resolveTools(selection.enabled, intent)
+      if (
+        next.length === selection.enabled.length &&
+        next.every((name) => selection.enabled.includes(name))
+      )
+        return false
+      await this.tools.resolve(chatId, { enabled: next }, this.access, null)
+      selection.enabled = next
+    })
   }
 
   /**
@@ -3181,12 +3285,14 @@ export class Conversations {
    * 部分更新对话配置，数组整体替换，连接和模型以一组校验并写入。
    * @param {string} chatId 对话 ID。
    * @param {import('../../shared/contracts/settings.js').ChatSettingsPatch} patch 要修改的已知配置组。
+   * @param {{base?:object,reviewed?:object[],expectedFormId?:string}} [conditions] 小剧场表单原值、已核对的冲突，或换装依赖的人格。
    * @returns {Promise<void>} 保存后更新对话快照和受影响的舞台。
    */
-  async patchSettings(chatId, patch) {
+  async patchSettings(chatId, patch, conditions = {}) {
+    const { base, expectedFormId, reviewed } = conditions
     const defaults = chatSettings()
     fields(patch, Object.keys(defaults))
-    const changes = copy(patch)
+    let changes = copy(patch)
     const selected = changes.generation
     for (const key of ['speech', 'generation', 'tools', 'worldbook', 'presentation', 'characters'])
       if (Object.hasOwn(changes, key))
@@ -3238,6 +3344,15 @@ export class Conversations {
       return
     }
     await this.update(chatId, async (chat) => {
+      if (expectedFormId !== undefined) {
+        const ids = Object.keys(changes.characters ?? {})
+        requireValue(
+          ids.length === 1 && chat.meta.settings.characters[ids[0]]?.formId === expectedFormId,
+          'form_changed',
+          '人格已切换，已刷新衣柜。'
+        )
+      }
+      if (base) changes = mergeTheatre(base, chat.meta.settings, changes, reviewed)
       const next = merge(chat.meta.settings, changes)
       if (resetsModel) {
         delete next.generation.connectionId
@@ -3549,8 +3664,8 @@ export class Conversations {
    * @param {string} chatId 目标对话 ID。
    * @returns {Promise<object | null>} 文件回收结果。
    */
-  async deleteChat(chatId) {
-    return this.collectDeletedChatResources(await this.removeChat(chatId))
+  async deleteChat(chatId, revision) {
+    return this.collectDeletedChatResources(await this.removeChat(chatId, revision))
   }
 
   async collectDeletedChatResources(resources) {
@@ -3580,7 +3695,7 @@ export class Conversations {
       ])
       await this.store.delete(chatId, state.chat.revision)
       state.deleted = true
-      state.audioTokens.clear()
+      this.pruneSpeech(state)
       state.group = null
       state.pending = []
       this.diagnosticBindings.delete(chatId)
@@ -3681,6 +3796,7 @@ export class Conversations {
     chat.meta.reminders.forEach((reminder) => {
       reminder.state = 'disabled'
     })
+    delete chat.meta.extensions.firstTurn
     delete chat.meta.extensions.acceptedRequests
     delete chat.meta.extensions.reminderCalls
     delete chat.meta.extensions.fileCalls

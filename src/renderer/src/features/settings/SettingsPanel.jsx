@@ -1,3 +1,5 @@
+import { useSaveAction } from '../../components/ui/use-save-action.js'
+import { Choice } from '../../components/ui/Choice.jsx'
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   Archive,
@@ -11,7 +13,7 @@ import {
   X
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { Switch } from '../../components/ui/switch.jsx'
+import { SwitchSetting } from './SwitchSetting.jsx'
 import { desktopHost } from '../../host/desktop.js'
 import { Connections } from './Connections.jsx'
 import { Resources } from './Resources.jsx'
@@ -42,47 +44,18 @@ const REPLY_LANGUAGE_OPTIONS = [
 ]
 
 function SwitchPreference({ settings, section, client, setting, title, hint }) {
-  const [saving, setSaving] = useState(false)
-  const [problem, setProblem] = useState(null)
-  const switchId = useId()
-  const hintId = `${switchId}-hint`
   const checked = settings[section]?.[setting] ?? section === 'display'
-
-  async function handleCheckedChange(nextChecked) {
-    setSaving(true)
-    setProblem(null)
-    try {
-      await client.settings.update({ [section]: { [setting]: nextChecked } })
-    } catch (error) {
-      setProblem(error.message)
-    } finally {
-      setSaving(false)
-    }
+  function change(next) {
+    return client.settings.update({ [section]: { [setting]: next } })
   }
-
   return (
-    <article className="settings-card settings-switch-card">
-      <div className="settings-switch-row">
-        <div className="settings-switch-copy">
-          <label className="settings-switch-title" htmlFor={switchId}>
-            {title}
-          </label>
-          <p id={hintId}>{hint}</p>
-        </div>
-        <Switch
-          id={switchId}
-          checked={checked}
-          aria-describedby={hintId}
-          disabled={!settings[section] || saving}
-          onCheckedChange={handleCheckedChange}
-        />
-      </div>
-      {problem && (
-        <p className="settings-error" role="alert">
-          {problem}
-        </p>
-      )}
-    </article>
+    <SwitchSetting
+      title={title}
+      hint={hint}
+      checked={checked}
+      disabled={!settings[section]}
+      onChange={change}
+    />
   )
 }
 
@@ -90,8 +63,7 @@ function ReplyLanguagePreference({ generation, client, focused }) {
   const titleId = useId()
   const hintId = useId()
   const heading = useRef(null)
-  const [saving, setSaving] = useState(false)
-  const [problem, setProblem] = useState(null)
+  const { saving, problem, save } = useSaveAction(selectLanguage)
 
   useEffect(() => {
     if (focused) {
@@ -101,19 +73,19 @@ function ReplyLanguagePreference({ generation, client, focused }) {
     }
   }, [focused])
 
-  async function selectLanguage(language, translationLanguage) {
+  const selectedLanguage = REPLY_LANGUAGE_OPTIONS.find(
+    ({ language, translationLanguage }) =>
+      generation.language === language &&
+      (language === 'Chinese' || generation.translationLanguage === translationLanguage)
+  )
+  async function selectLanguage(language) {
+    const { translationLanguage } = REPLY_LANGUAGE_OPTIONS.find(
+      (option) => option.language === language
+    )
     if (generation.language === language && generation.translationLanguage === translationLanguage)
       return
-    setSaving(true)
-    setProblem(null)
-    try {
-      // 两个字段一起提交，避免新轮次读到中文台词配中文翻译的中间状态。
-      await client.settings.update({ generation: { language, translationLanguage } })
-    } catch (error) {
-      setProblem(error.message)
-    } finally {
-      setSaving(false)
-    }
+    // 两个字段一起提交，避免新轮次读到中文台词配中文翻译的中间状态。
+    await client.settings.update({ generation: { language, translationLanguage } })
   }
 
   return (
@@ -125,30 +97,18 @@ function ReplyLanguagePreference({ generation, client, focused }) {
           </h4>
           <p id={hintId}>从下一轮起应用到所有对话。</p>
         </div>
-        <div
-          className="segmented-tabs settings-segment"
-          role="group"
-          aria-labelledby={titleId}
-          aria-describedby={hintId}
-        >
-          {REPLY_LANGUAGE_OPTIONS.map(({ language, translationLanguage, label }) => {
-            const active =
-              generation.language === language &&
-              (language === 'Chinese' || generation.translationLanguage === translationLanguage)
-            return (
-              <button
-                key={language}
-                type="button"
-                data-state={active ? 'active' : 'inactive'}
-                aria-pressed={active}
-                disabled={saving}
-                onClick={() => void selectLanguage(language, translationLanguage)}
-              >
-                {label}
-              </button>
-            )
-          })}
-        </div>
+        <Choice
+          segmented
+          label="全局回复语言"
+          describedBy={hintId}
+          value={selectedLanguage?.language}
+          options={REPLY_LANGUAGE_OPTIONS.map(({ language, label }) => ({
+            value: language,
+            label
+          }))}
+          disabled={saving}
+          onChange={save}
+        />
       </div>
       {problem && (
         <p className="settings-error" role="alert">
@@ -279,28 +239,15 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
                 <h4 id={closeBehaviorTitleId}>关闭窗口时</h4>
                 {!state.behavior && <p id={closeBehaviorHintId}>首次关闭时询问</p>}
               </div>
-              <div
-                className="segmented-tabs settings-segment"
-                role="group"
-                aria-labelledby={closeBehaviorTitleId}
-                aria-describedby={state.behavior ? undefined : closeBehaviorHintId}
-              >
-                {WINDOW_CLOSE_OPTIONS.map(({ value, label }) => {
-                  const active = state.behavior === value
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      data-state={active ? 'active' : 'inactive'}
-                      aria-pressed={active}
-                      disabled={saving}
-                      onClick={() => handleCloseBehaviorChange(value)}
-                    >
-                      {label}
-                    </button>
-                  )
-                })}
-              </div>
+              <Choice
+                segmented
+                label="关闭窗口时"
+                describedBy={state.behavior ? undefined : closeBehaviorHintId}
+                options={WINDOW_CLOSE_OPTIONS}
+                value={state.behavior}
+                disabled={saving}
+                onChange={handleCloseBehaviorChange}
+              />
             </div>
           ) : (
             state && (
@@ -524,7 +471,7 @@ export function SettingsPanel({
             />
           )}
           {effectiveSection === 'speech' && gsvReady && (
-            <SpeechSettings settings={state.settings} client={client} />
+            <SpeechSettings settings={state.settings} client={client} flow={flow} />
           )}
           {effectiveSection === 'diagnostics' && diagEnabled && (
             <DiagnosticsSettings

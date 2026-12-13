@@ -1,3 +1,4 @@
+import { readLimitedBytes } from '../core/read-limited.js'
 import path from 'node:path'
 import { readJson, writeJson, requireValue, copy } from '../core/support.js'
 import { providerPresets } from '../../shared/contracts/llm-providers.js'
@@ -72,15 +73,12 @@ export class ModelCatalog {
           signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(15000)])
         })
         requireValue(response.ok, 'model_catalog_unavailable')
-        // 对流逐段限额，避免异常响应无界占用内存。
-        const chunks = []
-        let bytes = 0
-        for await (const chunk of response.body) {
-          bytes += chunk.length
-          requireValue(bytes <= 16 * 1024 * 1024, 'invalid_model_catalog')
-          chunks.push(chunk)
-        }
-        const data = normalize(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+        const bytes = await readLimitedBytes(response, {
+          limit: 16 * 1024 * 1024,
+          code: 'invalid_model_catalog',
+          signal: this.controller.signal
+        })
+        const data = normalize(JSON.parse(bytes.toString('utf8')))
         const next = { version: 1, fetchedAt: this.now(), data }
         this.controller.signal.throwIfAborted()
         await writeJson(this.file, next)

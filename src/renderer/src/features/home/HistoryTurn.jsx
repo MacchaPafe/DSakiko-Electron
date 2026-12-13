@@ -1,4 +1,5 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useLayoutEffect, useState } from 'react'
+import { lastDialogue } from '../../../../shared/chat-history.js'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import {
   AlertTriangle,
@@ -76,6 +77,7 @@ function Actions({ label, items, disabled, triggerClassName }) {
  */
 function InlineMessageEditor({
   action,
+  changed,
   text,
   attachments,
   busy,
@@ -99,18 +101,25 @@ function InlineMessageEditor({
       onCancel()
       return
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canSubmit) {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canSubmit && !changed) {
       event.preventDefault()
       onSubmit()
     }
   }
 
-  const hint =
-    action === 'edit' ? '仅修改这条消息，后续回复会保留。' : '将重新生成回复。'
-  const submitLabel = action === 'edit' ? '保存修改' : '保存并重新生成'
+  const hint = action === 'edit' ? '仅修改这条消息，后续回复会保留。' : '将重新生成回复。'
+  let submitLabel = action === 'edit' ? '保存修改' : '保存并重新生成'
+  if (changed) submitLabel = action === 'edit' ? '用我的版本替换' : '用我的版本重新生成'
 
   return (
     <div className="history-bubble history-bubble-editing">
+      {changed && (
+        <div role="alert">
+          已保存的内容<p>{changed.text}</p>
+          {changed.attachments?.map((file) => file.name).join('、')}
+          <p>下方保留了你的草稿。取消即可保留已保存的内容。</p>
+        </div>
+      )}
       <textarea
         className="history-edit-input"
         autoFocus
@@ -156,9 +165,7 @@ function InlineMessageEditor({
  */
 function TurnConfirmCard({ action, remaining, busy, canConfirm, onCancel, onConfirm }) {
   const danger = action === 'rollback'
-  const message = danger
-    ? '后续的对话内容将被删除。'
-    : '重新生成回复。'
+  const message = danger ? '后续的对话内容将被删除。' : '重新生成回复。'
   const confirmLabel = danger ? '移除后续 ' + remaining + ' 轮' : '重新生成'
 
   return (
@@ -207,6 +214,9 @@ export function HistoryTurn({
   remaining,
   client,
   onBranch,
+  onConflict,
+  trackEdit,
+  now,
   renderRow,
   diagnosticSummary = null,
   onInspectDiagnostics = null
@@ -223,6 +233,19 @@ export function HistoryTurn({
   const lastManual = lastTurn && manual
   const editing = ['edit', 'resend'].includes(intent?.action)
 
+  useLayoutEffect(() => {
+    if (!editing || busy || !text || text === intent.row.text) return
+    return trackEdit?.(chatId, turn.id, text)
+  }, [editing, busy, text, intent, trackEdit, chatId, turn.id])
+
+  const index = snapshot.chat.turns.indexOf(turn)
+  const stamp = snapshot.history?.turns[index]
+  const changed =
+    editing &&
+    manual &&
+    (manual.text !== intent.row.text ||
+      JSON.stringify(manual.attachments) !== JSON.stringify(intent.row.attachments) ||
+      (intent.action === 'resend' && stamp !== intent.stamp))
   function cancelIntent() {
     setIntent(null)
   }
@@ -230,14 +253,21 @@ export function HistoryTurn({
   function begin(action, row) {
     setError('')
     setText(row?.text ?? '')
-    setIntent({ action, row, requestId: crypto.randomUUID(), remaining })
+    setIntent({
+      action,
+      row,
+      requestId: crypto.randomUUID(),
+      remaining,
+      stamp,
+      range: action === 'rollback' ? snapshot.history.turns.slice(index + 1) : null
+    })
   }
 
   function beginRecreate() {
     begin('recreate')
   }
 
-  async function submit(action, row) {
+  async function submit(action, row, range = intent?.range) {
     setBusy(true)
     setError('')
     try {
@@ -246,9 +276,9 @@ export function HistoryTurn({
         const id = await api.forkChat(chatId, turn.id)
         await onBranch(id, chatId)
       }
-      if (action === 'rollback') await api.rollback(chatId, turn.id, intent.remaining)
+      if (action === 'rollback') await api.rollback(chatId, turn.id, range)
       if (action === 'recreate')
-        await api.recreateTurn(chatId, turn.id, { requestId: intent.requestId })
+        await api.recreateTurn(chatId, turn.id, { requestId: intent.requestId }, intent.stamp)
       if (action === 'edit' || action === 'resend') {
         const content = { text, attachments: row.attachments ?? [] }
         if (action === 'edit')
@@ -257,19 +287,31 @@ export function HistoryTurn({
             turnId: turn.id,
             messageId: row.id,
             content,
-            previousContent: { text: row.text, attachments: row.attachments ?? [] }
+            previousContent: { text: manual.text, attachments: manual.attachments ?? [] }
           })
         else
-          await api.editAndRecreateTurn(chatId, turn.id, content, { requestId: intent.requestId })
+          await api.editAndRecreateTurn(
+            chatId,
+            turn.id,
+            content,
+            { requestId: intent.requestId },
+            stamp
+          )
       }
       setIntent(null)
     } catch (failure) {
+      onConflict?.(failure)
+      if (failure.code === 'history_changed')
+        setIntent((old) => old && { ...old, requestId: crypto.randomUUID() })
       setError(failure.message)
     } finally {
       setBusy(false)
     }
   }
 
+  function confirmUpdatedRange() {
+    void submit('rollback', null, snapshot.history.turns.slice(index + 1))
+  }
   function confirm() {
     void submit(intent.action, intent.row)
   }
@@ -329,7 +371,11 @@ export function HistoryTurn({
     })
   }
 
-  const stale = intent?.action === 'rollback' && remaining !== intent.remaining
+  const stale =
+    (intent?.action === 'rollback' &&
+      JSON.stringify(intent.range) !== JSON.stringify(snapshot.history.turns.slice(index + 1))) ||
+    (intent?.action === 'recreate' && intent.stamp !== stamp)
+  const updatedReply = stale && remaining ? lastDialogue(snapshot.chat, now)?.text : null
   const canSubmitEdit =
     editing &&
     !locked &&
@@ -346,7 +392,8 @@ export function HistoryTurn({
       <InlineMessageEditor
         action={intent.action}
         text={text}
-        attachments={row.attachments}
+        changed={changed ? manual : null}
+        attachments={intent.row.attachments}
         busy={busy}
         canSubmit={canSubmitEdit}
         onChangeText={setText}
@@ -408,7 +455,31 @@ export function HistoryTurn({
           triggerClassName="history-turn-menu-trigger"
         />
       </footer>
-      {intent && !editing && (
+      {stale && (
+        <div role="alert" className="home-inline-problem">
+          对话已变化，请核对最新内容。
+          {intent.action === 'rollback' && '当前将移除后续 ' + remaining + ' 轮。'}
+          {updatedReply && (
+            <p>
+              最新回复 {updatedReply.slice(0, 90)}
+              {updatedReply.length > 90 ? '…' : ''}
+            </p>
+          )}
+          <Button size="xs" variant="outline" disabled={busy} onClick={cancelIntent}>
+            取消
+          </Button>
+          <Button
+            size="xs"
+            disabled={locked || (intent.action === 'rollback' ? !remaining : !lastTurn)}
+            onClick={
+              intent.action === 'rollback' ? confirmUpdatedRange : () => begin(intent.action)
+            }
+          >
+            {intent.action === 'rollback' ? '移除这 ' + remaining + ' 轮' : '重新查看确认'}
+          </Button>
+        </div>
+      )}
+      {intent && !editing && !stale && (
         <TurnConfirmCard
           action={intent.action}
           remaining={remaining}

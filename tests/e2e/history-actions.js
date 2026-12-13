@@ -19,7 +19,18 @@ export async function verifyHistoryActions(page, backend, chatId) {
   await userMenu.click()
   await page.getByRole('menuitem', { name: '编辑消息', exact: true }).click()
   await history.getByRole('textbox', { name: '编辑消息' }).fill('原地修改')
-  await history.getByRole('button', { name: '保存修改' }).click()
+  const turn = (await backend.conversations.getSnapshot(chatId)).chat.turns.at(-1)
+  const message = turn.messages.find((item) => item.id === turn.input.messageId)
+  await backend.conversations.editHistory(chatId, {
+    kind: 'user',
+    turnId: turn.id,
+    messageId: message.id,
+    previousContent: message.content,
+    content: { ...message.content, text: '另一端已经修改' }
+  })
+  await history.getByText('另一端已经修改', { exact: true }).waitFor()
+  expect(await history.getByRole('textbox', { name: '编辑消息' }).inputValue()).toBe('原地修改')
+  await history.getByRole('button', { name: '用我的版本替换' }).click()
   await history.getByText('原地修改', { exact: true }).waitFor()
   expect(await history.locator('.history-assistant').count()).toBe(3)
   await history.locator('.history-assistant [aria-haspopup=menu]').first().click()
@@ -64,9 +75,15 @@ export async function verifyHistoryActions(page, backend, chatId) {
   const branch = copies.find((item) => !before.has(item.id))
   expect((await backend.conversations.getSnapshot(branch.id)).chat.turns).toHaveLength(1)
   await backend.conversations.deleteChat(branch.id)
+  await userMenu.click()
+  await page.getByRole('menuitem', { name: '编辑消息', exact: true }).click()
+  await history.getByRole('textbox', { name: '编辑消息' }).fill('回溯前编辑的文字')
   await first.getByRole('button', { name: '本轮操作' }).click()
   await page.getByRole('menuitem', { name: '回溯到本轮结束' }).click()
   await history.getByRole('button', { name: '移除后续 1 轮' }).click()
   await expect.poll(async () => (await snapshot()).chat.turns.length, historyUpdate).toBe(1)
   await page.getByRole('button', { name: '收起聊天记录' }).click()
+  await page.getByText(/原消息已移除 · 查看编辑草稿/).click()
+  await page.getByText('回溯前编辑的文字', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '丢弃草稿' }).click()
 }

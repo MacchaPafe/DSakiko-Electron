@@ -1,3 +1,5 @@
+import { describeDownload } from './download-presentation.js'
+import { withTemporaryDraft } from '@/backend/temporary-draft.js'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Download, Image as Picture, Search, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
@@ -486,11 +488,11 @@ function GalleryCard({ client, item, installed, online, job, onApply, preview })
   function remove() {
     void perform(() => client.backgrounds.remove(item.asset.id))
   }
+  const task = job && describeDownload(job)
   function activate() {
     preview?.cancel()
     if (installed) void perform(() => onApply(installed.asset))
-    else if (job && ['failed', 'paused', 'interrupted'].includes(job.status))
-      void perform(() => client.backgrounds.control(job.id, 'resume'))
+    else if (task?.resume) void perform(() => client.backgrounds.control(job.id, 'resume'))
     else void perform(() => client.backgrounds.start(item.key))
   }
   function startHoverPreview() {
@@ -507,10 +509,9 @@ function GalleryCard({ client, item, installed, online, job, onApply, preview })
   }
   let action = '下载'
   if (installed) action = '应用'
-  else if (job?.status === 'running') action = '正在下载…'
-  else if (job?.status === 'installing') action = '正在保存…'
-  else if (job?.status === 'failed') action = '重试'
-  else if (job && ['paused', 'interrupted'].includes(job.status)) action = '继续'
+  else if (task?.pause) action = '正在下载…'
+  else if (task?.installing) action = '正在保存…'
+  else if (task?.resume) action = task.resumeLabel
   return (
     <article
       className="background-card"
@@ -566,7 +567,7 @@ function GalleryCard({ client, item, installed, online, job, onApply, preview })
               disabled={
                 pending ||
                 (installed && !onApply) ||
-                (!installed && ['running', 'installing'].includes(job?.status))
+                (!installed && (task?.pause || task?.installing))
               }
               onClick={activate}
               onFocus={preview ? startFocusPreview : undefined}
@@ -629,28 +630,23 @@ function BackgroundManager({ client, initial, jobs, onApply, onPreview, current,
   async function importLocal() {
     setBusy(true)
     setError('')
-    let draft
     try {
-      draft = await client.assets.createDraft()
-      const files = await desktopHost().importFiles({
-        purpose: 'chat-image',
-        draftId: draft.draftId,
-        extensions
+      await withTemporaryDraft(client, async (draftId) => {
+        const files = await desktopHost().importFiles({
+          purpose: 'chat-image',
+          draftId,
+          extensions
+        })
+        if (files.length) await client.backgrounds.importImages(files.map((file) => file.asset))
       })
-      if (files.length) await client.backgrounds.importImages(files.map((file) => file.asset))
     } catch (failure) {
       setError(failure.message)
     } finally {
-      if (draft) await client.assets.discardDraft(draft.draftId).catch(() => {})
       setBusy(false)
     }
   }
   const installed = new Map(local?.map((item) => [item.key, item]))
-  const tasks = new Map(
-    jobs
-      .filter((job) => !['succeeded', 'cancelled'].includes(job.status))
-      .map((job) => [job.source.key, job])
-  )
+  const tasks = new Map(pendingDownloads(jobs).map((job) => [job.source.key, job]))
   function renderPane(value) {
     const online = value === 'online'
     const items = online ? catalog : local

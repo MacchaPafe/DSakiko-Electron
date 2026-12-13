@@ -7,6 +7,13 @@ import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { Performance } from '../../src/backend/performance/interface.js'
 import { startHttpServer } from '../../src/server/http-server.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
+import { HomeFlow, selectedModel } from '../../src/renderer/src/features/home/home-flow.js'
+import {
+  compactReceipts,
+  acceptedTurn,
+  replacementMaterial
+} from '../../src/backend/conversation/receipts.js'
+import { fingerprint } from '../../src/backend/core/support.js'
 const cleanups = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -124,6 +131,125 @@ test('首轮受理失败不产生空聊天，成功后重试复用同一轮', as
   expect(agent.run).toHaveBeenCalledTimes(1)
 })
 
+test('首轮索引通知时已可订阅活跃轮次，另一个客户端能停止同一任务', async () => {
+  const started = Promise.withResolvers()
+  const { backend, agent } = await fixture(async (_request, _observer, signal) => {
+    started.resolve(signal)
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+    return { status: 'cancelled' }
+  })
+  const { conversations, store, performance } = backend
+  const sequences = vi.spyOn(performance, 'createSequence')
+  const activity = []
+  cleanups.push(conversations.observeActivity((event) => activity.push(event.chats)))
+  const commit = backend.characters.withExistingCharacters.bind(backend.characters)
+  const release = Promise.withResolvers()
+  const committed = Promise.withResolvers()
+  // 暂停在真实存档提交之后、外层受理返回之前，另一客户端此时已能读到索引。
+  vi.spyOn(backend.characters, 'withExistingCharacters').mockImplementationOnce(async (...args) => {
+    const saved = await commit(...args)
+    committed.resolve(saved)
+    await release.promise
+    return saved
+  })
+  const published = []
+  cleanups.push(
+    store.observePreviews(() => {
+      const first = [...conversations.states.values()].find(
+        (state) => state.chat.meta.extensions.acceptedRequests?.['subscribe-on-commit']
+      )
+      published.push(first?.active?.turnId)
+    })
+  )
+  const creating = conversations.createChatWithTurn(
+    { title: '首轮订阅', characterIds: ['sakiko'], mode: 'single-character' },
+    { text: '你好', attachments: [] },
+    { requestId: 'subscribe-on-commit' }
+  )
+  const snapshots = []
+  try {
+    const saved = await Promise.race([committed.promise, creating])
+    expect((await store.list()).some((entry) => entry.id === saved.id)).toBe(true)
+    cleanups.push(await conversations.observeUpdates(saved.id, (event) => snapshots.push(event)))
+    expect(agent.run).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+  }
+  const { chatId, turnId } = await creating
+  const signal = await started.promise
+  const snapshot = await conversations.getSnapshot(chatId)
+  expect(published).toEqual([undefined, turnId])
+  expect(snapshots[0].snapshot).toMatchObject({
+    activeTurnId: turnId,
+    admission: { canGenerate: false },
+    presentation: { sequenceId: snapshot.presentation.sequenceId },
+    chat: { revision: 1, turns: [{ id: turnId }] }
+  })
+  expect(sequences).toHaveBeenCalledTimes(1)
+  expect(activity.at(-1)[chatId]).toBe('generation')
+  await conversations.stopTurn(chatId, turnId)
+  expect(signal.aborted).toBe(true)
+})
+
+test('加载途中首轮已提交，迟到读取复用已登记状态并释放临时引用', async () => {
+  const { backend } = await fixture()
+  const { conversations, store, performance, assets } = backend
+  const load = store.loadProtected.bind(store)
+  const sequences = vi.spyOn(performance, 'createSequence')
+  const releaseOwner = vi.spyOn(assets, 'releaseWhenPossible')
+  const waiting = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  vi.spyOn(store, 'loadProtected').mockImplementationOnce(async (id, owner) => {
+    waiting.resolve(owner)
+    await release.promise
+    return load(id, owner)
+  })
+  const requestId = 'late-first-load'
+  const chatId = 'first-' + fingerprint(requestId).slice(0, 32)
+  const pending = conversations.state(chatId)
+  const owner = await waiting.promise
+  try {
+    await conversations.createChatWithTurn(
+      { title: '在途读取', characterIds: ['sakiko'], mode: 'single-character' },
+      { text: '你好', attachments: [] },
+      { requestId }
+    )
+  } finally {
+    release.resolve()
+  }
+  const current = conversations.states.get(chatId)
+  expect(await pending).toBe(current)
+  expect(conversations.states.get(chatId)).toBe(current)
+  expect(releaseOwner).toHaveBeenCalledWith(owner)
+  expect(sequences).toHaveBeenCalledTimes(1)
+})
+
+test('首轮存档失败不公开候选状态、通知或任务，回收序列后可用原请求重试', async () => {
+  const { backend, agent } = await fixture()
+  const { conversations, store, performance } = backend
+  const previews = vi.fn()
+  cleanups.push(store.observePreviews(previews))
+  previews.mockClear()
+  const chat = { title: '首轮失败', characterIds: ['sakiko'], mode: 'single-character' }
+  const input = { text: '你好', attachments: [] }
+  const options = { requestId: 'retry-after-write-failure' }
+  const closed = vi.spyOn(performance, 'closeSequence')
+  vi.spyOn(store, 'save').mockImplementationOnce(async (candidate) => {
+    expect(conversations.states.has(candidate.id)).toBe(false)
+    throw new Error('磁盘写入失败')
+  })
+  await expect(conversations.createChatWithTurn(chat, input, options)).rejects.toThrow(
+    '磁盘写入失败'
+  )
+  expect(previews).not.toHaveBeenCalled()
+  expect(conversations.states.size).toBe(0)
+  expect(closed).toHaveBeenCalledTimes(1)
+  expect(agent.run).not.toHaveBeenCalled()
+  const accepted = await conversations.createChatWithTurn(chat, input, options)
+  expect(await conversations.createChatWithTurn(chat, input, options)).toEqual(accepted)
+  expect(agent.run).toHaveBeenCalledTimes(1)
+})
+
 test('全局回复语言应用到新旧对话，已有台词和旧存档设置原样保留', async () => {
   const { backend, chatId, agent } = await fixture()
   await backend.conversations.patchSettings(chatId, {
@@ -237,10 +363,10 @@ test('保存失败保留内存结果，retrySave 不重跑模型', async () => {
   const { backend, chatId, agent } = await fixture()
   const originalSave = backend.store.save.bind(backend.store)
   let count = 0
-  backend.store.save = async (value) => {
+  backend.store.save = async (value, options) => {
     count += 1
     if (count > 1) throw new Error('disk failed')
-    return originalSave(value)
+    return originalSave(value, options)
   }
   await backend.conversations.createTurn(
     chatId,
@@ -348,7 +474,8 @@ test('真实 HTTP/WS 与前端封装；凭据隔离和路由白名单', async ()
   const turnId = await client.conversations.createTurn(
     chatId,
     { text: 'http', attachments: [] },
-    { requestId: 'http' }
+    { requestId: 'http' },
+    snapshots.at(-1).history.hash
   )
   await until(() =>
     snapshots.some((snapshot) =>
@@ -463,7 +590,11 @@ test('重生成请求重试及删除历史后的旧请求均不重跑', async ()
     second
   )
   await until(async () => (await backend.conversations.getSnapshot(chatId)).admission.canGenerate)
-  await backend.conversations.rollback(chatId, null)
+  await backend.conversations.rollback(
+    chatId,
+    null,
+    (await backend.conversations.getSnapshot(chatId)).history.turns
+  )
   expect(await backend.conversations.createTurn(chatId, input, { requestId: 'original' })).toBe(
     first
   )
@@ -504,7 +635,12 @@ test('增量订阅与全量订阅一致，保留未编辑轮次，回溯和重�
   }
   await verify()
   for (const text of ['第一轮', '第二轮']) {
-    await client.conversations.createTurn(chatId, { text, attachments: [] }, { requestId: text })
+    await client.conversations.createTurn(
+      chatId,
+      { text, attachments: [] },
+      { requestId: text },
+      (await client.conversations.getSnapshot(chatId)).history.hash
+    )
     await until(async () => !(await backend.conversations.getSnapshot(chatId)).activeTurnId)
   }
   await verify()
@@ -513,15 +649,16 @@ test('增量订阅与全量订阅一致，保留未编辑轮次，回溯和重�
     kind: 'user',
     turnId: first.id,
     messageId: first.messages[0].id,
+    previousContent: first.messages[0].content,
     content: { text: '改写第一轮', attachments: [] }
   })
   await verify()
   expect(latest.chat.turns[1]).toBe(second)
   expect(first.messages[0].content.text).toBe('第一轮')
-  await client.conversations.rollback(chatId, first.id)
+  await client.conversations.rollback(chatId, first.id, latest.history.turns.slice(1))
   await verify()
   sockets[0].close()
-  await client.conversations.rollback(chatId, null)
+  await client.conversations.rollback(chatId, null, latest.history.turns)
   await until(() => sockets.length >= 2 && latest.chat.turns.length === 0)
   await verify()
 })
@@ -978,9 +1115,9 @@ test('小剧场允许空情境；新剧本提交前失败或取消均保留已�
   await completed()
   expect((await backend.store.load(id)).chat.turns).toEqual(original)
   const save = backend.store.save.bind(backend.store)
-  const failingSave = vi.spyOn(backend.store, 'save').mockImplementation((chat) => {
+  const failingSave = vi.spyOn(backend.store, 'save').mockImplementation((chat, options) => {
     if (chat.turns.at(-1)?.meta.requestId === 'disk-failure') throw Error('保存失败')
-    return save(chat)
+    return save(chat, options)
   })
   await chats.generateScenario(id, { requestId: 'disk-failure' }, last)
   await completed()
@@ -1259,4 +1396,341 @@ test('observeActivity 仅推送首次生成运行态阶段，停止立刻撤回�
   } finally {
     stopObserving()
   }
+})
+test('历史前提按范围检查，末轮同数量替换后不能沿用旧确认，重试仍返回已受理轮次', async () => {
+  const { backend, chatId, agent } = await fixture()
+  const api = backend.conversations
+  const snap = () => api.getSnapshot(chatId)
+  const idle = () => until(async () => !(await snap()).activeTurnId)
+  const send = async (text, expected) =>
+    api.createTurn(chatId, { text, attachments: [] }, { requestId: text }, expected)
+  const start = await snap()
+  const first = await send('第一轮', start.history.hash)
+  await idle()
+  await expect(send('错过推送', start.history.hash)).rejects.toMatchObject({
+    problem: { code: 'history_changed', snapshot: { chat: { id: chatId } } }
+  })
+  expect(await send('第一轮', start.history.hash)).toBe(first)
+  const second = await send('第二轮', (await snap()).history.hash)
+  await idle()
+  const before = await snap()
+  const old = before.history.turns.slice(1)
+  const replacement = await api.recreateTurn(chatId, second, { requestId: '替换' }, old[0])
+  await idle()
+  await expect(api.rollback(chatId, first, old)).rejects.toHaveProperty(
+    'problem.code',
+    'history_changed'
+  )
+  const latest = await snap()
+  expect(latest.chat.turns.at(-1).id).toBe(replacement)
+  const msg = latest.chat.turns[1].messages[0]
+  await api.editHistory(chatId, {
+    kind: 'user',
+    turnId: replacement,
+    messageId: msg.id,
+    previousContent: msg.content,
+    content: { text: '手机已修改', attachments: [] }
+  })
+  await expect(
+    api.editAndRecreateTurn(
+      chatId,
+      replacement,
+      { text: '旧草稿', attachments: [] },
+      { requestId: '修改' },
+      latest.history.turns[1]
+    )
+  ).rejects.toHaveProperty('problem.code', 'history_changed')
+  expect(agent.run).toHaveBeenCalledTimes(3)
+  const after = await snap()
+  await api.renameChat(chatId, '手机改名')
+  await expect(api.deleteChat(chatId, after.chat.revision)).rejects.toHaveProperty(
+    'problem.code',
+    'revision_conflict'
+  )
+  await api.rollback(chatId, first, after.history.turns.slice(1))
+  expect((await snap()).chat.turns).toHaveLength(1)
+})
+test('两个旧工具视图可独立关闭不同工具，依赖变化要求重新确认', async () => {
+  const { backend, chatId } = await fixture()
+  const api = backend.conversations
+  const get = async () => (await api.getSnapshot(chatId)).chat.meta.settings.tools.enabled
+  const base = await get()
+  const off = async (name, expected = base) =>
+    api.changeTools(chatId, { names: [name], enabled: false, expected })
+  await Promise.all([off('get_weather'), off('ask_user')])
+  expect(await get()).not.toContain('get_weather')
+  expect(await get()).not.toContain('ask_user')
+  await off('create_reminder')
+  const noReminder = await get()
+  await api.changeTools(chatId, { names: ['create_reminder'], enabled: true, expected: noReminder })
+  await expect(off('get_current_datetime', noReminder)).rejects.toHaveProperty(
+    'problem.code',
+    'tool_conflict'
+  )
+  expect(await get()).toContain('create_reminder')
+  await off('get_current_datetime', await get())
+  expect(await get()).not.toContain('create_reminder')
+})
+
+test('表单保留其他端的独立改动，情景冲突不能部分保存，旧衣柜不能切换人格', async () => {
+  const { backend, chatId } = await fixture()
+  const api = backend.conversations
+  const current = async () => (await api.getSnapshot(chatId)).chat.meta.settings
+  const draft = {
+    situation: '排练',
+    characters: { sakiko: { speakingStyle: '轻声', interaction: '' } },
+    referenceFiles: []
+  }
+  await api.patchSettings(chatId, { scenario: draft })
+  const base = await current()
+  await api.patchSettings(chatId, { scenario: { situation: '演出' } })
+  await api.patchSettings(
+    chatId,
+    {
+      scenario: { ...draft, characters: { sakiko: { speakingStyle: '慢一点', interaction: '' } } }
+    },
+    { base }
+  )
+  const updated = await current()
+  expect(updated.scenario.situation).toBe('演出')
+  expect(updated.scenario.characters.sakiko.speakingStyle).toBe('慢一点')
+  await expect(
+    api.patchSettings(
+      chatId,
+      { scenario: { ...draft, situation: '回家' }, tools: { enabled: [] } },
+      { base }
+    )
+  ).rejects.toHaveProperty('problem.code', 'settings_conflict')
+  expect(await current()).toEqual(updated)
+  await expect(
+    api.patchSettings(
+      chatId,
+      { characters: { sakiko: { formId: 'old' } } },
+      { expectedFormId: 'old' }
+    )
+  ).rejects.toHaveProperty('problem.code', 'form_changed')
+})
+test('同句自动合成期间拒绝手动抢占，保留演出完成路径', async () => {
+  const { backend, chatId } = await fixture()
+  const chats = backend.conversations
+  const gate = Promise.withResolvers()
+  backend.characters.resolveVoice = async () => ({ voice: {} })
+  backend.speech.submit = vi.fn(async () => 'single-task')
+  backend.speech.waitForResult = vi.fn(() => gate.promise)
+  await chats.setSpeechOptions(chatId, { enabled: true })
+  await chats.createTurn(chatId, { text: '开始', attachments: [] }, { requestId: 'auto-audio' })
+  try {
+    await until(() => backend.speech.waitForResult.mock.calls.length === 1)
+    // 合成任务可能已在等待，包含这句台词的快照尚未发布。
+    await until(async () => (await chats.getSnapshot(chatId)).presentation.lines.length === 1)
+    const { presentation } = await chats.getSnapshot(chatId)
+    await expect(chats.regenerateAudio(chatId, presentation.lines[0].line)).rejects.toHaveProperty(
+      'problem.code',
+      'speech_busy'
+    )
+    expect(backend.speech.submit).toHaveBeenCalledTimes(1)
+  } finally {
+    gate.resolve({ status: 'cancelled' })
+  }
+  await until(async () => !(await chats.getSnapshot(chatId)).activeTurnId)
+  expect((await chats.getSnapshot(chatId)).admission.canGenerate).toBe(true)
+})
+test('回溯后只清理被移除台词的语音任务，保留的语音仍可交付', async () => {
+  const { backend, chatId } = await fixture()
+  const chats = backend.conversations
+  const gates = [Promise.withResolvers(), Promise.withResolvers()]
+  backend.characters.resolveVoice = async () => ({ voice: {} })
+  let count = 0
+  backend.speech.submit = async () => String(count++)
+  backend.speech.waitForResult = vi.fn((task) => gates[Number(task)].promise)
+  const { asset } = await backend.assets.importAsset(
+    { kind: 'bytes', name: 'voice.wav', mediaType: 'audio/wav', bytes: Buffer.from('voice') },
+    'test-source',
+    'audio'
+  )
+  for (const text of ['甲', '乙']) {
+    await chats.createTurn(chatId, { text, attachments: [] }, { requestId: text })
+    await until(async () => !(await chats.getSnapshot(chatId)).activeTurnId)
+  }
+  const snap = await chats.getSnapshot(chatId)
+  const [a, b] = snap.presentation.lines.map((item) => item.line)
+  try {
+    await chats.regenerateAudio(chatId, a)
+    await until(() => count === 1)
+    await chats.regenerateAudio(chatId, b)
+    await until(() => count === 2)
+    await chats.rollback(chatId, a.turnId, snap.history.turns.slice(1))
+    expect((await chats.getSnapshot(chatId)).synthesizingLines).toEqual([a.lineId])
+  } finally {
+    for (const gate of gates.reverse())
+      gate.resolve({ status: 'succeeded', audio: { asset, durationMs: 20 } })
+  }
+  await until(async () => !(await chats.getSnapshot(chatId)).synthesizingLines.length)
+  const result = await chats.getSnapshot(chatId)
+  expect(chats.locate(result.chat, a).audio.asset.id).toBe(asset.id)
+  expect(result.chat.turns).toHaveLength(1)
+})
+test('两端共享目录，异端重排和删除连接不静默换模型，删除聊天后可取回草稿', async () => {
+  const { backend, chatId } = await fixture()
+  const server = await startHttpServer(backend)
+  const left = createBackendClient({ ...server, WebSocket })
+  const right = createBackendClient({ ...server, WebSocket })
+  const flow = new HomeFlow(left, { storage: null })
+  cleanups.push(
+    () => server.close(),
+    () => left.close(),
+    () => right.close(),
+    () => flow.dispose()
+  )
+  await flow.mount()
+  expect(flow.state.problem).toBeNull()
+  await expect(right.conversations.deleteChat(chatId)).rejects.toHaveProperty(
+    'code',
+    'precondition_required'
+  )
+  await expect(right.conversations.rollback(chatId, null, 1)).rejects.toHaveProperty(
+    'code',
+    'precondition_required'
+  )
+  await expect(
+    right.conversations.patchSettings(chatId, { tools: { enabled: [] } })
+  ).rejects.toHaveProperty('code', 'precondition_required')
+  await expect(
+    right.conversations.createTurn(
+      chatId,
+      { text: '不应受理', attachments: [] },
+      { requestId: 'http-stale' },
+      'stale'
+    )
+  ).rejects.toMatchObject({
+    code: 'history_changed',
+    problem: { snapshot: { chat: { id: chatId, turns: [] } } }
+  })
+
+  flow.selectChat(flow.state.chats.find((c) => c.id === chatId))
+  await until(() => flow.state.snapshot)
+  await flow.chooseModel({ connectionId: 'local', modelId: 'test' })
+  await until(() => flow.state.snapshot.chat.meta.settings.generation.connectionId === 'local')
+  flow.setDraft('仅保存在左侧')
+  const [local] = await right.settings.listConnections()
+  await right.settings.saveConnection(
+    { ...local, id: 'second', name: '另一连接', revision: 0 },
+    { kind: 'replace', secret: 'new-secret' }
+  )
+  await until(() => flow.state.connections.length === 2)
+  await right.settings.reorderConnections(['second', 'local'])
+  await until(() => flow.state.connections[0]?.id === 'second')
+  expect(selectedModel(flow.state).connectionId).toBe('local')
+  await right.settings.deleteConnection('local', local.revision)
+  await until(() => flow.state.connections.length === 1)
+  expect(selectedModel(flow.state)).toBeNull()
+  await flow.send()
+  expect(flow.state.draft).toBe('仅保存在左侧')
+  const snapshot = await right.conversations.getSnapshot(chatId)
+  await right.conversations.deleteChat(chatId, snapshot.chat.revision)
+  await until(() => flow.state.target.chatId === null)
+  expect(flow.state.snapshot).toBeNull()
+  expect(flow.state.draft).toBe('')
+  expect(flow.state.recoveredDrafts[0].text).toBe('仅保存在左侧')
+  flow.restoreDraft(chatId)
+  expect(flow.state.draft).toBe('仅保存在左侧')
+})
+
+test('删除已成功创建的首轮后，迟到的同一业务请求不能重建聊天', async () => {
+  const { backend, agent } = await fixture()
+  const api = backend.conversations
+  const create = () =>
+    api.createChatWithTurn(
+      { title: '迟到测试', characterIds: ['sakiko'], mode: 'single-character' },
+      { text: '消息', attachments: [] },
+      { requestId: 'first-delete' }
+    )
+  const { chatId } = await create()
+  await until(async () => (await api.getSnapshot(chatId)).admission.canGenerate)
+  const snapshot = await api.getSnapshot(chatId)
+  await api.deleteChat(chatId, snapshot.chat.revision)
+  await expect(create()).rejects.toHaveProperty('problem.code', 'chat_deleted')
+  expect((await api.listChats()).some((item) => item.id === chatId)).toBe(false)
+  expect(agent.run).toHaveBeenCalledTimes(1)
+})
+
+test('回溯后仅保留受理摘要，编辑和重生成不混用业务身份，快照不含回执', async () => {
+  const { backend, chatId, agent } = await fixture()
+  const api = backend.conversations
+  const { asset } = await backend.assets.importAsset(
+    { kind: 'bytes', name: 'a.png', mediaType: 'image/png', bytes: Buffer.from('image') },
+    'source',
+    'attachment'
+  )
+  const original = {
+    text: '已删除的正文',
+    attachments: [{ asset, name: 'a.png', mediaType: 'image/png' }]
+  }
+  const first = await api.createTurn(chatId, original, { requestId: 'first' })
+  await until(async () => (await api.getSnapshot(chatId)).admission.canGenerate)
+  const edit = (text) =>
+    api.editAndRecreateTurn(chatId, first, { text, attachments: [] }, { requestId: 'edit' })
+  const second = await edit('编辑后')
+  await until(async () => (await api.getSnapshot(chatId)).admission.canGenerate)
+  const snapshot = await api.getSnapshot(chatId)
+  expect(snapshot.chat.meta.extensions).not.toHaveProperty('acceptedRequests')
+  expect(snapshot.chat.turns[0].meta.extensions).not.toHaveProperty('requestFingerprint')
+  await api.rollback(chatId, null, snapshot.history.turns)
+  const saved = (await backend.store.load(chatId)).chat
+  const receipts = saved.meta.extensions.acceptedRequests
+  expect(receipts.first).toEqual({
+    kind: 'createTurn',
+    material: expect.any(String),
+    turnId: first
+  })
+  expect(receipts.edit).toEqual({
+    kind: 'editAndRecreateTurn',
+    material: expect.any(String),
+    turnId: second
+  })
+  expect(JSON.stringify(receipts)).not.toContain(asset.id)
+  const owners = (await backend.assets.state()).owners
+  expect(owners['chat:' + chatId] ?? []).not.toContain(asset.id)
+  expect(await edit('编辑后')).toBe(second)
+  await expect(edit('又改了')).rejects.toHaveProperty('problem.code', 'request_conflict')
+  await expect(api.recreateTurn(chatId, first, { requestId: 'edit' })).rejects.toHaveProperty(
+    'problem.code',
+    'request_conflict'
+  )
+  expect(await api.createTurn(chatId, original, { requestId: 'first' })).toBe(first)
+  expect(agent.run).toHaveBeenCalledTimes(2)
+})
+
+test('旧版回执精简后仍能按原始提交识别编辑，已复制到工作区的附件不再被回执持有', () => {
+  const options = { requestId: 'old' }
+  const submission = { text: '原文', attachments: [{ id: 'temporary' }] }
+  const old = {
+    turnId: 'result',
+    material: 'digest',
+    replaceId: 'source',
+    options,
+    input: { content: { text: '原文', attachments: [{ id: 'workspace' }] } },
+    submissionFingerprint: fingerprint(submission)
+  }
+  const chat = {
+    meta: { extensions: { acceptedRequests: { old } } },
+    turns: [
+      { id: 'result', meta: { requestId: 'old', extensions: { requestFingerprint: 'digest' } } }
+    ]
+  }
+  compactReceipts(chat)
+  compactReceipts(chat)
+  expect(JSON.stringify(chat)).not.toMatch(/原文|workspace|requestFingerprint/)
+  const edit = (body) =>
+    acceptedTurn(
+      chat,
+      'old',
+      'editAndRecreateTurn',
+      replacementMaterial('source', options, fingerprint(body))
+    )
+  expect(edit(submission)).toBe('result')
+  expect(() => edit({ text: '修改' })).toThrow()
+  expect(acceptedTurn(chat, 'old', 'recreateTurn', replacementMaterial('source', options))).toBe(
+    'result'
+  )
 })

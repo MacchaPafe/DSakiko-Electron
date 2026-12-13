@@ -1,3 +1,4 @@
+import { readLimitedBytes } from '../core/read-limited.js'
 import path from 'node:path'
 import { createWriteStream } from 'node:fs'
 import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -28,14 +29,11 @@ async function readLimited(response, limit) {
     'live2d_source_unavailable',
     '服装资源请求失败，请稍后重试。'
   )
-  const chunks = []
-  let size = 0
-  for await (const chunk of Readable.fromWeb(response.body)) {
-    size += chunk.length
-    requireValue(size <= limit, 'live2d_source_too_large', '服装资源超过下载限制。')
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks)
+  return readLimitedBytes(response, {
+    limit,
+    code: 'live2d_source_too_large',
+    message: '服装资源超过下载限制。'
+  })
 }
 
 function artwork(name) {

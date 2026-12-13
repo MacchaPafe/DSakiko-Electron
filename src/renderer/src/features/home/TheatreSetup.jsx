@@ -46,6 +46,15 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
   const [definitions, setDefinitions] = useState({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [conflicts, setConflicts] = useState([])
+  const [base] = useState(
+    () =>
+      chat && {
+        characters: chat.meta.settings.characters,
+        tools: chat.meta.settings.tools,
+        scenario: chat.meta.settings.scenario
+      }
+  )
   const detailsId = useId()
   const [tools, setTools] = useState(
     () => chat?.meta.settings.tools?.enabled ?? defaultToolNames('scripted-dialogue')
@@ -117,7 +126,8 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
           referenceFiles: files.items.map((item) => item.attachment)
         }
       }
-      if (chat) await client.conversations.patchSettings(chat.id, settings)
+      if (chat)
+        await client.conversations.patchSettings(chat.id, settings, { base, reviewed: conflicts })
       else
         await flow.createTheatre(
           ids,
@@ -128,6 +138,7 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
         )
       close()
     } catch (failure) {
+      setConflicts(failure.problem?.conflicts ?? [])
       setError(failure.message)
       setBusy(false)
     }
@@ -320,6 +331,19 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
           {error}
         </p>
       )}
+      {conflicts.length > 0 && (
+        <div className="theatre-form-alert" role="alert">
+          {conflicts.map(({ name, latest }) => (
+            <p key={name}>
+              {name} · 已保存{' '}
+              {Array.isArray(latest)
+                ? latest.map((item) => item.name ?? item).join('、') || '无'
+                : String(latest || '空')}
+            </p>
+          ))}
+          <p>继续保存会用本页的修改替换以上冲突项。</p>
+        </div>
+      )}
       <footer className="theatre-form-footer">
         <Button type="button" variant="outline" onClick={close} disabled={busy}>
           取消
@@ -333,7 +357,7 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
             ids.some((id) => !definitions[id])
           }
         >
-          {chat ? '保存设定' : '创建小剧场'}
+          {conflicts.length ? '确认并保存修改' : chat ? '保存设定' : '创建小剧场'}
         </Button>
       </footer>
     </form>

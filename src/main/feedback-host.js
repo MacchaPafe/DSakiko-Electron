@@ -111,7 +111,8 @@ export function installFeedback(directories, getWindow, checkSender) {
         'renderer.promise',
         'renderer.render',
         'renderer.network',
-        'renderer.live2d'
+        'renderer.live2d',
+        'renderer.draftCleanup'
       ]
       requireValue(input && operations.includes(input.operation))
       const error = {
@@ -119,7 +120,11 @@ export function installFeedback(directories, getWindow, checkSender) {
         stack: String(input.stack ?? '').slice(0, 16000),
         cause: input.cause
       }
-      return logFault(error, { source: 'renderer', operation: input.operation, notify: true })
+      return logFault(error, {
+        source: 'renderer',
+        operation: input.operation,
+        notify: input.operation !== 'renderer.draftCleanup'
+      })
     }
   }
   for (const [name, action] of Object.entries(actions)) {

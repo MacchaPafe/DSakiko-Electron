@@ -1,3 +1,4 @@
+import { readLimitedBytes } from '../core/read-limited.js'
 import { createHash } from 'node:crypto'
 import { extractAssetReferences } from '../resources/references.js'
 import { fingerprint, requireValue } from '../core/support.js'
@@ -53,16 +54,12 @@ export class VoiceReuse {
       signal: AbortSignal.timeout(10000)
     })
     requireValue(response.ok, 'voice_manifest_invalid', '无法读取角色语音版本资料。')
-    const chunks = []
-    let length = 0
-    for await (const chunk of response.body) {
-      length += chunk.length
-      requireValue(length <= metadata.sizeBytes, 'voice_manifest_invalid')
-      chunks.push(Buffer.from(chunk))
-    }
-    const bytes = Buffer.concat(chunks)
+    const bytes = await readLimitedBytes(response, {
+      limit: metadata.sizeBytes,
+      code: 'voice_manifest_invalid'
+    })
     requireValue(
-      length === metadata.sizeBytes &&
+      bytes.length === metadata.sizeBytes &&
         createHash('sha256').update(bytes).digest('hex') === metadata.sha256,
       'voice_manifest_invalid'
     )

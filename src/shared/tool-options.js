@@ -54,8 +54,12 @@ export function defaultToolNames(mode) {
 
 /** @param {string[]} current 当前选择。 @param {string[]} names 被切换的项。 @returns {string[]} 联动前置工具后的新选择。 */
 export function toggleTools(current, names) {
+  return applyToolSelection(current, names, !names.every((name) => current.includes(name)))
+}
+
+/** @param {string[]} current 最新选择。 @param {string[]} names 主动选择项。 @param {boolean} enable 目标值。 @returns {string[]} 包含联动项的新选择。 */
+export function applyToolSelection(current, names, enable) {
   const selected = new Set(current)
-  const enable = !names.every((name) => selected.has(name))
   for (const name of names) {
     if (enable) {
       selected.add(name)

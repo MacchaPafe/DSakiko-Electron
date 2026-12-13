@@ -2731,3 +2731,18 @@ section.home-subtitle::before {
   justify-content: flex-end;
   margin-top: 8px;
 }
+.chat-recovery {
+  padding: 8px 12px;
+  background: var(--glass-composer);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.chat-recovery summary {
+  cursor: pointer;
+}
+.chat-recovery p {
+  white-space: pre-wrap;
+  max-height: 25vh;
+  overflow: auto;
+}

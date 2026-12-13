@@ -1,3 +1,4 @@
+import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Download, MoreHorizontal } from 'lucide-react'
@@ -444,10 +445,10 @@ export function ResourceDownloadConfirmation({
               {!form.changes.length && <p>当前材料与语音包一致。</p>}
               {form.changes.map((item) => (
                 <label key={item.key}>
-                  <input
-                    type="checkbox"
+                  <Checkbox
+                    disabled={pending}
                     checked={!!selection[form.id]?.[item.key]}
-                    onChange={() => toggle(form.id, item.key)}
+                    onCheckedChange={() => toggle(form.id, item.key)}
                   />
                   <span>
                     {item.label}

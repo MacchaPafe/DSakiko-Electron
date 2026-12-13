@@ -7,7 +7,7 @@ const ENABLE_FAKE_DIAGNOSTICS =
 
 /**
  * HTTP 唯一公开方法表；未列出的存储、凭据、工具执行和调度写能力绝不接受远程调用。
- * true 表示命令需要传输层 requestId 去重；false 表示不使用命令缓存，不代表完全没有内部资源分配。
+ * true 表示命令需要按命令会话与序号去重；false 表示不使用命令缓存，不代表完全没有内部资源分配。
  * @type {Record<string, Record<string, boolean>>}
  */
 export const API_METHODS = {
@@ -86,8 +86,7 @@ export const API_METHODS = {
     retrySave: true,
     renameChat: true,
     setChatOrder: true,
-    setScenario: true,
-    setTools: true,
+    changeTools: true,
     listWorkspaceFiles: false,
     listLotteries: false,
     drawLottery: true,
@@ -224,4 +223,4 @@ export const API_METHODS = {
  */
 
 /** @typedef {{ baseUrl: string, token: string }} BackendConnection 仅由可信桌面 bootstrap 或显式 WebUI 授权提供。 */
-/** @typedef {{ requestId?: string, signal?: AbortSignal }} CallOptions requestId 是传输重试身份，与交互 requestId 和 TurnOptions.requestId 分开。 */
+/** @typedef {{ requestId?: string, signal?: AbortSignal }} CallOptions requestId 由 client.createCommandId() 分配，用于同页面的传输重试，与交互 requestId 和 TurnOptions.requestId 分开。 */

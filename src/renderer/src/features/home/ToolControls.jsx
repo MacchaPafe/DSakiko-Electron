@@ -1,3 +1,4 @@
+import { SwitchIndicator } from '../../components/ui/switch.jsx'
 import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
@@ -34,6 +35,11 @@ function groupCheckState(names, enabled) {
   return false
 }
 
+function changeTools(onChange, enabled, names) {
+  const next = toggleTools(enabled, names)
+  onChange(next, { names, enabled: names.every((name) => next.includes(name)), expected: enabled })
+}
+
 function ToolRow({ names, label, enabled, onChange, className = '' }) {
   const checked = groupCheckState(names, enabled)
   return (
@@ -42,12 +48,10 @@ function ToolRow({ names, label, enabled, onChange, className = '' }) {
       role="checkbox"
       aria-checked={checked}
       className={className ? 'tool-row ' + className : 'tool-row'}
-      onClick={() => onChange(toggleTools(enabled, names))}
+      onClick={() => changeTools(onChange, enabled, names)}
     >
       <span>{label}</span>
-      <span className="tool-switch" aria-hidden="true" data-state={String(checked)}>
-        <i />
-      </span>
+      <SwitchIndicator checked={checked} />
     </button>
   )
 }
@@ -95,11 +99,9 @@ function ToolGroup({ label, items, term, expanded, onToggleExpand, enabled, onCh
           aria-checked={checked}
           aria-label={label}
           className="tool-switch-btn"
-          onClick={() => onChange(toggleTools(enabled, allNames))}
+          onClick={() => changeTools(onChange, enabled, allNames)}
         >
-          <span className="tool-switch" aria-hidden="true" data-state={String(checked)}>
-            <i />
-          </span>
+          <SwitchIndicator checked={checked} />
         </button>
       </div>
       {isExpanded && (

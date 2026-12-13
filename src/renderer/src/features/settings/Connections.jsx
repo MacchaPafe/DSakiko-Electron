@@ -1,3 +1,4 @@
+import { Choice } from '../../components/ui/Choice.jsx'
 import { useId, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -380,8 +381,10 @@ function ConnectionEditor({ connection, client, onBack, onSaved }) {
           </Button>
         </fieldset>
         <div className="settings-form-footer">
-          {rows.length > 1 && (
-            <SelectField
+          {rows.length > 0 && (
+            <Choice
+              segmented={rows.length < 4}
+              disabled={Boolean(pending)}
               label="测试模型"
               value={String(testIndex)}
               onChange={selectTestModel}
