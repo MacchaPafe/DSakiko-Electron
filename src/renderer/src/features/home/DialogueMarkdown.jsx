@@ -1,3 +1,4 @@
+import { optionalPlatform } from '../../host/platform.js'
 import { createContext, useContext, useMemo, useSyncExternalStore } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -15,9 +16,10 @@ function useWorkspaceNames(chat) {
 }
 
 function openLink(event) {
-  if (!window.dsakikoHost?.openWebSource) return
+  const open = optionalPlatform()?.links.openExternal
+  if (!open) return
   event.preventDefault()
-  void window.dsakikoHost.openWebSource(event.currentTarget.href)
+  void open(event.currentTarget.href)
 }
 
 /** @param {{href?: string, children: import('react').ReactNode}} props 网页地址和可见内容。
@@ -33,7 +35,7 @@ export function WebLink({ href, children }) {
   )
 }
 function FileLink({ chatId, target, children }) {
-  const host = globalThis.window?.dsakikoHost
+  const host = optionalPlatform()?.files
   if (!chatId || !host?.dialogueFile) return children
 
   function reveal() {

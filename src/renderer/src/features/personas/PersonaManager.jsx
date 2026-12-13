@@ -3,7 +3,7 @@ import { Plus, Search, UserRound } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Input, Textarea } from '../../components/ui/fields.jsx'
 import { Choice } from '../../components/ui/Choice.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { assetTransfer } from '../../host/asset-transfer.js'
 import { CharacterAvatar } from '../home/CharacterAvatar.jsx'
 import { characterPreviewVars } from '../../styles/character-theme.js'
 import { catalogTextSaveDelay, useCatalogEditor } from '../../hooks/use-catalog-editor.js'
@@ -123,6 +123,10 @@ export function PersonaManager({
     assetDraft.current = null
     if (previous) await client.assets.discardDraft(previous)
   }
+  function draftLost() {
+    assetDraft.current = null
+    setProblem('头像已失效，请重新选择。')
+  }
   async function perform(action) {
     if (working.current) return
     working.current = true
@@ -207,8 +211,9 @@ export function PersonaManager({
   }
   function importAvatar() {
     return perform(async () => {
-      if (!assetDraft.current) assetDraft.current = (await client.assets.createDraft()).draftId
-      const [item] = await desktopHost().importFiles({
+      if (!assetDraft.current)
+        assetDraft.current = (await client.assets.createDraft([], draftLost)).draftId
+      const [item] = await assetTransfer(client).importFiles({
         purpose: 'avatar',
         draftId: assetDraft.current,
         single: true,
@@ -221,7 +226,8 @@ export function PersonaManager({
   }
   function copyForm() {
     return navigate(async () => {
-      if (form.avatar) assetDraft.current = (await client.assets.createDraft([form.avatar])).draftId
+      if (form.avatar)
+        assetDraft.current = (await client.assets.createDraft([form.avatar], draftLost)).draftId
       select(null)
       editor.change(() =>
         newPersona({
@@ -365,9 +371,7 @@ export function PersonaManager({
               </span>
               <div className="persona-empty-copy">
                 <h3>{personas.length ? '选择或添加对话身份' : '还没有对话身份'}</h3>
-                <p>
-                  自定义昵称与背景设定，在对话中以特定身份与角色交流。
-                </p>
+                <p>自定义昵称与背景设定，在对话中以特定身份与角色交流。</p>
               </div>
               {!personas.length && (
                 <Button variant="outline" disabled={pending} onClick={create}>

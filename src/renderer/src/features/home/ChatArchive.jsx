@@ -12,7 +12,7 @@ import {
 import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { Tab, TabList, TabPanel, Tabs } from '../../components/ui/segmented-tabs.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { assetTransfer } from '../../host/asset-transfer.js'
 
 /**
  * @typedef {{tone: 'info'|'success'|'warning'|'error', text: string, warnings?: string[]}} ArchiveStatus
@@ -183,7 +183,7 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
   function importFile() {
     void perform(async () => {
       const result = await withTemporaryDraft(client, async (draftId) => {
-        const [file] = await desktopHost().importFiles({
+        const [file] = await assetTransfer(client).importFiles({
           purpose: 'archive',
           draftId,
           single: true,
@@ -215,7 +215,7 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
     void perform(async () => {
       setStatus({ tone: 'info', text: '正在打包对话…' })
       const archive = await client.conversations.exportChats(selectedIds, { includeAudio: audio })
-      const saved = await desktopHost().saveChatArchive(archive)
+      const saved = await assetTransfer(client).saveChatArchive(archive)
       setStatus(
         saved ? { tone: 'success', text: '已导出 ' + selectedIds.length + ' 个对话。' } : null
       )

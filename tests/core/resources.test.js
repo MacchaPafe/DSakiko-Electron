@@ -1,3 +1,7 @@
+import { Readable } from 'node:stream'
+import { readUpload } from '../../src/server/upload.js'
+import { MAX_UPLOAD_BYTES } from '../../src/shared/contracts/assets.js'
+import { assetTransfer } from '../../src/renderer/src/host/asset-transfer.js'
 import {
   mkdtemp,
   mkdir,
@@ -347,6 +351,70 @@ test('附件表单保留原始字节，并按请求身份和文件内容去重',
   await expect(upload()).rejects.toHaveProperty('code', 'command_expired')
 })
 
+test('表单接收中断后清除已写入的临时文件，成功时也只保留到导入结束', async () => {
+  const { directory } = await fixture()
+  const root = await mkdtemp(path.join(directory, 'uploads-'))
+  const form = new FormData()
+  form.set('command', '{"args":[]}')
+  form.set('file', new Blob(['body']), 'name.txt')
+  const encoded = new Response(form)
+  const bytes = Buffer.from(await encoded.arrayBuffer())
+  const headers = Object.fromEntries(encoded.headers)
+  function request(content) {
+    return Object.assign(Readable.from([content]), { headers })
+  }
+  await expect(
+    readUpload(request(bytes.subarray(0, bytes.indexOf('body') + 2)), root)
+  ).rejects.toThrow()
+  expect(await readdir(root)).toEqual([])
+  const upload = await readUpload(request(bytes), root)
+  expect(await readFile(upload.file.path, 'utf8')).toBe('body')
+  await upload.dispose()
+  expect(await readdir(root)).toEqual([])
+})
+
+test('没有原生桥也能完整上传 64 MiB 附件，超出一字节或重复表单项都会被拒绝', async () => {
+  const { assets } = await fixture()
+  const server = await startHttpServer({ assets })
+  cleanups.push(() => server.close())
+  const client = createBackendClient(server)
+  cleanups.push(() => client.close())
+  const { draftId } = await client.assets.createDraft()
+  const metadata = {
+    draftId,
+    purpose: 'attachment',
+    name: '录音.bin',
+    mediaType: 'application/octet-stream'
+  }
+  const chunk = new Blob([new Uint8Array(1024 * 1024)])
+  const file = new File(Array(MAX_UPLOAD_BYTES / chunk.size).fill(chunk), metadata.name)
+  const transfers = assetTransfer(client, { pickFiles: async () => [file] })
+  const [info] = await transfers.importFiles({ purpose: 'attachment', draftId })
+  expect(await client.assets.inspect(info.asset)).toMatchObject({
+    sizeBytes: MAX_UPLOAD_BYTES,
+    name: metadata.name,
+    mediaType: metadata.mediaType
+  })
+  await expect(client.assets.uploadFile(new Blob([file, 'x']), metadata)).rejects.toHaveProperty(
+    'code',
+    'asset_too_large'
+  )
+  const form = new FormData()
+  form.append('command', '{}')
+  form.append('file', chunk)
+  form.append('file', chunk)
+  const response = await fetch(server.baseUrl + '/api/v1/call/assets/upload', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + server.token },
+    body: form
+  })
+  expect(await response.json()).toMatchObject({ problem: { code: 'invalid_input' } })
+  await expect(
+    client.assets.upload({ ...metadata, base64: 'a'.repeat(8 * 1024 * 1024) })
+  ).rejects.toHaveProperty('code', 'request_too_large')
+  await client.assets.discardDraft(draftId)
+}, 20000)
+
 test('系统默认目录与三个独立覆盖值，安装包和重叠路径被拒绝', async () => {
   const { directory, roots } = await fixture()
   const mac = resolveDataDirectories({ platform: 'darwin', home: '/Users/example', env: {} })
@@ -535,4 +603,40 @@ test('模型访问授权保留入口路径，同包相对纹理可读，越界�
   expect((await fetch(access.url + '?file=' + encodeURIComponent('../outside.txt'))).ok).toBe(false)
   await client.assets.releaseAccess(access.leaseId)
   expect((await fetch(textureUrl)).ok).toBe(false)
+})
+
+test('同一批次隔离失败，过期后更换访问票据和草稿，旧票据始终失效', async () => {
+  const { assets } = await fixture()
+  const server = await startHttpServer({ assets })
+  cleanups.push(() => server.close())
+  const client = createBackendClient(server)
+  cleanups.push(() => client.close())
+  const { asset } = await assets.importAsset(source('good'), 'source', 'chat-image')
+  const { draftId } = await client.assets.createDraft([asset])
+  let replaced
+  const [good, bad] = await Promise.allSettled([
+    client.assets.access(asset, (next) => {
+      replaced = next
+    }),
+    client.assets.access({ id: 'missing' })
+  ])
+  expect(good.status).toBe('fulfilled')
+  expect(bad.reason.code).toBe('asset_missing')
+  const first = good.value
+  await client.call('assets', 'releaseAccess', [first.leaseId])
+  await client.call('assets', 'discardDraft', [draftId])
+  expect(await client.assets.renewResources()).toEqual([])
+  expect(replaced.url).not.toBe(first.url)
+  expect((await fetch(first.url)).ok).toBe(false)
+  expect((await fetch(replaced.url)).ok).toBe(true)
+  expect(client.assets.currentDraftId(draftId)).not.toBe(draftId)
+  await assets.releaseOwner('source')
+  await client.assets.releaseAccess(first.leaseId)
+  expect((await fetch(replaced.url)).ok).toBe(false)
+  expect((await assets.collectUnused()).deleted).toEqual([])
+  await client.assets.discardDraft(draftId)
+  expect((await assets.collectUnused()).deleted).toEqual([asset])
+  await expect(
+    client.call('assets', 'accessBatch', [Array(129).fill(asset)])
+  ).rejects.toHaveProperty('code', 'invalid_lease_batch')
 })

@@ -13,6 +13,14 @@ export function createAudioOutput(
   let speechLease = null
   let bgmLease = null
   let stopPreview = null
+  // 续租失败后的新票据只替换仍在使用的音轨，避免休眠恢复时从头重放。
+  function resume(audio, next) {
+    if (!audio) return
+    const position = audio.currentTime
+    audio.src = next.url
+    if (Number.isFinite(position)) audio.currentTime = position
+    if (visible) void audio.play().catch(() => {})
+  }
   function releaseAccess(id) {
     if (id) void client.assets.releaseAccess(id).catch(() => {})
   }
@@ -68,7 +76,17 @@ export function createAudioOutput(
     }
     speechMuted = options.silent === true
     try {
-      const access = await client.assets.access(material.asset)
+      const access = await client.assets.access(
+        material.asset,
+        (next) => {
+          if (epoch !== speechEpoch || next.leaseId !== speechLease) return
+          if (options.getOffsetMs?.() >= material.durationMs) stop()
+          else resume(speech, next)
+        },
+        (problem) => {
+          if (epoch === speechEpoch) stop(new Error(problem.message))
+        }
+      )
       if (epoch !== speechEpoch || options.getOffsetMs?.() >= material.durationMs) {
         releaseAccess(access.leaseId)
         return
@@ -138,7 +156,19 @@ export function createAudioOutput(
     releaseAccess(bgmLease)
     bgmLease = null
     if (!settings?.enabled || !settings.audio) return
-    const access = await client.assets.access(settings.audio)
+    const access = await client.assets.access(
+      settings.audio,
+      (next) => {
+        if (epoch === bgmEpoch && bgmLease === next.leaseId) resume(bgm, next)
+      },
+      () => {
+        if (epoch !== bgmEpoch) return
+        bgm?.pause()
+        bgm = null
+        bgmLease = null
+        bgmKey = null
+      }
+    )
     if (epoch !== bgmEpoch) {
       releaseAccess(access.leaseId)
       return

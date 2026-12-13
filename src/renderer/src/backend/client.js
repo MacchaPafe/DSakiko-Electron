@@ -3,36 +3,25 @@
  * @property {(asset: import('../../../shared/contracts/common.js').AssetRef) => Promise<import('../../../backend/resources/interface.js').AssetInfo>} inspect 查询指定资源的元数据信息。
  * @property {(source: {name: string, mediaType: string, base64: string, purpose: import('../../../shared/contracts/assets.js').AssetPurpose, draftId?: string}) => Promise<import('../../../backend/resources/interface.js').AssetInfo>} upload 上传并导入草稿附件或长期模型资源。
  * @property {(file: Blob, source: {name: string, mediaType: string, purpose: import('../../../shared/contracts/assets.js').AssetPurpose, draftId?: string}, options?: import('../../../shared/contracts/api.js').CallOptions) => Promise<import('../../../backend/resources/interface.js').AssetInfo>} uploadFile 直接上传文件字节。
- * @property {(asset: import('../../../shared/contracts/common.js').AssetRef) => Promise<{url: string, expiresAt: string, leaseId: string}>} access 获取资源的临时访问 URL 与租约 ID（客户端存活期间会自动续期）。
+ * @property {(asset: import('../../../shared/contracts/common.js').AssetRef, onChange?: (next:object)=>void, onLost?:(problem:object)=>void) => Promise<{url: string, expiresAt: string, leaseId: string}>} access 获取资源的临时访问 URL 与租约 ID（客户端存活期间会自动续期）。
+ * @property {(assets: object[]) => Promise<object[]>} accessBatch 同批申请并逐项返回 value 或 problem，成功项自动续期。
  * @property {(leaseId: string) => Promise<void>} releaseAccess 释放指定的资源访问租约。
- * @property {import('../../../backend/resources/imports.js').ResourceImports['createDraft']} createDraft 创建一个新的资源草稿。
+ * @property {(refs?:object[],onLost?:(problem:object)=>void)=>Promise<{draftId:string}>} createDraft 创建一个新的资源草稿。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['renewDraft']} renewDraft 延长指定资源草稿的有效期。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['discardDraft']} discardDraft 放弃指定的资源草稿并释放其资源引用。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['addDraftAssets']} addDraftAssets 为已有资源建立草稿引用。
  * @property {import('../../../backend/resources/interface.js').MediaAssets['collectUnused']} collectUnused 预览或执行即时清理。
+ * @property {(id:string)=>string} currentDraftId 原生传输使用当前的服务端草稿身份。
+ * @property {(id:string,refs:object[])=>void} rememberDraftAssets 登记原生传输返回的引用，过期后仅尝试重新持有。
  * @property {() => Promise<object[]>} renewResources 立即核对所有活动租约，供客户端恢复时调用。
- * @property {(listener: (problems: object[]) => void) => () => void} observeLeaseProblems 观察续期失败，交给未来页面呈现。
+ * @property {(listener: (problems: object[]) => void) => () => void} observeLeaseProblems 观察续期和恢复失败。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['removeDraftAssets']} removeDraftAssets 从草稿中移除指定的附件引用。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['commitDraft']} commitDraft 在目标业务数据保存后，提交草稿并完成资源引用交接。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['removeLibraryItem']} removeLibraryItem 从长期资源库中移除指定的条目。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['listLibraryItems']} listLibraryItems 列出长期资源库中的所有条目。
  */
+import { installResourceLeases } from './resource-leases.js'
 import { API_METHODS } from '../../../shared/contracts/api.js'
-
-/** 诊断用随机标识不参与鉴权。禁用本地存储时只区分当前连接。 */
-function clientIdentity() {
-  const id = globalThis.crypto.randomUUID()
-  try {
-    const storage = globalThis.window?.localStorage
-    const key = 'dsakiko.client-id'
-    const saved = storage?.getItem(key)
-    if (saved && /^[a-f0-9-]{36}$/i.test(saved)) return saved
-    storage?.setItem(key, id)
-  } catch {
-    /* 隐私模式可能不提供持久存储。 */
-  }
-  return id
-}
 
 /** @typedef {import('../../../shared/contracts/api.js').BackendConnection} BackendConnection */
 /**
@@ -142,7 +131,7 @@ function commandWindow() {
 /**
  * 构建 Electron/WebUI 共用的业务客户端；没有 React 或 Electron 依赖。
  * 普通方法直接 await client.conversations.createTurn(...)；取消等待不会撤销已受理命令。
- * @param {BackendConnection & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, randomId?: () => string, onTransportError?: (error: unknown) => void }} options 可信 bootstrap 或 WebUI 登录结果。
+ * @param {BackendConnection & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, clientId?: string, randomId?: () => string, onTransportError?: (error: unknown) => void }} options 可信 bootstrap 或 WebUI 登录结果。
  * @returns {BackendClient} 分模块 Promise 方法、快照订阅及 close；call 可显式传入重试 requestId/signal。
  */
 export function createBackendClient({
@@ -150,21 +139,15 @@ export function createBackendClient({
   token,
   fetch: fetcher = globalThis.fetch,
   WebSocket: Socket = globalThis.WebSocket,
+  clientId = globalThis.crypto.randomUUID(),
   onTransportError,
   randomId = () => globalThis.crypto.randomUUID()
 }) {
   /** @type {Map<string, ClientSubscription>} */
   const subscriptions = new Map()
   const sessionId = globalThis.crypto.randomUUID()
-  const clientId = clientIdentity()
   let commands = commandWindow()
   const connectionListeners = new Set()
-  const accessLeases = new Set()
-  const resourceDrafts = new Set()
-  const leaseProblems = new Map()
-  const leaseListeners = new Set()
-  let renewing = null
-  let leaseTimer = null
   let socket = null
   let connecting = null
   let retryTimer = null
@@ -183,7 +166,12 @@ export function createBackendClient({
   }
   /** 一次调用对应一次发送，不隐式重试写命令；结果不确定时由调用方复用 requestId。 */
   async function post(route, body, signal, file, windowState) {
-    if (closed && !route.endsWith('/releaseAccess') && !route.endsWith('/discardDraft'))
+    if (
+      closed &&
+      !route.endsWith('/releaseAccess') &&
+      !route.endsWith('/discardDraft') &&
+      !route.endsWith('/releaseLeases')
+    )
       throw new BackendError({ code: 'client_closed', message: '客户端已关闭。', retryable: false })
     const headers = { Authorization: 'Bearer ' + token }
     let payload = JSON.stringify(body)
@@ -302,6 +290,7 @@ export function createBackendClient({
           current.close()
           return
         }
+        if (reconnectAttempt) void client.assets.renewResources().catch(() => {})
         reconnectAttempt = 0
         connectionChanged({ connected: true, problem: null })
         // 后端 observe 首次交付完整快照，重连无须逐条补放断线期间的事件。
@@ -454,13 +443,7 @@ export function createBackendClient({
      * @returns {void} 不再自动重连。
      */
     close() {
-      clearInterval(leaseTimer)
-      for (const id of accessLeases) void call('assets', 'releaseAccess', [id]).catch(() => {})
-      for (const id of resourceDrafts) void call('assets', 'discardDraft', [id]).catch(() => {})
-      accessLeases.clear()
-      resourceDrafts.clear()
-      leaseListeners.clear()
-      leaseProblems.clear()
+      closeLeases()
       closed = true
       clearTimeout(retryTimer)
       subscriptions.clear()
@@ -474,106 +457,7 @@ export function createBackendClient({
     for (const method of Object.keys(methods))
       client[namespace][method] = (...args) => call(namespace, method, args)
   }
-  /**
-   * 启动后台定时器，定期为当前客户端持有的资源访问租约和未提交草稿自动续期。
-   */
-  function publishLeaseProblems() {
-    const snapshot = [...leaseProblems.values()]
-    for (const listener of leaseListeners) {
-      try {
-        listener(structuredClone(snapshot))
-      } catch {
-        /* 监听失败不影响其他订阅者。 */
-      }
-    }
-    return snapshot
-  }
-  async function renewLease(kind, id) {
-    const key = kind + ':' + id
-    try {
-      await call('assets', kind === 'access' ? 'renewAccess' : 'renewDraft', [id])
-      leaseProblems.delete(key)
-    } catch (error) {
-      if (closed) return
-      const problem = error.problem ?? {
-        code: 'lease_renewal_failed',
-        message: error.message,
-        retryable: true
-      }
-      leaseProblems.set(key, { kind, id, problem })
-      if (['lease_expired', 'asset_access_expired'].includes(problem.code)) {
-        const leases = kind === 'access' ? accessLeases : resourceDrafts
-        leases.delete(id)
-      }
-    }
-  }
-  client.assets.renewResources = async () => {
-    if (closed)
-      throw new BackendError({ code: 'client_closed', message: '客户端已关闭。', retryable: false })
-    if (!renewing) {
-      const jobs = [...accessLeases].map((id) => renewLease('access', id))
-      jobs.push(...[...resourceDrafts].map((id) => renewLease('draft', id)))
-      renewing = Promise.all(jobs)
-        .then(publishLeaseProblems)
-        .finally(() => {
-          renewing = null
-        })
-    }
-    return renewing
-  }
-  client.assets.observeLeaseProblems = (listener) => {
-    leaseListeners.add(listener)
-    listener(structuredClone([...leaseProblems.values()]))
-    return () => leaseListeners.delete(listener)
-  }
-  function ensureLeaseTimer() {
-    if (leaseTimer) return
-    leaseTimer = setInterval(() => {
-      void client.assets.renewResources().catch(() => {})
-    }, 60000)
-    leaseTimer.unref?.()
-  }
-  client.assets.uploadFile = (file, source, options) =>
-    call('assets', 'upload', [source], options, file)
-  client.assets.access = async (asset) => {
-    const access = await call('assets', 'access', [asset])
-    if (closed) {
-      await call('assets', 'releaseAccess', [access.leaseId]).catch(() => {})
-      throw new BackendError({ code: 'client_closed', message: '客户端已关闭。', retryable: false })
-    }
-    accessLeases.add(access.leaseId)
-    ensureLeaseTimer()
-    return access
-  }
-  client.assets.releaseAccess = async (id) => {
-    accessLeases.delete(id)
-    leaseProblems.delete('access:' + id)
-    publishLeaseProblems()
-    return call('assets', 'releaseAccess', [id])
-  }
-  client.assets.createDraft = async (references = []) => {
-    const draft = await call('assets', 'createDraft', [references])
-    if (closed) {
-      await call('assets', 'discardDraft', [draft.draftId]).catch(() => {})
-      throw new BackendError({ code: 'client_closed', message: '客户端已关闭。', retryable: false })
-    }
-    if (!closed) {
-      resourceDrafts.add(draft.draftId)
-      ensureLeaseTimer()
-    }
-    return draft
-  }
-  client.assets.discardDraft = async (id) => {
-    resourceDrafts.delete(id)
-    leaseProblems.delete('draft:' + id)
-    publishLeaseProblems()
-    return call('assets', 'discardDraft', [id])
-  }
-  client.assets.commitDraft = async (id, target) => {
-    const result = await call('assets', 'commitDraft', [id, target])
-    if (result.released) resourceDrafts.delete(id)
-    return result
-  }
+  const closeLeases = installResourceLeases(client.assets, call, BackendError)
   client.conversations.observe = (chatId, listener, options) =>
     observe('conversation', chatId, listener, options)
   client.conversations.observeActivity = (listener) =>

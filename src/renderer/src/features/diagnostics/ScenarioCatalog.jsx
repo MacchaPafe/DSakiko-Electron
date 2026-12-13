@@ -1,3 +1,4 @@
+import { platformHost } from '../../host/platform.js'
 import { useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
 import { SelectField } from '../../components/ui/SelectField.jsx'
@@ -61,7 +62,7 @@ export function ScenarioCatalog({ canFill, canPrepare, onFill, onPrepare, onCrea
                 disabled={pending}
                 onClick={() =>
                   run(
-                    (scenario) => navigator.clipboard.writeText(scenario.steps[0].prompt),
+                    (scenario) => platformHost().clipboard.writeText(scenario.steps[0].prompt),
                     '已复制首轮话术。'
                   )
                 }

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from '../components/ui/button.jsx'
-import { desktopHost } from '../host/desktop.js'
+import { platformHost } from '../host/platform.js'
 import './feedback.css'
 
 const labels = {
@@ -43,15 +43,15 @@ export function FeedbackNotices() {
   const [expanded, setExpanded] = useState(false)
   const [status, setStatus] = useState('')
   useEffect(() => {
-    const host = window.dsakikoHost
-    if (!host?.getFeedbackNotices) return
+    const host = platformHost().feedback
+    if (!host) return
     let version = 0
     const refresh = async () => {
       const current = ++version
-      const next = await host.getFeedbackNotices().catch(() => null)
+      const next = await host.list().catch(() => null)
       if (next && current === version) setItems(next)
     }
-    const unsubscribe = host.onFeedbackChange(refresh)
+    const unsubscribe = host.subscribe(refresh)
     void refresh()
     return () => {
       ++version
@@ -75,11 +75,11 @@ export function FeedbackNotices() {
     setStatus('')
     try {
       if (action === 'copy') {
-        await desktopHost().copyFeedbackId(id)
+        await platformHost().feedback.copyId(id)
         setStatus('已复制错误编号')
       } else if (action === 'export') {
-        if (await desktopHost().exportFeedback(id)) setStatus('反馈日志已保存')
-      } else await desktopHost().dismissFeedback(id)
+        if (await platformHost().feedback.exportLogs(id)) setStatus('反馈日志已保存')
+      } else await platformHost().feedback.dismiss(id)
     } catch {
       setStatus('操作失败，请重试。')
     }

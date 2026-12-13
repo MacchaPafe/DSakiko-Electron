@@ -1,5 +1,5 @@
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -205,7 +205,7 @@ test('发布索引前中断时保留旧聊天，启动兜底删除未提交版�
     version: 1,
     chat: { ...chat(), revision: 2 }
   })
-  const state = await assets.state()
+  const state = structuredClone(await assets.state())
   state.owners['pending:interrupted'] = [a.id]
   state.commits['pending:interrupted'] = 'chat:chat'
   await writeJson(assets.index, state)
@@ -590,4 +590,50 @@ test('关闭等待直接查询中的音频导入，并阻止新任务和新查�
     await Promise.all([firstClose, secondClose])
     await speech.processStopped()
   }
+})
+
+test('运行期引用随正式提交保留在内存，重启只恢复正式引用和存活进程', async () => {
+  const { assets, roots } = await fixture()
+  const asset = await imported(assets)
+  const initial = await assets.state()
+  expect(await assets.state()).toBe(initial)
+  expect(() => initial.owners['test-source'].push('oops')).toThrow()
+  const draft = await assets.createTemporaryOwner('draft', [asset], 10000)
+  const processOwner = await assets.createTemporaryOwner('speech', [asset])
+  await assets.bindOwnerProcess(processOwner, process.pid)
+  await assets.releaseOwner('test-source')
+  const disk = await readFile(assets.index, 'utf8')
+  expect(Object.keys(JSON.parse(disk).temporaryOwners)).toEqual([processOwner])
+  expect(JSON.parse(disk).owners).toEqual({ [processOwner]: [asset.id] })
+  await assets.renewOwner(draft, 20000)
+  expect(await readFile(assets.index, 'utf8')).toBe(disk)
+  expect(initial.owners['test-source']).toEqual([asset.id])
+  expect((await assets.state()).owners[draft]).toEqual([asset.id])
+  const restarted = new MediaAssets(roots)
+  await restarted.initialize()
+  expect((await restarted.state()).owners).toEqual({ [processOwner]: [asset.id] })
+  await expect(restarted.renewOwner(draft, 1000)).rejects.toHaveProperty(
+    'problem.code',
+    'lease_expired'
+  )
+})
+
+test('初次读取合并，正式索引发布失败时不能泄露未提交引用', async () => {
+  const { assets, roots } = await fixture()
+  const asset = await imported(assets)
+  const next = new MediaAssets(roots)
+  const load = vi.spyOn(next, 'loadIndex')
+  const snapshots = await Promise.all(Array.from({ length: 10 }, () => next.state()))
+  expect(load).toHaveBeenCalledOnce()
+  expect(snapshots.every((s) => s === snapshots[0])).toBe(true)
+  const before = await readFile(next.index, 'utf8')
+  const file = next.store.file
+  next.store.file = path.join(file, 'invalid')
+  await expect(next.releaseOwner('test-source')).rejects.toThrow()
+  expect(await next.state()).toBe(snapshots[0])
+  expect(await readFile(next.index, 'utf8')).toBe(before)
+  expect(ownersOf(await next.state(), asset)).toEqual(['test-source'])
+  next.store.file = file
+  await next.releaseOwner('test-source')
+  expect(ownersOf(await next.state(), asset)).toEqual([])
 })

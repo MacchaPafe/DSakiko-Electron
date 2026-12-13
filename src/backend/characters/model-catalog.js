@@ -274,7 +274,11 @@ export async function resolveModelCatalog(assets, presentation, motionDurations 
         const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join('/')
         let cached = motionDurations.get(target)
         if (cached?.stamp !== stamp) {
-          const source = await readFile(target, 'utf8').catch(() => null)
+          const source = await readFile(target, 'utf8').catch((error) => {
+            // 文件短暂不可读时仍允许演出，但不应缓存此次缺少动作时长的目录。
+            problems.push({ ...problem(error), message: '动作时长暂时不可用：' + member })
+            return null
+          })
           if (source !== null) {
             cached = {
               stamp,

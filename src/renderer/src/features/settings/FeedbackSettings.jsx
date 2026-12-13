@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, FolderOpen } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 
 /**
  * 应用设置中的反馈与运行日志区块，支持导出反馈日志包或直接打开日志目录。
@@ -19,8 +19,8 @@ export function FeedbackSettings({ focus = false }) {
   async function handleAction(action) {
     setStatus('')
     try {
-      if (action === 'open') await desktopHost().openFeedbackFolder()
-      else if (await desktopHost().exportFeedback()) setStatus('反馈日志已保存。')
+      if (action === 'open') await platformHost().feedback.openFolder()
+      else if (await platformHost().feedback.exportLogs()) setStatus('反馈日志已保存。')
     } catch {
       setStatus('操作失败，请确认日志目录可访问后重试。')
     }
@@ -47,10 +47,12 @@ export function FeedbackSettings({ focus = false }) {
             <Download size={14} aria-hidden="true" />
             导出日志
           </Button>
-          <Button type="button" variant="outline" size="sm" onClick={handleOpenFolder}>
-            <FolderOpen size={14} aria-hidden="true" />
-            打开日志文件夹
-          </Button>
+          {platformHost().feedback.openFolder && (
+            <Button type="button" variant="outline" size="sm" onClick={handleOpenFolder}>
+              <FolderOpen size={14} aria-hidden="true" />
+              打开日志文件夹
+            </Button>
+          )}
         </div>
         {status && (
           <p className="settings-feedback-status" role="status">

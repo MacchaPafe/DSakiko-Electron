@@ -4,7 +4,7 @@ import {
   webConflict
 } from '../../../../shared/tool-options.js'
 import { AttachmentDraft } from './attachments.js'
-import { uiPreferences } from '../../host/ui-preferences.js'
+import { optionalPlatform } from '../../host/platform.js'
 import { slashCommandQuery, unescapeSlashMessage } from '../chat/slash-command.js'
 import { diagnosticCommandQuery, unescapeDiagnosticMessage } from '../chat/diagnostic-command.js'
 
@@ -37,13 +37,6 @@ import { diagnosticCommandQuery, unescapeDiagnosticMessage } from '../chat/diagn
  */
 const NAVIGATION_KEY = 'navigation'
 const DRAFT_PREFIX = 'dsakiko.home.draft.v1.'
-function pageStorage() {
-  try {
-    return globalThis.window?.sessionStorage
-  } catch {
-    return null
-  }
-}
 const RECENT_MODEL_KEY = 'recentModel'
 
 /** @param {HomeTarget} target 导航目标。 @returns {string} 草稿身份，不依赖展示名称。 */
@@ -59,8 +52,8 @@ export class HomeFlow {
   constructor(
     client,
     {
-      storage = uiPreferences,
-      draftStorage = pageStorage(),
+      storage = optionalPlatform()?.preferences.backend,
+      draftStorage = optionalPlatform()?.session,
       randomId = () => crypto.randomUUID()
     } = {}
   ) {
@@ -671,7 +664,14 @@ export class HomeFlow {
     const input = this.input()
     if (input.pending) throw new Error('请等待对话创建完成。')
     const revision = (input.backgroundRevision = (input.backgroundRevision ?? 0) + 1)
-    const draft = asset && (await this.client.assets.createDraft([asset]))
+    const draft =
+      asset &&
+      (await this.client.assets.createDraft([asset], () => {
+        if (input.backgroundDraft !== draft.draftId) return
+        this.clearBackground(input)
+        if (!this.closed && this.input() === input)
+          this.update({ draftBackground: null, problem: '背景已失效，请重新选择。' })
+      }))
     if (
       this.closed ||
       input.pending ||
@@ -781,7 +781,7 @@ export class HomeFlow {
     const key = inputKey(target)
     const files = [...input.attachments.items]
     const settingsKey = JSON.stringify([
-      files.map((f) => f.id),
+      files.map((f) => [f.id, f.attachment?.asset.id]),
       input.tools,
       input.reasoningProfiles,
       input.userPersonaId ?? null,
@@ -825,6 +825,7 @@ export class HomeFlow {
     this.update({ sending: true, problem: null, ...this.pendingState() })
     try {
       if (input.savingPreferences) await input.savingPreferences
+      if (files.some((file) => file.state !== 'ready')) throw Error('附件已失效，请先重试。')
       const submission = { text, attachments: files.map((file) => file.attachment) }
       const options = { requestId: intent.requestId }
       if (chatId) {
@@ -1027,8 +1028,7 @@ export class HomeFlow {
     to.text = [to.text, from.text].filter(Boolean).join('\n')
     this.saveText(inputKey(this.state.target), to.text)
     to.intent = null
-    to.attachments.items.push(...from.attachments.items.splice(0))
-    to.attachments.publish()
+    from.attachments.transferTo(to.attachments)
     this.recoveries.delete(id)
     this.update({ draft: to.text, problem: null, recoveredDrafts: this.recoveryList() })
   }

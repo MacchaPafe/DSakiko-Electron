@@ -8,8 +8,7 @@ import { Button } from '../../components/ui/button.jsx'
 import { Input } from '../../components/ui/fields.jsx'
 import { SelectField } from '../../components/ui/SelectField.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
-import { desktopHost } from '../../host/desktop.js'
-import { uiPreferences } from '../../host/ui-preferences.js'
+import { platformHost } from '../../host/platform.js'
 import { formatBytes } from '../setup/presentation.js'
 import { CharacterAvatar } from './CharacterAvatar.jsx'
 import './outfit-manager.css'
@@ -19,7 +18,9 @@ const catalogSources = { v2: 'bestdori', v3: 'modelscope' }
 
 function savedVersion() {
   try {
-    return JSON.parse(uiPreferences.getItem('outfitVersion') ?? 'null') === 'v3' ? 'v3' : 'v2'
+    return JSON.parse(platformHost().preferences.device.getItem('outfitVersion') ?? 'null') === 'v3'
+      ? 'v3'
+      : 'v2'
   } catch {
     return 'v2'
   }
@@ -198,7 +199,9 @@ function Thumbnail({ load, className }) {
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return
         observer.disconnect()
-        void load()
+        void load((next) => {
+          if (current) setUrl(next)
+        })
           .then((result) => {
             if (!result) return
             release = result.release
@@ -227,12 +230,19 @@ function InstalledOutfit({ client, model, isDefault, current, canTry, onAction, 
   const trigger = useRef(null)
   const [load] = useState(() =>
     model.thumbnail
-      ? async () => {
-          const access = await client.assets.access(model.presentation.model)
-          const url = new URL(access.url)
-          url.searchParams.set('file', model.thumbnail)
+      ? async (changed) => {
+          function thumbnail(access) {
+            const url = new URL(access.url)
+            url.searchParams.set('file', model.thumbnail)
+            return url.href
+          }
+          const access = await client.assets.access(
+            model.presentation.model,
+            (next) => changed(thumbnail(next)),
+            () => changed(null)
+          )
           return {
-            url: url.href,
+            url: thumbnail(access),
             release: () => void client.assets.releaseAccess(access.leaseId).catch(() => {})
           }
         }
@@ -540,7 +550,7 @@ function OutfitForm({
   }
   function importFolder() {
     void run(async () => {
-      const response = await desktopHost().importOutfitDirectory(target)
+      const response = await platformHost().files.importOutfitDirectory(target)
       if (response?.problem) throw new Error(response.problem.message)
       if (response?.result) {
         await onRefresh()
@@ -673,16 +683,18 @@ function OutfitForm({
             <span className="outfit-installed-count">
               {form.models.length ? `共 ${form.models.length} 套服装` : '尚未安装服装'}
             </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="outfit-import-button"
-              onClick={importFolder}
-              disabled={busy}
-            >
-              <FolderOpen size={16} />
-              导入模型
-            </Button>
+            {platformHost().files.importOutfitDirectory && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="outfit-import-button"
+                onClick={importFolder}
+                disabled={busy}
+              >
+                <FolderOpen size={16} />
+                导入模型
+              </Button>
+            )}
           </div>
           {form.models.length ? (
             <ul className="outfit-installed">
@@ -873,7 +885,7 @@ export function OutfitManager({
   function versionChanged(next) {
     setVersion(next)
     try {
-      uiPreferences.setItem('outfitVersion', JSON.stringify(next))
+      platformHost().preferences.device.setItem('outfitVersion', JSON.stringify(next))
     } catch {
       // 存储不可用时，本次打开仍保留选择。
     }

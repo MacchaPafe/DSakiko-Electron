@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, FolderOpen, RefreshCw, Trash2 } from 'lucide
 import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 import { CharacterAvatar } from '../home/CharacterAvatar.jsx'
 import { formatBytes } from '../setup/presentation.js'
 import './storage.css'
@@ -674,7 +674,7 @@ function ChatStorage({ client, flow, onChanged }) {
 }
 
 function CharacterStorage({ client, characters, onManageCharacter }) {
-  const usage = useStorageRefresh(desktopHost().getCharacterStorageUsage)
+  const usage = useStorageRefresh(platformHost().localAdministration.storage.characterUsage)
 
   const sortedCharacters = useMemo(() => {
     const usageMap = usage.value ?? {}
@@ -749,13 +749,13 @@ function StorageLocations({ roots }) {
   async function handleOpen(id) {
     setError(null)
     try {
-      await desktopHost().openStorageFolder(id)
+      await platformHost().files.openStorageFolder(id)
     } catch (failure) {
       setError({ id, message: errorMessage(failure) })
     }
   }
 
-  if (!writableRoots.length) return null
+  if (!writableRoots.length || !platformHost().files.openStorageFolder) return null
 
   return (
     <section className="settings-card storage-locations">
@@ -805,7 +805,7 @@ function UsageGroups({
   }
 
   function renderEntryAction(root, entry) {
-    if (entry.name === '未识别文件') {
+    if (entry.name === '未识别文件' && platformHost().files.openStorageFolder) {
       return (
         <Button
           size="xs"
@@ -1070,7 +1070,7 @@ export function StoragePage({
   onInstall,
   onManageCharacter
 }) {
-  const overview = useStorageRefresh(desktopHost().getStorageOverview)
+  const overview = useStorageRefresh(platformHost().localAdministration.storage.overview)
   const [detail, setDetail] = useState(false)
   const [detailTab, setDetailTab] = useState('chats')
   const [cleanupBusy, setCleanupBusy] = useState(false)
@@ -1104,7 +1104,7 @@ export function StoragePage({
   async function handleOpenFolder(id) {
     setFolderError(null)
     try {
-      await desktopHost().openStorageFolder(id)
+      await platformHost().files.openStorageFolder(id)
     } catch (failure) {
       setFolderError(errorMessage(failure))
     }
@@ -1115,7 +1115,7 @@ export function StoragePage({
     setCleanupBusy(true)
     setCleanupResult(null)
     try {
-      const results = await desktopHost().cleanStorage(targetIds)
+      const results = await platformHost().localAdministration.storage.clean(targetIds)
       const notes = results.flatMap((row) =>
         row.failed.map((failure) => row.name + ' · ' + failure.message)
       )

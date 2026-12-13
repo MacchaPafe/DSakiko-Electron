@@ -65,7 +65,7 @@ export class StageActor {
     this.pendingModel = null
   }
 
-  async showModel(presentation) {
+  async showModel(presentation, restored = null) {
     const asset = presentation?.model ?? null
     const key = stageModelKey(presentation)
     if (!key && !this.surface?.model && !this.pendingModel && !this.state.failedOutfitKey) {
@@ -75,7 +75,7 @@ export class StageActor {
     if (this.pendingModel?.key === key) return this.pendingModel.promise
     if (key && this.state.failedOutfitKey === key) return false
     this.cancelModelLoad()
-    if (key === this.state.shownOutfitKey && this.surface.model) {
+    if (!restored && key === this.state.shownOutfitKey && this.surface.model) {
       this.awaitingModel = false
       this.failedModel = null
       if (!this.state.modelSettled || this.state.loading || this.state.canRetryModel)
@@ -120,7 +120,34 @@ export class StageActor {
     pending.promise = (async () => {
       let lease
       try {
-        const access = await this.client.assets.access(asset)
+        // Cubism 会在首次播放某个动作时才按原 URL 请求文件。票据重建后需要同步更新模型。
+        const access =
+          restored ??
+          (await this.client.assets.access(
+            asset,
+            (next) => {
+              if (
+                this.closed ||
+                this.pendingModel ||
+                this.lease !== next.leaseId ||
+                this.state.shownOutfitKey !== key
+              )
+                return
+              this.planKey = null
+              void this.showModel(presentation, next).then((shown) => {
+                if (shown) this.refresh?.()
+              })
+            },
+            (problem) => {
+              if (this.closed || this.pendingModel || this.state.shownOutfitKey !== key) return
+              this.failedModel = presentation
+              this.update({
+                problem: '角色模型已失效，' + problem.message,
+                canRetryModel: true,
+                failedOutfitKey: key
+              })
+            }
+          ))
         lease = access.leaseId
         if (!current()) return false
         const replaced = await this.surface.show(access.url, current, pending.abort.signal, {
@@ -133,7 +160,7 @@ export class StageActor {
               : this.layouts.get(layoutKey, version)
         })
         if (!replaced || !current()) return false
-        this.release(this.lease)
+        if (this.lease !== lease) this.release(this.lease)
         this.lease = lease
         lease = null
         this.modelKey = layoutKey
@@ -152,7 +179,7 @@ export class StageActor {
         }
         return false
       } finally {
-        this.release(lease)
+        if (this.lease !== lease) this.release(lease)
         if (current()) {
           this.pendingModel = null
           this.update({ loading: false, modelSettled: true })
@@ -166,7 +193,7 @@ export class StageActor {
     const failed = this.failedModel
     if (!failed) return
     this.failedModel = null
-    this.update({ failedOutfitKey: null })
+    this.update({ failedOutfitKey: null, shownOutfitKey: null })
     this.planKey = null
     void this.showModel(failed).then((shown) => {
       if (shown) this.refresh?.()

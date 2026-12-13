@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { lstat, realpath, rename, mkdir, rm, readdir } from 'node:fs/promises'
-import { SerialQueue, requireValue, safeId, writeJson, problem } from '../core/support.js'
+import { SerialQueue, requireValue, safeId, problem } from '../core/support.js'
 
 /**
  * @typedef {object} CollectionResult
@@ -21,11 +21,24 @@ export class AssetCollector {
     this.assets = assets
     this.queue = new SerialQueue()
     this.blocked = new Set()
+    this.unavailable = new Set()
+  }
+
+  /** 隔离与删除一经发生就通知派生缓存，即使随后索引提交失败也不能再使用旧数据。 */
+  observeUnavailable(listener) {
+    this.unavailable.add(listener)
+    return () => this.unavailable.delete(listener)
+  }
+
+  block(id) {
+    if (this.blocked.has(id)) return
+    this.blocked.add(id)
+    for (const listener of this.unavailable) listener(id)
   }
 
   /** 用独立方法提供故障注入位置，业务调用方不接触文件系统。 */
   async persist(state) {
-    await writeJson(this.assets.index, state)
+    await this.assets.store.publish(state)
   }
   async remove(target) {
     await rm(target, { recursive: true, force: false })
@@ -93,7 +106,7 @@ export class AssetCollector {
         continue
       }
       if (await this.metadata(paths.staged)) {
-        this.blocked.add(id)
+        this.block(id)
         requireValue(false, 'asset_missing', '资源已进入清理隔离区，不能重新使用。')
       }
       if (acquire && !this.referenced(state, id)) {
@@ -136,30 +149,31 @@ export class AssetCollector {
           !staged || (staged.isDirectory() && info.kind === 'directory' && !source),
           'invalid_asset_path'
         )
-        if (staged) this.blocked.add(id)
+        if (staged) this.block(id)
         if (missingOnly && (source || staged)) return
         absent = !source && !staged
         if (source?.isDirectory()) {
           await mkdir(paths.staging, { recursive: true })
           await rename(paths.source, paths.staged)
-          this.blocked.add(id)
+          this.block(id)
           await this.remove(paths.staged)
         } else if (staged) {
           await this.remove(paths.staged)
         } else if (source) {
           await this.remove(paths.source)
         }
-        this.blocked.add(id)
+        this.block(id)
       } catch (error) {
         result.failed.push({ asset: { id }, problem: problem(error) })
         return
       }
-      delete state.assets[id]
-      delete state.locations[id]
+      const next = await this.assets.store.draft()
+      delete next.assets[id]
+      delete next.locations[id]
       // 隔离目录已不再是可用资源；旧错误状态中的索引引用也不能让它复活。
-      for (const [owner, ids] of Object.entries(state.owners)) {
+      for (const [owner, ids] of Object.entries(next.owners)) {
         if (ids.includes(id)) {
-          state.owners[owner] = ids.filter((value) => value !== id)
+          next.owners[owner] = ids.filter((value) => value !== id)
           this.assets.reportMaintenance({
             problem: {
               code: 'quarantined_asset_reference',
@@ -170,7 +184,7 @@ export class AssetCollector {
         }
       }
       try {
-        await this.persist(state)
+        await this.persist(next)
       } catch (error) {
         result.aborted = true
         result.failed.push({ asset: { id }, problem: problem(error) })

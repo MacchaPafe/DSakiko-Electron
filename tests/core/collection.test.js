@@ -449,7 +449,7 @@ test('隔离标记优先于失效引用，原父目录缺失也不阻止重试',
   await assets.releaseOwner('source')
   vi.spyOn(assets.collector, 'remove').mockRejectedValueOnce(new Error('busy'))
   await assets.collectUnused()
-  const state = await assets.state()
+  const state = structuredClone(await assets.state())
   state.owners['stale-owner'] = [ref.id]
   await writeFile(assets.index, JSON.stringify(state))
   await rm(path.join(roots.resourceLibraryRoot, 'models'), { recursive: true })

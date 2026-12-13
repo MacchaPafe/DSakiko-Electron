@@ -10,6 +10,16 @@
 
 单条订阅建立失败时，服务端释放该次登记并返回 `{kind: 'subscription-error', id, problem}`。客户端移除这一条订阅，通知 `observe` 的 `onProblem` 回调。连接和其他订阅不受影响。需要重试时重新订阅，已经取消或失败的订阅不会在重连时恢复。页面复用同一个 ID 时，旧任务迟到的快照、失败或释放函数均不能影响新的登记。
 
-聊天草稿通过 `assets.uploadFile(file, metadata)` 将文件字节和 JSON 命令放在同一个表单中上传，命令身份和文件摘要共同用于去重。原有 Base64 JSON 调用仍可使用。两种 HTTP 格式都遵守 8 MiB 请求体上限，桌面超过 5 MiB 的附件继续走原生导入。
+聊天草稿通过 `assets.uploadFile(file, metadata)` 将文件字节和 JSON 命令放在同一个表单中上传，命令身份和文件摘要共同用于去重。原有 Base64 JSON 调用仍可使用。JSON 请求体上限 8 MiB。仅 `assets.upload` 接收文件表单，单文件上限 64 MiB，命令字段限制在 64 KiB 内。服务端将文件流写入独立临时目录，计算 SHA-256 后沿用原来的命令窗口，等待导入或重试结果后清理临时目录。桌面超过 5 MiB 的聊天附件继续走原生导入。
 
 鉴权、去重、调用示例及实际实现边界见 [backend-implementation.md](../../docs/backend-implementation.md)。
+
+## 批量资源租约
+
+三个批量方法每次接收一个数组，长度为 1 到 128。响应与请求顺序相同，逐项给出 `{value}` 或 `{problem}`，单项过期不影响其它项。
+
+- `assets.accessBatch` 接收 AssetRef，逐项签发独立的短期访问票据。
+- `assets.renewLeases` 与 `assets.releaseLeases` 接收 `{kind, id}`。kind 仅允许 `access` 或 `draft`，id 对应票据或草稿编号。调用方不能直接指定后端持有者。
+- 正式客户端会合并同一轮的访问申请与释放，自动续期只发一批或按上限分批。页面使用最初得到的本地句柄释放资源。后端明确报告过期时，客户端申请全新的凭据并更新对应 URL。原生文件导入使用 `currentDraftId` 取得当前后端身份，成功后补登记资源引用。
+
+参见[资源生命周期](../../docs/data-directories-and-resources.md#引用生命周期与聊天版本清理)。

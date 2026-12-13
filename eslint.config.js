@@ -56,13 +56,27 @@ export default [
           patterns: [
             {
               group: ['node:*'],
-              message: '前端通过 runtime 调用宿主能力。'
+              message: '前端通过 PlatformHost 调用宿主能力。'
             },
             {
               group: ['**/backend/**', '!@/backend/**', '**/main/**', '**/preload/**'],
               message: '前端只共享 contracts 数据约定。'
             }
           ]
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/renderer/src/**/*.{js,jsx}'],
+    ignores: ['src/renderer/src/host/electron.js'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "MemberExpression[property.name='dsakikoHost'], MemberExpression[property.name='dsakiko']",
+          message: '仅 Electron 宿主适配器可以访问 preload 桥。'
         }
       ]
     }

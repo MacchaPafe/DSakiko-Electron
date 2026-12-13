@@ -1,13 +1,14 @@
 import { CommandSessions } from './command-sessions.js'
 import { ResourceImports } from '../backend/resources/imports.js'
-import { Blob, Buffer } from 'node:buffer'
+import { readUpload } from './upload.js'
+import { Buffer } from 'node:buffer'
 import { URL } from 'node:url'
 import { setInterval, clearInterval } from 'node:timers'
 import { loggedOperation } from '../backend/core/operation-log.js'
 import http from 'node:http'
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { WebSocketServer } from 'ws'
-import { IMPORT_PURPOSES } from '../shared/contracts/assets.js'
+import { IMPORT_PURPOSES, LEASE_BATCH_SIZE } from '../shared/contracts/assets.js'
 import { API_METHODS } from '../shared/contracts/api.js'
 import { fingerprint, requireValue, failure, problem } from '../backend/core/support.js'
 import { containedPath, resourcePath } from '../backend/resources/files.js'
@@ -35,28 +36,16 @@ function matches(secret, supplied) {
 
 /** 先限制请求总大小，再解析 JSON 或附件表单。 */
 async function body(request, acceptsFile) {
+  if (acceptsFile && request.headers['content-type']?.startsWith('multipart/form-data;'))
+    return readUpload(request)
   const chunks = []
   let size = 0
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length
     requireValue(size <= 8 * 1024 * 1024, 'request_too_large')
     chunks.push(chunk)
   }
   const bytes = Buffer.concat(chunks)
-  const type = request.headers['content-type'] ?? ''
-  if (acceptsFile && type.startsWith('multipart/form-data;')) {
-    try {
-      const form = await new globalThis.Response(bytes, {
-        headers: { 'Content-Type': type }
-      }).formData()
-      const command = form.get('command')
-      const file = form.get('file')
-      requireValue(typeof command === 'string' && file instanceof Blob)
-      return { command: JSON.parse(command), file: Buffer.from(await file.arrayBuffer()) }
-    } catch {
-      throw failure('invalid_input', '附件表单无效。')
-    }
-  }
   try {
     return { command: JSON.parse(bytes.toString('utf8')) }
   } catch {
@@ -201,16 +190,11 @@ export async function startHttpServer(
           typeof source.mediaType === 'string' &&
           IMPORT_PURPOSES.includes(source.purpose)
       )
-      return imports.importAsset(
-        {
-          kind: 'bytes',
-          name: source.name,
-          mediaType: source.mediaType,
-          bytes: file ?? Buffer.from(source.base64, 'base64')
-        },
-        source.purpose,
-        source.draftId ?? null
-      )
+      const metadata = { name: source.name, mediaType: source.mediaType }
+      const input = file
+        ? { kind: 'uploaded-file', path: file.path, ...metadata }
+        : { kind: 'bytes', bytes: Buffer.from(source.base64, 'base64'), ...metadata }
+      return imports.importAsset(input, source.purpose, source.draftId ?? null)
     }
     if (
       namespace === 'assets' &&
@@ -226,6 +210,35 @@ export async function startHttpServer(
       ].includes(method)
     )
       return imports[method](...args)
+    // 只允许固定的资源操作。各项独立受理，单张图片缺失不能阻断其它资源的续期。
+    if (
+      namespace === 'assets' &&
+      ['accessBatch', 'renewLeases', 'releaseLeases'].includes(method)
+    ) {
+      const [items] = args
+      requireValue(
+        Array.isArray(items) && items.length > 0 && items.length <= LEASE_BATCH_SIZE,
+        'invalid_lease_batch'
+      )
+      return Promise.all(
+        items.map(async (item) => {
+          try {
+            if (method === 'accessBatch') return { value: await invoke('assets', 'access', [item]) }
+            requireValue(
+              ['draft', 'access'].includes(item?.kind) && typeof item.id === 'string',
+              'invalid_lease'
+            )
+            const renew = method === 'renewLeases'
+            let operation
+            if (item.kind === 'draft') operation = renew ? 'renewDraft' : 'discardDraft'
+            else operation = renew ? 'renewAccess' : 'releaseAccess'
+            return { value: (await invoke('assets', operation, [item.id])) ?? null }
+          } catch (error) {
+            return { problem: problem(error) }
+          }
+        })
+      )
+    }
     if (namespace === 'assets' && method === 'releaseAccess') {
       const [ticket] = args
       const grant = grants.get(ticket)
@@ -237,17 +250,22 @@ export async function startHttpServer(
       const [ticket] = args
       const grant = grants.get(ticket)
       requireValue(grant && grant.expiresAt > Date.now(), 'asset_access_expired')
-      await backend.assets.renewOwner(grant.owner, 5 * 60 * 1000)
-      grant.expiresAt = Date.now() + 5 * 60 * 1000
+      const expiresAt = await backend.assets.renewOwner(grant.owner, 5 * 60 * 1000)
+      requireValue(grants.get(ticket) === grant, 'asset_access_expired')
+      grant.expiresAt = expiresAt
       return { expiresAt: new Date(grant.expiresAt).toISOString() }
     }
     if (namespace === 'assets' && method === 'access') {
-      const [asset] = args
+      const asset = { id: args[0]?.id }
       const info = await backend.assets.inspect(asset)
       const entry = info.kind === 'directory' ? await backend.assets.packageEntry(asset) : null
       const ticket = randomBytes(24).toString('base64url')
       const expiresAt = Date.now() + 5 * 60 * 1000
       const owner = await backend.assets.createTemporaryOwner('access', [asset], 5 * 60 * 1000)
+      if (closing) {
+        await backend.assets.releaseWhenPossible(owner)
+        throw failure('backend_closed', '后端已关闭。')
+      }
       grants.set(ticket, { asset, expiresAt, owner })
       return {
         leaseId: ticket,
@@ -263,6 +281,7 @@ export async function startHttpServer(
     return backend[namespace][method](...args)
   }
   const server = http.createServer(async (request, response) => {
+    let disposeUpload
     try {
       const url = new URL(request.url, baseUrl)
       requireValue(
@@ -321,11 +340,11 @@ export async function startHttpServer(
         const [ticket, ...segments] = url.pathname.slice('/api/v1/assets/'.length).split('/')
         const grant = grants.get(ticket)
         requireValue(grant && grant.expiresAt > Date.now(), 'asset_access_expired')
-        const info = await backend.assets.inspect(grant.asset)
         const member =
           url.searchParams.get('file') ??
           (segments.length ? segments.map(decodeURIComponent).join('/') : undefined)
-        const bytes = await backend.assets.read(grant.asset, member)
+        // 校验票据后立即排队建立读取保护，不能在 inspect 的等待期间被并发释放并清理。
+        const { info, bytes } = await backend.assets.readForAccess(grant.asset, member)
         const headers = {
           'Content-Type': member
             ? (previewContentTypes[extname(member).toLowerCase()] ?? 'application/octet-stream')
@@ -381,8 +400,10 @@ export async function startHttpServer(
         'method_not_found'
       )
       const [, namespace, method] = route
-      const { command, file } = await body(request, namespace === 'assets' && method === 'upload')
-      requireValue(Array.isArray(command.args) && command.args.length <= 8)
+      const payload = await body(request, namespace === 'assets' && method === 'upload')
+      disposeUpload = payload.dispose
+      const { command, file } = payload
+      requireValue(Array.isArray(command?.args) && command.args.length <= 8)
       // 所有接口参数只能是 JSON。AbortSignal、宿主权限、回调和本机路径不从网络注入。
       requireValue(!JSON.stringify(command.args).includes('"__proto__"'), 'invalid_input')
       let pending
@@ -392,7 +413,7 @@ export async function startHttpServer(
             command.requestId.length > 0 &&
             command.requestId.length <= 200
         )
-        const fileHash = file && createHash('sha256').update(file).digest('hex')
+        const fileHash = file?.hash
         const material = fingerprint({
           namespace,
           method,
@@ -414,6 +435,8 @@ export async function startHttpServer(
     } catch (error) {
       if (!response.headersSent) send(response, 400, { problem: problem(error) }, request)
       else response.destroy()
+    } finally {
+      await disposeUpload?.()
     }
   })
   server.on('connection', (socket) => {

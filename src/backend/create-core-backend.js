@@ -14,7 +14,7 @@ import path from 'node:path'
 import { Settings } from './settings/interface.js'
 import { ChatStore } from './storage/interface.js'
 import { CharacterCatalog } from './characters/interface.js'
-import { resolveModelCatalog } from './characters/model-catalog.js'
+import { ModelCatalogCache } from './characters/model-catalog-cache.js'
 import { pinOutfit } from './characters/outfit-selection.js'
 import { MediaAssets } from './resources/interface.js'
 import { Agent } from './llm/interface.js'
@@ -118,9 +118,9 @@ export async function createCoreBackend({
   const speechResources = new SpeechResources({ assets, settings })
   // mapping 可直接引用 Python 的 performance.json（如 motions.nod = "点头赞同"）。
   // 模型入口提供真实资源，标注只补充语义；角色能力与演出共用同一个解析器。
-  const motionDurations = new Map()
+  const catalogs = new ModelCatalogCache(assets)
   const resolveModel = (presentation, timedDialogue = false) =>
-    resolveModelCatalog(assets, presentation, timedDialogue ? motionDurations : null)
+    catalogs.get(presentation, timedDialogue)
   const characters = new CharacterCatalog({
     directory: appDataRoot,
     resolveModel,
@@ -532,6 +532,7 @@ export async function createCoreBackend({
       await notices.close()
       interactions.close()
       await performance.close()
+      catalogs.close()
       await speech.close?.()
       await assets.maintain()
     }

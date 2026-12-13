@@ -1,4 +1,5 @@
-/** @typedef {{id:string,name:string,file?:File,preview?:string,state:string,attachment?:object,error?:string,draftId?:string}} DraftFile 会话草稿的一项附件。 */
+import { assetTransfer } from '../../host/asset-transfer.js'
+/** @typedef {{id:string,name:string,file?:File,preview?:string,state:string,attachment?:object,error?:string,draftId?:string|null,abort?:AbortController|null,notify?:()=>void}} DraftFile 会话草稿的一项附件。 */
 /** 草稿按会话持有；每个文件有独立导入身份，迟到的结果无法恢复已删除项。 */
 export class AttachmentDraft {
   constructor(client, initial = []) {
@@ -42,30 +43,37 @@ export class AttachmentDraft {
   }
   async import(item) {
     item.state = 'importing'
+    item.error = null
+    item.notify = () => this.publish()
     this.publish()
     try {
-      if (item.file.size > 64 * 1024 * 1024) throw new Error('单个附件最多 64 MiB。')
-      const { draftId } = await this.client.assets.createDraft()
+      const transfers = assetTransfer(this.client)
+      transfers.checkSize(item.file)
+      item.abort = new AbortController()
+      const { draftId } = await this.client.assets.createDraft([], () => {
+        // 恢复草稿可能已被用户转到另一个输入框。保留原 File，只允许用户点击重试后上传。
+        if (!item.notify || item.draftId !== draftId) return
+        item.state = 'failed'
+        item.error = '附件已失效，请点击重试重新上传'
+        item.attachment = null
+        item.draftId = null
+        item.notify()
+      })
       item.draftId = draftId
-      const options = {
-        draftId,
-        name: item.name,
-        mediaType: item.file.type || 'application/octet-stream'
-      }
-      let info
-      if (item.file.size > 5 * 1024 * 1024 && window.dsakikoHost?.importAttachment) {
-        // 小文件复用现有上传接口。大文件不经过 JSON 请求体与 Base64 编码。
-        const bytes = new Uint8Array(await item.file.arrayBuffer())
-        info = await window.dsakikoHost.importAttachment({ ...options, bytes })
-      } else {
-        info = await this.client.assets.uploadFile(item.file, { ...options, purpose: 'attachment' })
-      }
+      if (!this.items.includes(item)) return
+      const info = await transfers.upload(
+        item.file,
+        { purpose: 'attachment', draftId },
+        { signal: item.abort.signal }
+      )
+      if (item.draftId !== draftId) return
       item.attachment = { asset: info.asset, name: info.name, mediaType: info.mediaType }
       item.state = 'ready'
     } catch (error) {
       item.state = 'failed'
       item.error = error.message
     } finally {
+      item.abort = null
       if (item.draftId && (!this.items.includes(item) || item.state === 'failed')) {
         await this.client.assets.discardDraft(item.draftId).catch(() => {})
         item.draftId = null
@@ -73,8 +81,18 @@ export class AttachmentDraft {
       this.publish()
     }
   }
+  /** 已上传的草稿转移到当前会话，后续租约失效通知也随之转移。 */
+  transferTo(target) {
+    for (const item of this.items.splice(0)) {
+      item.notify = () => target.publish()
+      target.items.push(item)
+    }
+    target.publish()
+  }
   remove(item) {
     this.items = this.items.filter((other) => other !== item)
+    item.notify = null
+    item.abort?.abort()
     if (item.preview) URL.revokeObjectURL(item.preview)
     if (item.draftId && item.state !== 'importing')
       void this.client.assets.discardDraft(item.draftId).catch(() => {})

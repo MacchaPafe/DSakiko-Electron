@@ -3,7 +3,7 @@ import { ArrowUpRight } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Input, Textarea } from '../../components/ui/fields.jsx'
 import { SelectField } from '../../components/ui/SelectField.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 
 function unwrap(reply) {
   if (reply.problem) throw new Error(reply.problem.message)
@@ -23,7 +23,7 @@ export function VertexAccountFields({
 }) {
   async function chooseFile() {
     try {
-      const imported = unwrap(await desktopHost().selectVertexAccount())
+      const imported = unwrap(await platformHost().localAdministration.selectVertexAccount())
       if (imported) onImport(imported)
     } catch (error) {
       onError(error.message)
@@ -35,9 +35,11 @@ export function VertexAccountFields({
   return (
     <>
       <div className="settings-row-actions">
-        <Button type="button" onClick={chooseFile}>
-          选择服务账号 JSON
-        </Button>
+        {platformHost().localAdministration?.selectVertexAccount && (
+          <Button type="button" onClick={chooseFile}>
+            选择服务账号 JSON
+          </Button>
+        )}
         <Button type="button" size="sm" variant="ghost" onClick={onOpenGuide}>
           如何获取服务账号 JSON <ArrowUpRight />
         </Button>
@@ -96,7 +98,7 @@ export function ChatGPTAccountFields({ boundId, account, onAccount }) {
   }, [onAccount])
 
   async function command(action, id) {
-    return unwrap(await desktopHost().chatGPTAccount(action, id))
+    return unwrap(await platformHost().localAdministration.chatGPTAccount(action, id))
   }
   function display(profile) {
     if (!alive.current) return
@@ -142,7 +144,7 @@ export function ChatGPTAccountFields({ boundId, account, onAccount }) {
     return () => {
       active = false
       alive.current = false
-      if (loggingIn.current) void desktopHost().chatGPTAccount('cancel')
+      if (loggingIn.current) void platformHost().localAdministration.chatGPTAccount('cancel')
     }
   }, [boundId])
   async function run(action, profile = account) {
@@ -255,7 +257,7 @@ export function ChatGPTAccountFields({ boundId, account, onAccount }) {
             type="button"
             size="sm"
             variant="ghost"
-            onClick={() => desktopHost().chatGPTAccount('cancel')}
+            onClick={() => platformHost().localAdministration.chatGPTAccount('cancel')}
           >
             取消登录
           </Button>
@@ -275,7 +277,7 @@ export function ChatGPTAccountFields({ boundId, account, onAccount }) {
           type="button"
           size="sm"
           variant="ghost"
-          onClick={() => desktopHost().openProviderKeyPage('chatgpt')}
+          onClick={() => platformHost().links.openProviderKeyPage('chatgpt')}
         >
           管理订阅用量与授权
         </Button>

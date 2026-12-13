@@ -1,15 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { LoaderCircle, RotateCcw } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { createBackendClient } from '@/backend/client.js'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 import { Live2DPreview } from '../../performance/live2d-preview.js'
 import { WelcomePreview } from './welcome-preview.js'
 import { previewCharacters } from './characters.js'
-
-async function connectBackend() {
-  return createBackendClient(await desktopHost().getBackendConnection())
-}
 
 function createSurface(element) {
   const framingElement = element.parentElement
@@ -48,9 +43,9 @@ export function CharacterPreview({ showCharacterPicker = false }) {
   const [preview] = useState(
     () =>
       new WelcomePreview({
-        connect: connectBackend,
+        connect: platformHost().connection.connect,
         createSurface,
-        host: desktopHost
+        lifecycle: platformHost().lifecycle
       })
   )
   const state = useSyncExternalStore(preview.subscribe, preview.getSnapshot)

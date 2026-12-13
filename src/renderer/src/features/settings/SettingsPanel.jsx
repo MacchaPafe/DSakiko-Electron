@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { SwitchSetting } from './SwitchSetting.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 import { Connections } from './Connections.jsx'
 import { Resources } from './Resources.jsx'
 import { DownloadMirrors } from './DownloadMirrors.jsx'
@@ -154,6 +154,7 @@ function ChatAndDisplayPreferences({ settings, client, focusReplyLanguage }) {
 }
 
 function Application({ settings, client, focusTarget, applicationUpdate }) {
+  const { windowControls, feedback, updates } = platformHost()
   const [state, setState] = useState(null)
   const [problem, setProblem] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -186,12 +187,11 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
 
   useEffect(() => {
     let current = true
-    const host = desktopHost()
+    if (!windowControls) return
     async function load() {
       try {
-        const { platform } = await host.getRuntimeInfo()
-        const behavior = platform === 'win32' ? await host.getWindowCloseBehavior() : null
-        if (current) setState({ platform, behavior })
+        const policy = await windowControls.getClosePolicy()
+        if (current) setState(policy)
       } catch (error) {
         if (current) setProblem(error.message)
       }
@@ -200,13 +200,13 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
     return () => {
       current = false
     }
-  }, [])
+  }, [windowControls])
   async function handleCloseBehaviorChange(value) {
     if (value === state.behavior) return
     setSaving(true)
     setProblem(null)
     try {
-      const behavior = await desktopHost().setWindowCloseBehavior(value)
+      const behavior = await platformHost().windowControls.setCloseBehavior(value)
       setState((current) => ({ ...current, behavior }))
     } catch (error) {
       setProblem(error.message)
@@ -216,69 +216,73 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
   }
   return (
     <>
-      <ApplicationUpdate
-        preferences={settings?.downloads}
-        client={client}
-        diagnosticsEnabled={Boolean(settings?.diagnostics?.enabled)}
-        onMirrors={focusMirrorsSection}
-        updateState={applicationUpdate}
-        focus={focusTarget === 'update'}
-      />
+      {updates && (
+        <ApplicationUpdate
+          preferences={settings?.downloads}
+          client={client}
+          diagnosticsEnabled={Boolean(settings?.diagnostics?.enabled)}
+          onMirrors={focusMirrorsSection}
+          updateState={applicationUpdate}
+          focus={focusTarget === 'update'}
+        />
+      )}
       <DownloadMirrors
         ref={mirrorsRef}
         preferences={settings?.downloads}
         client={client}
         highlighted={highlightMirrors}
       />
-      <section aria-label="窗口行为">
-        <h3>窗口行为</h3>
-        <div className="settings-card settings-window-card">
-          {state?.platform === 'win32' ? (
-            <div className="settings-switch-row">
-              <div>
-                <h4 id={closeBehaviorTitleId}>关闭窗口时</h4>
-                {!state.behavior && <p id={closeBehaviorHintId}>首次关闭时询问</p>}
+      {windowControls && (
+        <section aria-label="窗口行为">
+          <h3>窗口行为</h3>
+          <div className="settings-card settings-window-card">
+            {state?.kind === 'configurable' ? (
+              <div className="settings-switch-row">
+                <div>
+                  <h4 id={closeBehaviorTitleId}>关闭窗口时</h4>
+                  {!state.behavior && <p id={closeBehaviorHintId}>首次关闭时询问</p>}
+                </div>
+                <Choice
+                  segmented
+                  label="关闭窗口时"
+                  describedBy={state.behavior ? undefined : closeBehaviorHintId}
+                  options={WINDOW_CLOSE_OPTIONS}
+                  value={state.behavior}
+                  disabled={saving}
+                  onChange={handleCloseBehaviorChange}
+                />
               </div>
-              <Choice
-                segmented
-                label="关闭窗口时"
-                describedBy={state.behavior ? undefined : closeBehaviorHintId}
-                options={WINDOW_CLOSE_OPTIONS}
-                value={state.behavior}
-                disabled={saving}
-                onChange={handleCloseBehaviorChange}
-              />
-            </div>
-          ) : (
-            state && (
-              <div>
-                <h4>关闭窗口时</h4>
-                {state.platform === 'darwin' ? (
-                  <p>按照 macOS 规范，关闭窗口时，应用将继续运行。请按 ⌘Q 退出应用。</p>
-                ) : (
-                  <p>退出应用。</p>
-                )}
-              </div>
-            )
-          )}
-          {!state && !problem && (
-            <p className="settings-status-delayed" role="status">
-              正在读取窗口偏好…
-            </p>
-          )}
-          {problem && (
-            <p className="settings-error" role="alert">
-              {problem}
-            </p>
-          )}
-        </div>
-      </section>
+            ) : (
+              state && (
+                <div>
+                  <h4>关闭窗口时</h4>
+                  {state.kind === 'keep-running' ? (
+                    <p>按照 macOS 规范，关闭窗口时，应用将继续运行。请按 ⌘Q 退出应用。</p>
+                  ) : (
+                    <p>退出应用。</p>
+                  )}
+                </div>
+              )
+            )}
+            {!state && !problem && (
+              <p className="settings-status-delayed" role="status">
+                正在读取窗口偏好…
+              </p>
+            )}
+            {problem && (
+              <p className="settings-error" role="alert">
+                {problem}
+              </p>
+            )}
+          </div>
+        </section>
+      )}
       <ChatAndDisplayPreferences
         settings={settings}
         client={client}
         focusReplyLanguage={focusTarget === 'reply-language'}
       />
-      <FeedbackSettings focus={focusTarget === 'feedback'} />
+      {feedback && <FeedbackSettings focus={focusTarget === 'feedback'} />}
     </>
   )
 }
@@ -336,9 +340,13 @@ export function SettingsPanel({
   const diagnosticSections = diagEnabled
     ? [{ id: 'diagnostics', name: '开发者诊断', Icon: Bug }]
     : []
-  const allVisibleSections = [...coreSections, ...extensionSections, ...diagnosticSections]
-  // 若语音合成引擎被卸载而当前停留在语音页签，退回应用页签避免出现空白面板。
-  const effectiveSection = section === 'speech' && !gsvReady ? 'application' : section
+  const storageAvailable = Boolean(platformHost().localAdministration?.storage)
+  const allVisibleSections = [...coreSections, ...extensionSections, ...diagnosticSections].filter(
+    (item) => item.id !== 'storage' || storageAvailable
+  )
+  const effectiveSection = allVisibleSections.some((item) => item.id === section)
+    ? section
+    : 'application'
   const title = allVisibleSections.find((item) => item.id === effectiveSection)?.name
   useEffect(() => {
     if (effectiveSection === 'resources') void setup.refreshManagedCatalog()
@@ -433,7 +441,7 @@ export function SettingsPanel({
               target={resourceTarget}
               gsvReady={gsvReady}
               onDownload={onDownload}
-              onManageStorage={openStorage}
+              onManageStorage={storageAvailable ? openStorage : undefined}
               onOpenSpeechSettings={openSpeechSettings}
               onManageCharacter={onManageStoredCharacter}
               setupState={setupState}

@@ -132,6 +132,8 @@ test('正式客户端续期活动访问与草稿，关闭后释放且停止续�
       if (url.endsWith('/command-session')) return Response.json({ value: { sessionId: 'test' } })
       const method = url.split('/').at(-1)
       methods.push(method)
+      if (method === 'renewLeases' || method === 'releaseLeases')
+        return Response.json({ value: [{ value: null }, { value: null }] })
       const value = method === 'access' ? { url: 'audio', leaseId: 'lease' } : { draftId: 'draft' }
       return new Response(JSON.stringify({ value }))
     }
@@ -139,11 +141,10 @@ test('正式客户端续期活动访问与草稿，关闭后释放且停止续�
   await client.assets.access({ id: 'audio' })
   await client.assets.createDraft()
   await vi.advanceTimersByTimeAsync(60000)
-  expect(methods).toContain('renewAccess')
-  expect(methods).toContain('renewDraft')
+  expect(methods).toEqual(['access', 'createDraft', 'renewLeases'])
   client.close()
-  expect(methods).toContain('releaseAccess')
-  expect(methods).toContain('discardDraft')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(methods.at(-1)).toBe('releaseLeases')
   const count = methods.length
   await vi.advanceTimersByTimeAsync(120000)
   expect(methods).toHaveLength(count)
@@ -167,13 +168,14 @@ test('客户端关闭后才返回的访问凭证也会释放', async () => {
     }
   })
   const pending = client.assets.access({ id: 'audio' })
+  await Promise.resolve()
   client.close()
   resolveAccess(new Response(JSON.stringify({ value: { url: 'late', leaseId: 'late-lease' } })))
   await expect(pending).rejects.toHaveProperty('code', 'client_closed')
   expect(methods).toEqual(['access', 'releaseAccess'])
 })
 
-test('租约失效向调用方报告，停止无效续期，并允许显式申请新草稿保护原资源', async () => {
+test('过期后按新票据更新 URL，草稿引用被回收时报告失败，不重发文件', async () => {
   vi.useFakeTimers()
   const calls = []
   const client = createBackendClient({
@@ -182,29 +184,75 @@ test('租约失效向调用方报告，停止无效续期，并允许显式申�
     fetch: async (url, options) => {
       if (url.endsWith('/command-session')) return Response.json({ value: { sessionId: 'test' } })
       const method = url.split('/').at(-1)
-      calls.push({ method, args: JSON.parse(options.body).args })
-      if (method === 'renewDraft')
-        return new Response(
-          JSON.stringify({
-            problem: { code: 'lease_expired', message: '草稿过期', retryable: false }
-          })
-        )
-      return new Response(JSON.stringify({ value: { draftId: 'draft' } }))
+      const args = JSON.parse(options.body).args
+      calls.push({ method, args })
+      if (method === 'renewLeases')
+        return Response.json({
+          value: args[0].map((lease) => ({
+            problem: { code: lease.kind === 'draft' ? 'lease_expired' : 'asset_access_expired' }
+          }))
+        })
+      if (method === 'access') {
+        const id = calls.filter((c) => c.method === method).length
+        return Response.json({ value: { leaseId: 'id' + id, url: 'audio' + id } })
+      }
+      if (method === 'createDraft' && args[0].length)
+        return Response.json({ problem: { code: 'asset_missing', retryable: false } })
+      if (method === 'upload') return Response.json({ value: { asset: { id: 'file' } } })
+      return Response.json({ value: { draftId: 'draft' } })
     }
   })
   outputs.push(client)
-  const observer = vi.fn()
+  const observer = vi.fn(),
+    lost = vi.fn(),
+    changed = vi.fn()
   const dispose = client.assets.observeLeaseProblems(observer)
-  await client.assets.createDraft([{ id: 'existing' }])
-  await client.assets.renewResources()
-  expect(observer.mock.lastCall[0][0]).toMatchObject({
-    kind: 'draft',
-    id: 'draft',
-    problem: { code: 'lease_expired' }
-  })
+  const access = await client.assets.access({ id: 'audio' }, changed)
+  const { draftId } = await client.assets.createDraft([], lost)
+  await client.assets.upload({ draftId, base64: 'YQ==' })
+  await Promise.all([client.assets.renewResources(), client.assets.renewResources()])
+  expect(lost).toHaveBeenCalledOnce()
+  expect(observer.mock.lastCall[0]).toMatchObject([
+    { kind: 'draft', id: draftId, problem: { code: 'asset_missing' } }
+  ])
+  expect(changed).toHaveBeenCalledWith({ leaseId: access.leaseId, url: 'audio2' })
+  expect(calls.findLast((c) => c.method === 'createDraft').args).toEqual([[{ id: 'file' }]])
+  await client.assets.releaseAccess(access.leaseId)
+  expect(calls.at(-1)).toEqual({ method: 'releaseAccess', args: ['id2'] })
   await vi.advanceTimersByTimeAsync(60000)
-  expect(calls.filter((call) => call.method === 'renewDraft')).toHaveLength(1)
-  await client.assets.createDraft([{ id: 'existing' }])
-  expect(calls.at(-1)).toEqual({ method: 'createDraft', args: [[{ id: 'existing' }]] })
+  expect(calls.filter((c) => c.method === 'renewLeases')).toHaveLength(1)
+  expect(calls.filter((c) => c.method === 'upload')).toHaveLength(1)
   dispose()
+})
+
+test('续期与释放交错，迟到的新票据必须释放且不能更新界面', async () => {
+  const calls = []
+  const started = Promise.withResolvers(),
+    late = Promise.withResolvers()
+  const changed = vi.fn()
+  const client = createBackendClient({
+    baseUrl: 'http://localhost',
+    token: 'test',
+    fetch: async (url, options) => {
+      const method = url.split('/').at(-1)
+      calls.push([method, JSON.parse(options.body).args])
+      if (method === 'access' && calls.length > 1) {
+        started.resolve()
+        return late.promise
+      }
+      if (method === 'renewLeases')
+        return Response.json({ value: [{ problem: { code: 'asset_access_expired' } }] })
+      return Response.json({ value: { leaseId: 'old', url: 'old' } })
+    }
+  })
+  outputs.push(client)
+  await client.assets.access({ id: 'asset' }, changed)
+  const renewing = client.assets.renewResources()
+  await started.promise
+  await client.assets.releaseAccess('old')
+  late.resolve(Response.json({ value: { leaseId: 'new', url: 'new' } }))
+  await renewing
+  expect(changed).not.toHaveBeenCalled()
+  expect(calls.at(-1)).toEqual(['releaseAccess', ['new']])
+  expect(await client.assets.renewResources()).toEqual([])
 })

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Check, ChevronRight, Download, Image as Picture, Search, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { assetTransfer } from '../../host/asset-transfer.js'
 import { pendingDownloads } from './download-jobs.js'
 import defaultBackgroundUrl from '../../assets/welcome/background.webp'
 import './background-gallery.css'
@@ -45,7 +45,15 @@ function usePicture(client, id, onlineKey) {
     async function load() {
       let url
       if (id) {
-        const access = await client.assets.access({ id })
+        const access = await client.assets.access(
+          { id },
+          (next) => {
+            if (active) setResult({ key, url: next.url })
+          },
+          () => {
+            if (active) setResult({ key, error: true })
+          }
+        )
         lease = access.leaseId
         url = access.url
       } else url = await client.backgrounds.preview(onlineKey)
@@ -632,7 +640,7 @@ function BackgroundManager({ client, initial, jobs, onApply, onPreview, current,
     setError('')
     try {
       await withTemporaryDraft(client, async (draftId) => {
-        const files = await desktopHost().importFiles({
+        const files = await assetTransfer(client).importFiles({
           purpose: 'chat-image',
           draftId,
           extensions

@@ -1,3 +1,4 @@
+import { optionalPlatform } from '../host/platform.js'
 import { Application, RenderTexture } from 'pixi.js'
 import { Live2DModel } from 'pixi-live2d-display'
 import { createRuntimeAdapter } from './live2d-adapter.js'
@@ -5,11 +6,16 @@ import { defaultStageLayout } from './stage-layout.js'
 
 /** @typedef {import('../../../shared/contracts/presentation.js').ModelBounds} ModelBounds */
 const boundsStorageKey = 'dsakiko.live2d-bounds.v1'
-const boundsCache = readBoundsCache()
+// 模块加载先于宿主装配，第一次使用模型时才读取缓存。
+let measuredBounds
+function boundsCache() {
+  measuredBounds ??= readBoundsCache()
+  return measuredBounds
+}
 
 function readBoundsCache() {
   try {
-    return new Map(JSON.parse(localStorage.getItem(boundsStorageKey) ?? '[]'))
+    return new Map(JSON.parse(optionalPlatform()?.cache?.getItem(boundsStorageKey) ?? '[]'))
   } catch {
     return new Map()
   }
@@ -28,11 +34,12 @@ function validBounds(bounds) {
 }
 
 function rememberBounds(key, bounds) {
-  boundsCache.delete(key)
-  boundsCache.set(key, bounds)
-  if (boundsCache.size > 64) boundsCache.delete(boundsCache.keys().next().value)
+  const cache = boundsCache()
+  cache.delete(key)
+  cache.set(key, bounds)
+  if (cache.size > 64) cache.delete(cache.keys().next().value)
   try {
-    localStorage.setItem(boundsStorageKey, JSON.stringify([...boundsCache]))
+    optionalPlatform()?.cache?.setItem(boundsStorageKey, JSON.stringify([...cache]))
   } catch {
     // 禁用存储时仍可在本次运行中复用实测结果。
   }
@@ -133,12 +140,10 @@ export class Live2DPreview {
     this.leave = (event) => {
       if (!event.relatedTarget) this.center()
     }
-    this.visibility = () => this.syncVisibility()
     this.blur = () => this.center()
     window.addEventListener('pointermove', this.pointer)
     window.addEventListener('pointerout', this.leave)
     window.addEventListener('blur', this.blur)
-    document.addEventListener('visibilitychange', this.visibility)
     this.fit()
     this.syncVisibility()
   }
@@ -241,7 +246,7 @@ export class Live2DPreview {
         adapter.destroy()
         return false
       }
-      const cached = boundsCache.get(cacheKey)
+      const cached = boundsCache().get(cacheKey)
       let measured = validBounds(bounds) ? bounds : cached
       if (!validBounds(measured)) {
         measured = measureModel(this.app, model)
@@ -350,7 +355,7 @@ export class Live2DPreview {
 
   /** @param {number} x 窗口内鼠标横坐标。 @param {number} y 窗口内鼠标纵坐标。 @returns {void} 轻微头部、视线与身体跟随，SDK 负责平滑插值。 */
   lookAt(x, y) {
-    if (!this.tracking || !this.model || !this.visible || document.hidden) return
+    if (!this.tracking || !this.model || !this.visible) return
     const rect = this.framingElement.getBoundingClientRect()
     const eyeX = rect.left + rect.width / 2
     const eyeY = rect.top + 300 * this.layoutScale
@@ -373,7 +378,7 @@ export class Live2DPreview {
   syncVisibility() {
     if (this.destroyed) return
     if (!this.ownsApp) return
-    if (this.visible && !document.hidden) this.app.start()
+    if (this.visible) this.app.start()
     else {
       this.center()
       this.app.stop()
@@ -396,7 +401,6 @@ export class Live2DPreview {
     window.removeEventListener('pointermove', this.pointer)
     window.removeEventListener('pointerout', this.leave)
     window.removeEventListener('blur', this.blur)
-    document.removeEventListener('visibilitychange', this.visibility)
     this.clear()
     this.app.ticker.remove(this.updateModel)
     if (this.ownsApp) this.app.destroy(true)

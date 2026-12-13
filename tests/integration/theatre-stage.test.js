@@ -197,3 +197,29 @@ test('StageController.select 切换小剧场时清空旧的 sides 能力缓存',
     stage.dispose()
   }
 })
+
+test('舞台替换失效的模型地址，换装后不再接受旧模型重建', async () => {
+  const { StageActor } = await import('../../src/renderer/src/features/home/stage-actor.js')
+  const recover = new Map()
+  const client = {
+    assets: {
+      access: async ({ id }, changed) => {
+        recover.set(id, changed)
+        return { leaseId: id, url: id }
+      },
+      releaseAccess: vi.fn(async () => {})
+    }
+  }
+  const actor = new StageActor(client, () => {}, {})
+  actor.surface = { model: {}, show: vi.fn(async () => true), destroy() {} }
+  await actor.showModel({ model: { id: 'a' } })
+  recover.get('a')({ leaseId: 'a', url: 'renewed' })
+  await actor.pendingModel.promise
+  expect(actor.surface.show.mock.calls.at(-1)[0]).toBe('renewed')
+  expect(client.assets.releaseAccess).not.toHaveBeenCalled()
+  await actor.showModel({ model: { id: 'b' } })
+  recover.get('a')({ leaseId: 'a', url: 'obsolete' })
+  expect(actor.surface.show.mock.calls.at(-1)[0]).toBe('b')
+  expect(client.assets.releaseAccess).toHaveBeenCalledWith('a')
+  actor.dispose()
+})

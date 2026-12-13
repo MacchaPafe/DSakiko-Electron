@@ -131,7 +131,7 @@ function LegacyDirectory({ state, flow }) {
         <Button
           variant={source ? 'outline' : 'default'}
           onClick={flow.chooseLegacy}
-          disabled={Boolean(state.pending || state.picking)}
+          disabled={!flow.selectLegacyDirectory || Boolean(state.pending || state.picking)}
         >
           {pickerLabel}
         </Button>
@@ -355,7 +355,11 @@ export function LegacyPage({ state, flow }) {
         )}
       </div>
       {!selecting && ['planned', 'paused', 'failed', 'cancelled'].includes(job.status) && (
-        <Button variant="ghost" onClick={flow.reselectLegacy} disabled={busy}>
+        <Button
+          variant="ghost"
+          onClick={flow.reselectLegacy}
+          disabled={busy || !flow.selectLegacyDirectory}
+        >
           重新选择导入内容
         </Button>
       )}

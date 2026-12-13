@@ -1,3 +1,4 @@
+import { ModelCatalogCache } from '../../src/backend/characters/model-catalog-cache.js'
 import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -351,3 +352,74 @@ test.each([true, false])(
     expect(plan.thinkingMotions).toBeUndefined()
   }
 )
+
+test('目录按模型、标注和计时模式复用，合并并发加载且不妨碍回收', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'catalog-cache-'))
+  cleanups.push(() => rm(directory, { recursive: true, force: true }))
+  const assets = new MediaAssets({
+    appDataRoot: path.join(directory, 'app'),
+    resourceLibraryRoot: path.join(directory, 'library'),
+    cacheRoot: path.join(directory, 'cache')
+  })
+  const source = {
+    kind: 'bytes',
+    name: 'model.json',
+    mediaType: 'application/json',
+    bytes: Buffer.from('{}')
+  }
+  const { asset: model } = await assets.importAsset(source, 'role', 'live2d')
+  const { asset: mapping } = await assets.importAsset(source, 'role', 'model')
+  let loads = 0
+  const cache = new ModelCatalogCache(assets, 2, async (_assets, _presentation, times) => {
+    loads++
+    return { timed: !!times, problems: [], motions: { test: {} } }
+  })
+  const [a, b] = await Promise.all([cache.get({ model }), cache.get({ model })])
+  expect(loads).toBe(1)
+  a.motions.test.changed = true
+  expect(b.motions.test).toEqual({})
+  expect((await cache.get({ model })).motions.test).toEqual({})
+  expect((await cache.get({ model }, true)).timed).toBe(true)
+  expect((await cache.get({ model })).timed).toBe(false)
+  await cache.get({ model, mapping })
+  expect(loads).toBe(3)
+  await cache.get({ model }, true)
+  expect(loads).toBe(4)
+  await assets.releaseOwner('role')
+  await assets.collectUnused()
+  expect(cache.entries.size).toBe(0)
+  await expect(cache.get({ model })).rejects.toHaveProperty('problem.code', 'asset_missing')
+  cache.close()
+})
+
+test('目录失败或有缺失成员时允许重试，失效中的旧加载不能覆盖新结果', async () => {
+  let resolveLate
+  let count = 0
+  const assets = {
+    collector: { observeUnavailable: () => () => {} },
+    state: async () => ({ assets: {}, locations: {} }),
+    using: async (_, fn) => fn()
+  }
+  const cache = new ModelCatalogCache(assets, 2, async () => {
+    count++
+    if (count === 1) throw Error('offline')
+    if (count === 2) return { problems: [{ code: 'asset_unavailable' }] }
+    if (count === 3)
+      return new Promise((resolve) => {
+        resolveLate = resolve
+      })
+    return { problems: [], source: 'new' }
+  })
+  const p = { model: { id: 'model' } }
+  await expect(cache.get(p)).rejects.toThrow('offline')
+  expect((await cache.get(p)).problems).toHaveLength(1)
+  const late = cache.get(p)
+  await expect.poll(() => typeof resolveLate).toBe('function')
+  cache.invalidate('model')
+  await cache.get(p)
+  resolveLate({ problems: [], source: 'old' })
+  await expect(late).rejects.toHaveProperty('problem.code', 'asset_unavailable')
+  expect((await cache.get(p)).source).toBe('new')
+  expect(count).toBe(4)
+  cache.close()
+})

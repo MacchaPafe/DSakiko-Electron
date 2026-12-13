@@ -5,7 +5,7 @@ import { WebLink } from '../home/DialogueMarkdown.jsx'
 import { formatUpdateStatus } from './update-status.js'
 import { Button } from '../../components/ui/button.jsx'
 import { SwitchSetting } from './SwitchSetting.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 import { acceptsPrereleases } from '../../../../shared/contracts/downloads.js'
 
 const markdownComponents = { a: WebLink }
@@ -74,7 +74,7 @@ export function ApplicationUpdate({
   async function act(action) {
     setError('')
     try {
-      const result = await desktopHost().appUpdate(action)
+      const result = await platformHost().updates.run(action)
       if (result.problem) setError(result.problem.message)
     } catch (failure) {
       setError(failure.message)

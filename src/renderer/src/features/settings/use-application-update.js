@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 
 /**
  * 主页和设置页共用主进程的更新状态，包括界面订阅前已完成的检查。
@@ -10,17 +10,17 @@ export function useApplicationUpdate() {
   const [readError, setReadError] = useState('')
 
   useEffect(() => {
-    const host = desktopHost()
-    if (!host.appUpdate) return
+    const host = platformHost().updates
+    if (!host) return
     let mounted = true
     let receivedUpdate = false
-    const unsubscribe = host.onAppUpdate((snapshot) => {
+    const unsubscribe = host.subscribe((snapshot) => {
       receivedUpdate = true
       setReadError('')
       setUpdate(snapshot)
     })
     void host
-      .appUpdate('state')
+      .run('state')
       .then(({ result, problem }) => {
         if (!mounted || receivedUpdate) return
         if (problem) setReadError(problem.message)

@@ -1,3 +1,4 @@
+import { createLifecycle } from '../../src/renderer/src/host/lifecycle.js'
 import { expect, test, vi } from 'vitest'
 import { WelcomePreview } from '../../src/renderer/src/features/onboarding/welcome-preview.js'
 
@@ -35,12 +36,14 @@ function fixture() {
   const preview = new WelcomePreview({
     connect: async () => client,
     createSurface: () => surface,
-    host: () => ({
-      onWindowVisibility: (listener) => {
+    lifecycle: createLifecycle({
+      view: new EventTarget(),
+      page: Object.assign(new EventTarget(), { hasFocus: () => true }),
+      watchVisible: (listener) => {
         visibility = listener
         return stop
       },
-      getWindowVisibility: () => initialVisibility.promise
+      readVisible: () => initialVisibility.promise
     })
   })
   preview.mount({})
@@ -97,7 +100,7 @@ test('迟到的可见性查询不能覆盖更新的隐藏事件', async () => {
   visibility(false)
   initialVisibility.resolve(true)
   await Promise.resolve()
-  expect(surface.setVisible.mock.calls).toEqual([[false]])
+  expect(surface.setVisible.mock.calls).toEqual([[true], [false]])
   preview.dispose()
   if (requests[0]) requests[0].resolve({ url: 'unused' })
 })

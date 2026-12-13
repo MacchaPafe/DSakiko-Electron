@@ -35,7 +35,7 @@ import { useDialogNavigation } from '../../components/ui/use-dialog-navigation.j
 import { isReplayableDialogue, lastDialogueEntry } from '../../../../shared/chat-history.js'
 import logo from '../../assets/welcome/logo.svg'
 import wordmark from '../../assets/welcome/wordmark.svg'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 import { CharacterAvatar } from './CharacterAvatar.jsx'
 import { HomeFlow, hasConnection, inputKey, missingModel, selectedModel } from './home-flow.js'
 import { diagnosticCommands } from '../diagnostics/diagnostic-commands.js'
@@ -1103,8 +1103,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }, [setup])
   useEffect(() => {
     if (startupPending || deleting || voiceInstall || rootDialog || (story && historyOpen)) return
-    const platform = navigator.userAgentData?.platform ?? navigator.platform
-    const isMac = platform.toLowerCase().startsWith('mac')
+    const isMac = platformHost().shortcutModifier === 'meta'
     function handleSettingsShortcut(event) {
       const hasModifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (
@@ -1132,28 +1131,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     const controller = new StageController(client, setStageState, subtitles)
     stage.current = controller
     controller.mount(canvas.current)
-    const host = desktopHost()
-    let active = true
-    let visible = true
-    function sync() {
-      if (active) controller.setVisible(visible && !document.hidden)
-    }
-    const stop = host.onWindowVisibility((value) => {
-      visible = value
-      sync()
-    })
-    void host
-      .getWindowVisibility()
-      .then((value) => {
-        visible = value
-        sync()
-      })
-      .catch(() => {})
-    document.addEventListener('visibilitychange', sync)
+    const stop = platformHost().lifecycle.subscribe(({ visible }) => controller.setVisible(visible))
     return () => {
-      active = false
       stop()
-      document.removeEventListener('visibilitychange', sync)
       controller.dispose()
       stage.current = null
     }

@@ -9,12 +9,12 @@
 /** 引导流程只读预览控制器；隔离异步选择、宿主连接和模型生命周期。 */
 export class WelcomePreview {
   /**
-   * @param {{connect: () => Promise<import('../../backend/client.js').BackendClient>, createSurface: (element: HTMLElement) => object, host: () => import('../../../../shared/contracts/api.js').DesktopHost}} options 窄能力注入，便于验证迟到结果与卸载。
+   * @param {{connect: () => Promise<import('../../backend/client.js').BackendClient>, createSurface: (element: HTMLElement) => object, lifecycle: import('../../host/platform.js').PlatformHost['lifecycle']}} options 窄能力注入，便于验证迟到结果与卸载。
    */
-  constructor({ connect, createSurface, host }) {
+  constructor({ connect, createSurface, lifecycle }) {
     this.connect = connect
     this.createSurface = createSurface
-    this.host = host
+    this.lifecycle = lifecycle
     this.listeners = new Set()
     this.generation = 0
     this.mounted = false
@@ -45,19 +45,7 @@ export class WelcomePreview {
       this.surface = this.createSurface(element)
       this.update({ displayedCharacterId: null })
       const surface = this.surface
-      const host = this.host()
-      // 订阅后的事件优先于启动查询，避免迟到的可见状态重新启动隐藏窗口。
-      let changed = false
-      this.stopVisibility = host.onWindowVisibility((visible) => {
-        changed = true
-        surface.setVisible(visible)
-      })
-      void host
-        .getWindowVisibility()
-        .then((visible) => {
-          if (!changed && this.surface === surface) surface.setVisible(visible)
-        })
-        .catch(() => {})
+      this.stopVisibility = this.lifecycle.subscribe(({ visible }) => surface.setVisible(visible))
       this.connection = this.connect().then((client) => {
         if (!this.mounted || this.surface !== surface) {
           client.close()

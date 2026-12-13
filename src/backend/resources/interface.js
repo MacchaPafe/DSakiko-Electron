@@ -1,4 +1,6 @@
+import { MAX_UPLOAD_BYTES } from '../../shared/contracts/assets.js'
 import { processUsesResources } from './process.js'
+import { AssetIndexStore } from './index-store.js'
 import { AssetCollector } from './collector.js'
 import { indexImportedV3Model } from '../characters/v3-motion-groups.js'
 import { extractAssetReferences } from './references.js'
@@ -29,7 +31,6 @@ import {
   requireValue,
   uuid,
   readJson,
-  writeJson,
   SerialQueue,
   safeId,
   problem
@@ -55,6 +56,7 @@ const purpose_to_locations = {
 /**
  * 资源导入来源（支持二进制字节、本地文件路径或远程 URL）。
  * @typedef {{ kind: 'bytes', name: string, mediaType: string, bytes: Uint8Array }
+ *   | { kind: 'uploaded-file', path: string, name:string, mediaType:string }
  *   | { kind: 'local-file', path: string }
  *   | { kind: 'local-directory', path: string, entry?: string }
  *   | { kind: 'remote-url', url: string }} AssetSource
@@ -159,6 +161,7 @@ export class MediaAssets {
     this.ownerReaders = new Map()
     this.releaseRetries = new Set()
     this.maintenanceProblems = []
+    this.store = new AssetIndexStore(this.index, () => this.loadIndex())
     this.collector = new AssetCollector(this)
   }
 
@@ -167,6 +170,11 @@ export class MediaAssets {
    * @returns {Promise<AssetIndex>} 索引状态对象。
    */
   async state() {
+    return this.store.snapshot()
+  }
+
+  /** 仅首次打开时读取和校验磁盘，避免路径查询重复解析整份索引。 */
+  async loadIndex() {
     const state = await readJson(this.index, {
       version: 3,
       assets: {},
@@ -315,7 +323,7 @@ export class MediaAssets {
       signal?.throwIfAborted()
       this.validateOwner(ownerId)
       requireValue(Object.hasOwn(purpose_to_locations, purpose), 'invalid_asset_purpose')
-      const state = await this.state()
+      const state = await this.store.draft()
 
       let bytes
       let name
@@ -326,6 +334,14 @@ export class MediaAssets {
 
       if (source.kind === 'bytes') {
         bytes = new Uint8Array(source.bytes)
+        name = source.name
+        mediaType = source.mediaType
+      } else if (source.kind === 'uploaded-file') {
+        // HTTP 接收层已将内容写到私有临时目录，保留用户的展示名称和媒体类型。
+        localFile = source.path
+        const metadata = await stat(localFile)
+        requireValue(metadata.isFile() && metadata.size <= MAX_UPLOAD_BYTES, 'asset_too_large')
+        sizeBytes = metadata.size
         name = source.name
         mediaType = source.mediaType
       } else if (source.kind === 'local-file') {
@@ -371,7 +387,7 @@ export class MediaAssets {
       }
 
       if (bytes) {
-        const maxBytes = purpose === 'archive' ? 512 * 1024 * 1024 : 64 * 1024 * 1024
+        const maxBytes = purpose === 'archive' ? 512 * 1024 * 1024 : MAX_UPLOAD_BYTES
         requireValue(bytes.byteLength <= maxBytes, 'asset_too_large')
         sizeBytes = bytes.byteLength
       }
@@ -419,7 +435,7 @@ export class MediaAssets {
         state.assets[asset.id] = info
         state.locations[asset.id] = location
         state.owners[ownerId] = [...new Set([...(state.owners[ownerId] ?? []), asset.id])]
-        await writeJson(this.index, state)
+        await this.store.publish(state)
       } catch (error) {
         await rm(destination, { recursive: true, force: true }).catch(() => {})
         throw error
@@ -441,7 +457,7 @@ export class MediaAssets {
     )
     this.validateOwner(owner)
     return this.queue.run('assets', async () => {
-      const state = await this.state()
+      const state = await this.store.draft()
       const root = await realpath(this.roots.library)
       const result = {}
       for (const name of new Set(names)) {
@@ -482,7 +498,7 @@ export class MediaAssets {
       state.owners[owner] = [
         ...new Set([...(state.owners[owner] ?? []), ...Object.values(result).map((ref) => ref.id)])
       ]
-      await writeJson(this.index, state)
+      await this.store.publish(state)
       return result
     })
   }
@@ -539,7 +555,7 @@ export class MediaAssets {
     return this.queue.run('assets', async () => {
       options.signal?.throwIfAborted()
       const directory = await this.workspaceDirectory(chatId)
-      const state = await this.state()
+      const state = await this.store.draft()
       let name = filename
       let target
       let existing
@@ -596,7 +612,7 @@ export class MediaAssets {
           entry: null
         }
         state.owners[owner] = [...new Set([...(state.owners[owner] ?? []), id])]
-        await writeJson(this.index, state)
+        await this.store.publish(state)
         return copy(info)
       } finally {
         await rm(temporary, { force: true })
@@ -623,10 +639,15 @@ export class MediaAssets {
    * @returns {Promise<Uint8Array>} 文件字节数据。
    */
   async read(asset, member) {
+    return (await this.readForAccess(asset, member)).bytes
+  }
+
+  /** 文件内容与响应元数据共享一次读取保护，路径核验仍由 localPath 完成。 */
+  async readForAccess(asset, member) {
     return this.using(asset, async () => {
       const file = await this.localPath(asset, member)
       requireValue((await stat(file)).isFile(), 'asset_not_file')
-      return readFile(file)
+      return { info: (await this.state()).assets[asset.id], bytes: await readFile(file) }
     })
   }
 
@@ -659,14 +680,14 @@ export class MediaAssets {
     this.validateOwner(ownerId)
     const ids = references.map((asset) => safeId(asset.id))
     return this.queue.run('assets', async () => {
-      const state = await this.state()
+      const state = await this.store.ownerDraft(ownerId)
       if (leaseTtl !== null) this.refreshLease(state, ownerId, leaseTtl)
       if (mode !== 'remove') await this.collector.assertAvailable(state, ids)
       const current = new Set(state.owners[ownerId] ?? [])
       if (mode === 'add') ids.forEach((id) => current.add(id))
       if (mode === 'remove') ids.forEach((id) => current.delete(id))
       state.owners[ownerId] = mode === 'replace' ? [...new Set(ids)] : [...current]
-      await writeJson(this.index, state)
+      await this.store.publish(state)
     })
   }
 
@@ -722,10 +743,11 @@ export class MediaAssets {
   async releaseOwner(ownerId) {
     this.validateOwner(ownerId)
     await this.queue.run('assets', async () => {
-      const state = await this.state()
+      if (!Object.hasOwn((await this.state()).owners, ownerId)) return
+      const state = await this.store.ownerDraft(ownerId)
       delete state.owners[ownerId]
       delete state.temporaryOwners[ownerId]
-      await writeJson(this.index, state)
+      await this.store.publish(state)
     })
     this.releaseRetries.delete(ownerId)
   }
@@ -764,7 +786,7 @@ export class MediaAssets {
     requireValue(ttlMs === null || (Number.isFinite(ttlMs) && ttlMs > 0), 'invalid_lease')
     const owner = kind + ':' + uuid()
     await this.queue.run('assets', async () => {
-      const state = await this.state()
+      const state = await this.store.ownerDraft(owner, true)
       const ids = references.map((asset) => safeId(asset.id))
       await this.collector.assertAvailable(state, ids)
       state.owners[owner] = [...new Set(ids)]
@@ -772,7 +794,7 @@ export class MediaAssets {
         session: this.sessionId,
         expiresAt: ttlMs === null ? null : Date.now() + ttlMs
       }
-      await writeJson(this.index, state)
+      await this.store.publish(state)
     })
     return owner
   }
@@ -792,23 +814,25 @@ export class MediaAssets {
       'invalid_process'
     )
     await this.queue.run('assets', async () => {
-      const state = await this.state()
+      const state = await this.store.draft()
       requireValue(state.temporaryOwners[owner], 'lease_expired')
       Object.assign(state.temporaryOwners[owner], { processId, processGroupId })
-      await writeJson(this.index, state)
+      await this.store.publish(state)
     })
   }
 
   /** 仅在进程树确已结束时释放；正常 Windows 退出可由宿主提供已确认的 PID。 */
   async releaseProcessOwner(owner, confirmedPid = null) {
     return this.queue.run('assets', async () => {
-      const state = await this.state()
+      const current = await this.state()
+      if (!Object.hasOwn(current.owners, owner)) return true
+      const state = await this.store.ownerDraft(owner)
       const lease = state.temporaryOwners[owner]
       if (lease?.processId && lease.processId !== confirmedPid && processUsesResources(lease))
         return false
       delete state.owners[owner]
       delete state.temporaryOwners[owner]
-      await writeJson(this.index, state)
+      await this.store.publish(state)
       return true
     })
   }
@@ -817,15 +841,16 @@ export class MediaAssets {
    * 延长指定临时资源持有者的租约有效时间。
    * @param {string} owner 临时持有者 ID。
    * @param {number} ttlMs 顺延的有效时长（毫秒）。
-   * @returns {Promise<void>}
+   * @returns {Promise<number>} 实际过期时间。
    */
   async renewOwner(owner, ttlMs) {
     this.validateOwner(owner)
     requireValue(Number.isFinite(ttlMs) && ttlMs > 0, 'invalid_lease')
-    await this.queue.run('assets', async () => {
-      const state = await this.state()
+    return this.queue.run('assets', async () => {
+      const state = await this.store.ownerDraft(owner)
       this.refreshLease(state, owner, ttlMs)
-      await writeJson(this.index, state)
+      await this.store.publish(state)
+      return state.temporaryOwners[owner].expiresAt
     })
   }
 
@@ -844,8 +869,8 @@ export class MediaAssets {
   /** 从已提交目标的当前引用集合交接草稿，避免检查与释放之间目标再次改变。 */
   async consumeDraft(owner, targetOwner, ttlMs) {
     return this.queue.run('assets', async () => {
-      const state = await this.state()
-      if (!Object.hasOwn(state.owners, owner)) return { released: true }
+      if (!Object.hasOwn((await this.state()).owners, owner)) return { released: true }
+      const state = await this.store.ownerDraft(owner)
       this.refreshLease(state, owner, ttlMs)
       requireValue(Object.hasOwn(state.owners, targetOwner), 'handoff_target_missing')
       const committed = new Set(state.owners[targetOwner])
@@ -855,7 +880,7 @@ export class MediaAssets {
         delete state.owners[owner]
         delete state.temporaryOwners[owner]
       }
-      await writeJson(this.index, state)
+      await this.store.publish(state)
       return { released }
     })
   }
@@ -921,7 +946,7 @@ export class MediaAssets {
     const value = await this.readCommitted(owner)
     const references = extractAssetReferences(value)
     await this.queue.run('assets', async () => {
-      const state = await this.state()
+      const state = await this.store.draft()
       await this.collector.assertAvailable(
         state,
         references.map((ref) => ref.id)
@@ -934,7 +959,7 @@ export class MediaAssets {
         delete state.commits[pending]
         delete state.owners[pending]
       }
-      await writeJson(this.index, state)
+      await this.store.publish(state)
     })
   }
 
@@ -955,14 +980,14 @@ export class MediaAssets {
       // 为什么在执行 operation 写盘之前先登记 pending 临时持有者：
       // 先在资源索引中锁定新数据引用的资源并记录提交日志，再写入业务文件；这样即使中途崩溃，重启后也能通过日志恢复引用，且新资源不会在业务写盘前被清理。
       await this.queue.run('assets', async () => {
-        const state = await this.state()
+        const state = await this.store.draft()
         await this.collector.assertAvailable(
           state,
           references.map((ref) => ref.id)
         )
         state.owners[pending] = references.map((ref) => ref.id)
         state.commits[pending] = owner
-        await writeJson(this.index, state)
+        await this.store.publish(state)
       })
       let result
       try {
@@ -985,13 +1010,17 @@ export class MediaAssets {
     const state = await this.state()
     for (const owner of new Set(Object.values(state.commits))) await this.settleCommit(owner)
     await this.queue.run('assets', async () => {
-      const next = await this.state()
-      for (const [owner, lease] of Object.entries(next.temporaryOwners)) {
-        if (lease.session === this.sessionId || processUsesResources(lease)) continue
+      const current = await this.state()
+      const stale = Object.entries(current.temporaryOwners).filter(
+        ([, lease]) => lease.session !== this.sessionId && !processUsesResources(lease)
+      )
+      if (!stale.length) return
+      const next = await this.store.draft()
+      for (const [owner] of stale) {
         delete next.owners[owner]
         delete next.temporaryOwners[owner]
       }
-      await writeJson(this.index, next)
+      await this.store.publish(next)
     })
     const recovery = await this.collector.collect({}, true)
     for (const failure of recovery.failed) this.reportMaintenance({ problem: failure.problem })
@@ -1015,16 +1044,19 @@ export class MediaAssets {
     for (const owner of [...this.releaseRetries]) await this.releaseWhenPossible(owner)
     await this.queue.run('assets', async () => {
       const state = await this.state()
-      let changed = false
-      for (const [owner, lease] of Object.entries(state.temporaryOwners)) {
-        const processEnded = lease.processId && !processUsesResources(lease)
-        const expired = lease.expiresAt !== null && lease.expiresAt <= Date.now()
-        if (!processEnded && !expired) continue
-        delete state.owners[owner]
-        delete state.temporaryOwners[owner]
-        changed = true
+      const expired = Object.entries(state.temporaryOwners).filter(([, lease]) => {
+        if (lease.processId) return !processUsesResources(lease)
+        return lease.expiresAt !== null && lease.expiresAt <= Date.now()
+      })
+      if (!expired.length) return
+      const next = expired.some(([, lease]) => lease.processId)
+        ? await this.store.draft()
+        : await this.store.ownerDraft(expired[0][0])
+      for (const [owner] of expired) {
+        delete next.owners[owner]
+        delete next.temporaryOwners[owner]
       }
-      if (changed) await writeJson(this.index, state)
+      await this.store.publish(next)
     })
   }
 

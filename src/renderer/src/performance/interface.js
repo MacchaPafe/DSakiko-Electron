@@ -1,6 +1,6 @@
 import { dialogueMarkdown } from '../../../shared/dialogue-markdown.js'
 import { REPLY_LINE_PAUSE_MS } from '../../../shared/contracts/presentation.js'
-import { uiPreferences } from '../host/ui-preferences.js'
+import { optionalPlatform } from '../host/platform.js'
 /** @typedef {import('./playback-contracts.js').PlaybackOptions} PlaybackOptions */
 /** @typedef {import('../../../shared/contracts/presentation.js').SequenceSnapshot} SequenceSnapshot */
 /** @typedef {import('../../../shared/contracts/presentation.js').GuideProgress} GuideProgress */
@@ -62,7 +62,7 @@ export class Performance {
    */
   constructor({
     client,
-    storage = uiPreferences,
+    storage = optionalPlatform()?.preferences.device,
     events = globalThis,
     now = () => performance.now(),
     output = null

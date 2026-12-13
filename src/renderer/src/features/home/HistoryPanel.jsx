@@ -19,7 +19,7 @@ import { HistoryTurn } from './HistoryTurn.jsx'
 import { formatFirstStepSummary } from '../diagnostics/format-usage.js'
 import { historyGroups } from './history.js'
 import { fitHistorySize, HISTORY_SIZE_KEY, readHistorySize } from './history-size.js'
-import { uiPreferences } from '../../host/ui-preferences.js'
+import { optionalPlatform } from '../../host/platform.js'
 
 import { MessageText, WebLink } from './DialogueMarkdown.jsx'
 import { webHref } from '../../../../shared/dialogue-markdown.js'
@@ -406,7 +406,10 @@ export function HistoryPanel({
   }
   function rememberSize() {
     try {
-      uiPreferences.setItem(HISTORY_SIZE_KEY, JSON.stringify(currentSize.current))
+      optionalPlatform()?.preferences.device.setItem(
+        HISTORY_SIZE_KEY,
+        JSON.stringify(currentSize.current)
+      )
     } catch {
       /* 本地存储不可用时仍允许调整。 */
     }

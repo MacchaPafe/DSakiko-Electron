@@ -19,7 +19,15 @@ export function CharacterAvatar({ role, client, size = 40, className }) {
     let lease
     if (avatarRef) {
       void client.assets
-        .access(avatarRef)
+        .access(
+          avatarRef,
+          (next) => {
+            if (current) setLoaded({ ref: avatarRef, url: next.url })
+          },
+          () => {
+            if (current) setLoaded(null)
+          }
+        )
         .then((access) => {
           lease = access.leaseId
           if (current) setLoaded({ ref: avatarRef, url: access.url })

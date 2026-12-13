@@ -6,7 +6,7 @@ import { Bug, Copy, Download, Trash2, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
 import { DIAGNOSTIC_EVENT_LABELS } from '../../../../shared/contracts/diagnostics.js'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 import { formatCacheRate } from './format-usage.js'
 import './diagnostics.css'
 
@@ -311,7 +311,7 @@ export function DiagnosticsViewer({
   async function handleCopyExport() {
     if (!exportPreview) return
     try {
-      await navigator.clipboard.writeText(exportPreview.content)
+      await platformHost().clipboard.writeText(exportPreview.content)
       setStatusMessage('已复制脱敏 JSON 到剪贴板。')
     } catch (failure) {
       setError(failure.message)
@@ -321,7 +321,7 @@ export function DiagnosticsViewer({
   async function handleSaveExport() {
     if (!exportPreview) return
     try {
-      const saved = await desktopHost().saveDiagnosticJson({
+      const saved = await platformHost().files.saveDiagnosticJson({
         filename: exportPreview.filename,
         content: exportPreview.content
       })

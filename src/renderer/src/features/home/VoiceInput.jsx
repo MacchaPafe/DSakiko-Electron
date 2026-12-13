@@ -1,3 +1,5 @@
+import { assetTransfer } from '../../host/asset-transfer.js'
+import { platformHost } from '../../host/platform.js'
 import { useModalDialog } from '../../components/ui/use-modal-dialog.js'
 import { withTemporaryDraft } from '@/backend/temporary-draft.js'
 import { useEffect, useRef, useState } from 'react'
@@ -7,7 +9,7 @@ import { Button } from '../../components/ui/button.jsx'
 const recordingLimitMs = 180000
 const sampleRate = 16000
 
-async function wavBase64(blob) {
+async function wavBlob(blob) {
   const context = new AudioContext()
   let decoded
   try {
@@ -45,14 +47,7 @@ async function wavBase64(blob) {
     const sample = Math.max(-1, Math.min(1, samples[index]))
     header.setInt16(44 + index * 2, sample * (sample < 0 ? 32768 : 32767), true)
   }
-  // WAV 经过 Base64 放进 8 MiB JSON 请求，录音上限预留封装空间。
-  if (bytes.byteLength > 6_000_000) throw new Error('录音太长，请分段录制。')
-  const blobReader = new FileReader()
-  return new Promise((resolve, reject) => {
-    blobReader.onload = () => resolve(blobReader.result.split(',')[1])
-    blobReader.onerror = () => reject(new Error('无法读取录音。'))
-    blobReader.readAsDataURL(new Blob([bytes], { type: 'audio/wav' }))
-  })
+  return new Blob([bytes], { type: 'audio/wav' })
 }
 
 function releaseRecorder(operation) {
@@ -78,6 +73,7 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordi
       const operation = active.current
       active.current = null
       if (!operation) return
+      operation.abort.abort()
       releaseRecorder(operation)
       if (operation.requested) void client.recognition.cancel(operation.id).catch(() => {})
     },
@@ -98,17 +94,15 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordi
     let asset
     try {
       if (!blob.size) throw new Error('录音太短，请再试一次。')
-      const base64 = await wavBase64(blob)
+      const wav = await wavBlob(blob)
       if (active.current !== operation) return
       await withTemporaryDraft(client, async (draftId) => {
         if (active.current !== operation) return
-        const audio = await client.assets.upload({
-          name: 'voice-input.wav',
-          mediaType: 'audio/wav',
-          purpose: 'audio',
-          draftId,
-          base64
-        })
+        const audio = await assetTransfer(client).upload(
+          wav,
+          { name: 'voice-input.wav', purpose: 'audio', draftId },
+          { signal: operation.abort.signal }
+        )
         asset = audio.asset
         if (active.current !== operation) return
         operation.requested = true
@@ -136,11 +130,11 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordi
   async function start() {
     if (active.current) return
     setProblem(null)
-    const operation = { id: crypto.randomUUID(), input: flow.input() }
+    const operation = { id: crypto.randomUUID(), input: flow.input(), abort: new AbortController() }
     active.current = operation
     setStatus('starting')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await platformHost().media.requestMicrophone()
       operation.stream = stream
       if (active.current !== operation) {
         releaseRecorder(operation)
@@ -170,6 +164,7 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordi
   function cancel() {
     const operation = active.current
     if (!operation) return
+    operation.abort.abort()
     finish(operation)
     if (operation.requested) void client.recognition.cancel(operation.id).catch(() => {})
   }

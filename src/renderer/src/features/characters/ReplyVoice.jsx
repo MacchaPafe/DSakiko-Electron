@@ -55,20 +55,33 @@ function FileSlot({ client, asset, label, extensions, purpose, choose, onChange 
     if (!playing || !id) return
     let current = true
     let lease
-    client.assets.access({ id }).then(
-      (value) => {
-        if (current) {
-          lease = value.leaseId
-          setAudio(value)
-        } else void client.assets.releaseAccess(value.leaseId).catch(() => {})
-      },
-      (failure) => {
-        if (current) {
-          setError(failure.message)
-          setPlaying(false)
+    client.assets
+      .access(
+        { id },
+        (next) => {
+          if (current) setAudio(next)
+        },
+        (problem) => {
+          if (current) {
+            setError(problem.message)
+            setPlaying(false)
+          }
         }
-      }
-    )
+      )
+      .then(
+        (value) => {
+          if (current) {
+            lease = value.leaseId
+            setAudio(value)
+          } else void client.assets.releaseAccess(value.leaseId).catch(() => {})
+        },
+        (failure) => {
+          if (current) {
+            setError(failure.message)
+            setPlaying(false)
+          }
+        }
+      )
     return () => {
       current = false
       if (lease) void client.assets.releaseAccess(lease).catch(() => {})

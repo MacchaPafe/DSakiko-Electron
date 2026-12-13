@@ -11,7 +11,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { open, copyFile, rename, rm, writeFile } from 'node:fs/promises'
 import { resolveDataDirectories, validateDataDirectories } from './data-directories.js'
 import { handleDialogueFile } from './dialogue-file-links.js'
-import { IMPORT_PURPOSES } from '../shared/contracts/assets.js'
+import { IMPORT_PURPOSES, MAX_UPLOAD_BYTES } from '../shared/contracts/assets.js'
 import { MAX_DIAGNOSTIC_EXPORT_BYTES } from '../shared/contracts/diagnostics.js'
 import { providerPresets } from '../shared/contracts/llm-providers.js'
 import { createCoreBackend } from '../backend/create-core-backend.js'
@@ -215,7 +215,7 @@ async function startApplication() {
     requireValue(
       typeof input.draftId === 'string' &&
         input.bytes instanceof Uint8Array &&
-        input.bytes.byteLength <= 64 * 1024 * 1024,
+        input.bytes.byteLength <= MAX_UPLOAD_BYTES,
       'unsupported_work_file'
     )
     return backend.imports.importAsset(

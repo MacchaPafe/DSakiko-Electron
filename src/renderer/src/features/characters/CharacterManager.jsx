@@ -4,7 +4,7 @@ import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { Input, Textarea } from '../../components/ui/fields.jsx'
 import { SelectField } from '../../components/ui/SelectField.jsx'
-import { desktopHost } from '../../host/desktop.js'
+import { assetTransfer } from '../../host/asset-transfer.js'
 import { characterPreviewVars, characterSidebarGroupVars } from '../../styles/character-theme.js'
 import { CharacterAvatar } from '../home/CharacterAvatar.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
@@ -192,6 +192,10 @@ export function CharacterManager({
     if (previous) await client.assets.discardDraft(previous)
   }
 
+  function draftLost() {
+    draft.current = null
+    setProblem('角色资源已失效，请重新选择文件。')
+  }
   async function perform(operation) {
     if (busyRef.current) return
     busyRef.current = true
@@ -226,8 +230,8 @@ export function CharacterManager({
 
   function choose(purpose, extensions, apply) {
     return perform(async () => {
-      if (!draft.current) draft.current = (await client.assets.createDraft()).draftId
-      const [item] = await desktopHost().importFiles({
+      if (!draft.current) draft.current = (await client.assets.createDraft([], draftLost)).draftId
+      const [item] = await assetTransfer(client).importFiles({
         purpose,
         draftId: draft.current,
         single: true,

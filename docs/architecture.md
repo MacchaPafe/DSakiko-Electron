@@ -2,9 +2,9 @@
 
 ## 运行环境
 
-业务通信统一使用 HTTP/WebSocket。Electron 的 main 装配正式 Node 后端并监听 `127.0.0.1`；前端通过 `backend/client.js` 调用业务方法和订阅完整快照。WebUI 复用同一封装，由自己的授权入口提供连接与凭证。
+业务通信统一使用 HTTP/WebSocket。Electron 的 main 装配正式 Node 后端并监听 `127.0.0.1`；前端通过 `backend/client.js` 调用业务方法和订阅完整快照。未来 WebUI 可复用同一封装，由自己的授权入口提供连接与凭证。
 
-preload 通过 [dsakikoHost](../src/preload/index.js) 提供连接信息、文件选择、窗口管理、偏好、反馈、更新和存储管理等 IPC 接口。主进程验证调用来自当前主窗口顶层页面。
+preload 通过 [dsakikoHost](../src/preload/index.js) 提供连接信息、文件选择、窗口管理、偏好、反馈、更新和存储管理等 IPC 接口。主进程验证调用来自当前主窗口顶层页面。渲染层只有 [Electron 适配器](../src/renderer/src/host/electron.js) 接触这个桥，页面统一使用 [PlatformHost 与 AssetTransfer](platform-host.md)。
 
 界面偏好归当前桌面安装所有。渲染进程启动时通过 IPC 读取一份，修改时先更新内存，再由 [主进程](../src/main/ui-preferences.js) 逐项校验、串行合并，写入 `appDataRoot/ui-preferences.json`。例如 `navigation` 记录最后打开的角色、聊天和页签。聊天存档不携带它，其他设备也不订阅它。当前桌面只连接本机一个后端。如果以后允许切换后端，导航、最近模型和文字草稿需要按稳定的后端身份隔离。
 
@@ -35,15 +35,16 @@ preload 构建为独立 CommonJS 文件，窗口启用 contextIsolation 和 sand
 | server                                | 鉴权 HTTP/WS、命令去重与短期资源读取              |
 | shared                                | 可跨环境使用的数据契约和问题异常                  |
 | main/windows、main/processes          | 窗口与 Python 子进程生命周期                      |
+| renderer/src/host                     | 平台能力、文件传输与 Electron 适配                |
 | renderer/src/backend                  | Electron/WebUI 共用的业务封装、订阅恢复和快照容器 |
 | renderer/src/performance/interface.js | 本客户端跟随、回放、字幕进度与音量                |
 | python/speech                         | 唯一语音调度器、推理执行与模型资源预算            |
 
 其他尚未实现的接口声明继续保留，具体边界见 [后端实现说明](backend-implementation.md)。不要根据存在接口文件就推断模块已实现。
 
-`renderer/src/app/App.jsx` 装配应用级 `features/setup/SetupFlow`，按后端初始化阶段恢复欢迎页或资源准备页。该模块持有任务身份、完整快照订阅、资源选择与命令受理；卸载只关闭连接，不取消后台任务。资源页面组合 shadcn/ui Button、Checkbox、Progress，下载字节、安装状态与功能就绪分别表达。`features/onboarding/CharacterPreview` 封装只读模型生命周期，`host/desktop.js` 获取受限宿主能力，`performance/live2d-preview.js` 负责绘制、鼠标追踪和释放。`App` 在稳定的公共容器中挂载舞台，欢迎页、资源选择与下载页共用同一实例，延续所选角色与鼠标追踪；页面只提供右侧内容，参考宽度变化仅更新构图。
+`renderer/src/app/App.jsx` 装配应用级 `features/setup/SetupFlow`，按后端初始化阶段恢复欢迎页或资源准备页。该模块持有任务身份、完整快照订阅、资源选择与命令受理；卸载只关闭连接，不取消后台任务。资源页面组合 shadcn/ui Button、Checkbox、Progress，下载字节、安装状态与功能就绪分别表达。`features/onboarding/CharacterPreview` 封装只读模型生命周期，`host/platform.js` 提供当前页面绑定的宿主，`performance/live2d-preview.js` 负责绘制、鼠标追踪和释放。`App` 在稳定的公共容器中挂载舞台，欢迎页、资源选择与下载页共用同一实例，延续所选角色与鼠标追踪；页面只提供右侧内容，参考宽度变化仅更新构图。
 
-当前接通快速开始及资源下载，尚不调用 `onboarding.finish()`，旧版导入和主页入口禁用。原有 dialogs、runtime 和聊天舞台仍待后续迁移，当前入口不导入它们。桌面 HTTP/WS 票据仅在宿主明确允许 `null` 和 `file://` 时归一化 Electron 文件页面的来源差异（fetch 也可能不发送 Origin）；仍要求 Bearer 票据申请、单次使用及普通网页来源精确匹配。
+桌面 HTTP/WS 票据仅在宿主明确允许 `null` 和 `file://` 时归一化 Electron 文件页面的来源差异（fetch 也可能不发送 Origin）；仍要求 Bearer 票据申请、单次使用及普通网页来源精确匹配。
 
 ## 生命周期与维护
 

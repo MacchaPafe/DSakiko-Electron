@@ -17,7 +17,7 @@ import { Input } from '../../components/ui/fields.jsx'
 import { SelectField } from '../../components/ui/SelectField.jsx'
 import { orderItems, sameOrder, useSortableRows } from '../../hooks/use-sortable-rows.js'
 import '../../components/ui/sortable-rows.css'
-import { desktopHost } from '../../host/desktop.js'
+import { platformHost } from '../../host/platform.js'
 import { providerPresets } from '../../../../shared/contracts/llm-providers.js'
 
 import { ChatGPTAccountFields, VertexAccountFields } from './ManagedAccountFields.jsx'
@@ -75,6 +75,12 @@ function ConnectionEditor({ connection, client, onBack, onSaved }) {
   const [ticket, setTicket] = useState(null)
   const [account, setAccount] = useState(null)
   const isVertex = draft.provider === 'vertex'
+  const supportsLogin = Boolean(platformHost().localAdministration?.chatGPTAccount)
+  const availableProviders = providerOptions.filter(({ value }) => {
+    if (connection && !managedProviders.includes(connection.provider))
+      return !managedProviders.includes(value)
+    return value !== 'chatgpt' || supportsLogin || connection?.provider === 'chatgpt'
+  })
   const isChatGPT = draft.provider === 'chatgpt'
   const [testIndex, setTestIndex] = useState(0)
   const [pending, setPending] = useState(null)
@@ -245,7 +251,7 @@ function ConnectionEditor({ connection, client, onBack, onSaved }) {
   }
   async function openKeyPage() {
     try {
-      await desktopHost().openProviderKeyPage(preset.id)
+      await platformHost().links.openProviderKeyPage(preset.id)
     } catch (error) {
       setResult({ ok: false, message: error.message })
     }
@@ -278,11 +284,7 @@ function ConnectionEditor({ connection, client, onBack, onSaved }) {
               label="服务商"
               value={draft.provider}
               onChange={selectProvider}
-              options={
-                connection && !managedProviders.includes(connection.provider)
-                  ? providerOptions.filter((p) => !managedProviders.includes(p.value))
-                  : providerOptions
-              }
+              options={availableProviders}
               disabled={
                 Boolean(pending) ||
                 Boolean(connection && managedProviders.includes(connection.provider))
@@ -313,7 +315,8 @@ function ConnectionEditor({ connection, client, onBack, onSaved }) {
               onError={(message) => setResult({ ok: false, message })}
             />
           )}
-          {isChatGPT && (
+          {isChatGPT && !supportsLogin && <p>请在后端所在的电脑上管理此订阅账号。</p>}
+          {isChatGPT && supportsLogin && (
             <ChatGPTAccountFields
               boundId={connection?.accountId}
               account={account}

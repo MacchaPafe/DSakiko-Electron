@@ -69,7 +69,7 @@
 
 使用 @huggingface/transformers 3.8.1、Whisper Small 多语言 q8 ONNX 和 CPU（4 个推理线程），在独立 Node 子进程运行。开发模型已下载到项目忽略目录 .local/models/whisper-small，来源为 onnx-community/whisper-small，固定版本 36050c46d777d46dc4b5f43f6d90574fc38f8732。模型文件不提交 Git，也不打入安装包。开发宿主默认读取该目录，可用 DSAKIKO_ASR_MODEL 指定绝对目录；核心后端可通过 recognitionModelDirectory 注入。发布环境模型获取由后续资源下载模块设计，当前运行时禁止自动联网获取模型。
 
-公开接口为 recognition.prepare()、transcribe({ audio, sampleRateHz, language, requestId })、getState()、cancel(requestId)。audio 必须是已登记的 AssetRef，接口不接受任意本机路径。支持 0.1～300 秒、最多 32 MiB 的 WAV，声明采样率须与文件头一致；混音与重采样在工作进程转换成 16 kHz 单声道 Float32。暂不支持直接输入 WebM/Opus；后续录音客户端应输出 WAV 或独立转换。HTTP 上传仍受现有 8 MiB 请求体限制，32 MiB 是核心识别接口限制。
+公开接口为 recognition.prepare()、transcribe({ audio, sampleRateHz, language, requestId })、getState()、cancel(requestId)。audio 必须是已登记的 AssetRef，接口不接受任意本机路径。支持 0.1～300 秒、最多 32 MiB 的 WAV，声明采样率须与文件头一致；混音与重采样在工作进程转换成 16 kHz 单声道 Float32。暂不支持直接输入 WebM/Opus；后续录音客户端应输出 WAV 或独立转换。录音通过文件表单上传，32 MiB 是核心识别接口限制。
 
 同一时刻只运行一个识别任务；prepare 可提前加载，getState 可轮询加载进度与当前 requestId。cancel 只取消身份匹配的任务，终止实际进程并忽略迟到响应；缺模型、坏音频、超时和进程崩溃返回明确错误。模型空闲 5 分钟释放，应用关闭等待取消与音频引用释放。识别结果只是候选文本，不自动发送或修改草稿；取消 HTTP 等待不自动停止推理，客户端需显式调用 cancel。语言规范化与 INPUT-07 的繁转简继续暂缓。
 
@@ -215,7 +215,7 @@ await client.call(
 
 窗口大小、清理和刷新语义见[多客户端并发设计](multi-client-concurrency.md#响应丢了还能不能再发一次)。`command_capacity` 表示暂时没有受理容量。`command_expired`、`command_result_expired`、`command_session_expired` 均要核对最新业务状态，不能自动作为新命令重发。
 
-上传字节使用 `client.assets.upload({ name, mediaType, base64, purpose })`，请求 JSON 上限 8 MiB。`purpose` 必须是已支持的用途，如 `chat-image`、`avatar`、`audio` 或 `model`；不接受目录类别或本机路径。大权重使用 `dsakikoHost.importFiles({ purpose: 'model' })`。模型目录可使用 `{ purpose: 'live2d', directory: true, entry: 'model.model3.json' }` 整包复制，保留包内相对结构；这不包含 ZIP 解包与角色模型配置生成。读取资源使用 `client.assets.access(asset)`，当前地址有效 5 分钟，不持久化 URL。模型包成员可在该地址附加 `file` 查询参数，值为经 URL 编码的包内相对路径；后端校验实际路径仍在包内。
+页面通过 [AssetTransfer](platform-host.md) 上传文件。文件表单上限为单文件 64 MiB，原有 Base64 JSON 请求体上限仍为 8 MiB。`purpose` 必须是已支持的用途，如 `chat-image`、`avatar`、`audio` 或 `model`；不接受目录类别或本机路径。大权重通过 Electron 文件选择器直接导入。模型目录可使用 `{ purpose: 'live2d', directory: true, entry: 'model.model3.json' }` 整包复制，保留包内相对结构；这不包含 ZIP 解包与角色模型配置生成。读取资源使用 `client.assets.access(asset)`，当前地址有效 5 分钟，不持久化 URL。模型包成员可在该地址附加 `file` 查询参数，值为经 URL 编码的包内相对路径；后端校验实际路径仍在包内。
 
 ## 尚未接入的模块与验收边界
 

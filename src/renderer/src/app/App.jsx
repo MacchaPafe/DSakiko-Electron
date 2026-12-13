@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
-import { createBackendClient } from '@/backend/client.js'
-import { reportFrontendError } from '../host/report-error.js'
-import { desktopHost } from '../host/desktop.js'
-import { loadUiPreferences } from '../host/ui-preferences.js'
+import { renewOnVisible } from '../host/lifecycle.js'
+import { platformHost } from '../host/platform.js'
 import { WelcomePage } from '../features/onboarding/WelcomePage.jsx'
 import { SetupFlow } from '../features/setup/setup-flow.js'
 import { SetupPage, SetupLoading } from '../features/setup/SetupPage.jsx'
@@ -13,42 +11,34 @@ import { HomePage } from '../features/home/HomePage.jsx'
 const stageStartupLimitMs = 600
 
 async function connectBackend() {
-  const [connection] = await Promise.all([
-    desktopHost().getBackendConnection(),
-    loadUiPreferences()
-  ])
-  return createBackendClient({
-    ...connection,
-    onTransportError: (error) => reportFrontendError('renderer.network', error)
-  })
+  const { connection, preferences } = platformHost()
+  const [client] = await Promise.all([connection.connect(), preferences.load()])
+  return client
 }
 
-function observeWindowControls(onChange) {
-  const overlay = navigator.windowControlsOverlay
-  overlay?.addEventListener('geometrychange', onChange)
-  return () => overlay?.removeEventListener('geometrychange', onChange)
-}
-
-function windowControlsPlacement() {
-  const overlay = navigator.windowControlsOverlay
-  if (!overlay?.visible) return undefined
-  const platform = navigator.userAgentData?.platform ?? navigator.platform
-  if (!/^win/i.test(platform)) return 'system'
-  const area = overlay.getTitlebarAreaRect()
-  // Windows 全屏时 Electron 仍可能报告一像素高的窗口边缘。
-  if (area.height <= 1) return undefined
-  // 按实际保留区域定位底板，兼容 Electron 在从右向左的系统语言下镜像按钮的位置。
-  return area.x > 0 ? 'left' : 'right'
+function WindowFrame({ controls, children }) {
+  const placement = useSyncExternalStore(controls.subscribe, controls.getPlacement)
+  return (
+    <div className="app-window" data-window-controls-overlay={placement}>
+      <div className="window-drag-region" aria-hidden="true" />
+      {children}
+    </div>
+  )
 }
 
 /** @returns {import('react').ReactElement} 在所有应用页面提供窗口拖动区，随原生全屏状态调整。 */
 export function App() {
-  const controlsPlacement = useSyncExternalStore(observeWindowControls, windowControlsPlacement)
+  const controls = platformHost().windowControls
+  if (!controls)
+    return (
+      <div className="app-window">
+        <AppContent />
+      </div>
+    )
   return (
-    <div className="app-window" data-window-controls-overlay={controlsPlacement}>
-      <div className="window-drag-region" aria-hidden="true" />
+    <WindowFrame controls={controls}>
       <AppContent />
-    </div>
+    </WindowFrame>
   )
 }
 
@@ -57,12 +47,17 @@ function AppContent() {
     () =>
       new SetupFlow({
         connect: connectBackend,
-        selectLegacyDirectory: () => desktopHost().selectLegacyDirectory()
+        selectLegacyDirectory: platformHost().localAdministration?.selectLegacyDirectory
       })
   )
   const state = useSyncExternalStore(flow.subscribe, flow.getSnapshot)
   const [stageRevealed, setStageRevealed] = useState(false)
   const revealStage = useCallback(() => setStageRevealed(true), [])
+  const client = flow.client
+  useEffect(() => {
+    if (!client) return
+    return renewOnVisible(platformHost().lifecycle, client.assets)
+  }, [client])
   const home = state.view === 'home'
   const startupPending = home && state.restoringHome && !stageRevealed
   useLayoutEffect(() => {
@@ -102,7 +97,7 @@ function AppContent() {
       <WelcomePage
         onQuick={flow.quickStart}
         onLegacy={flow.openLegacy}
-        legacyDisabled={Boolean(state.onboarding?.path)}
+        legacyDisabled={Boolean(state.onboarding?.path) || !flow.selectLegacyDirectory}
         busy={Boolean(state.pending)}
         problem={state.problem}
       />

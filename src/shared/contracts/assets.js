@@ -10,3 +10,9 @@ export const IMPORT_PURPOSES = [
   'audio',
   'archive'
 ]
+
+/** 单次跨端上传的文件上限。表单自身的命令和边界单独限长。 */
+export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+
+/** 单次租约请求的上限，更大的前端集合由客户端分批送达。 */
+export const LEASE_BATCH_SIZE = 128
