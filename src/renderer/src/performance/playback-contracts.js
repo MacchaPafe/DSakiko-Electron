@@ -2,6 +2,7 @@
 
 /**
  * @typedef {object} PlaybackOptions
+ * @property {boolean} muted 本机舞台静音，保留两路音量和播放进度。
  * @property {number} volume 本客户端总播放音量，有限值 [0, 1]；0 即静音，缺失、无效或清除本地值后为 1（100%）。
  * @property {number} bgmVolume 本客户端 BGM 相对音量，有限值 [0, 1]，缺失、无效或清除本地值后为 1；实际输出为 volume × bgmVolume。
  */

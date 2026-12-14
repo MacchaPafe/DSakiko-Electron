@@ -1,10 +1,10 @@
 # HTTP / WebSocket 适配
 
-`http-server.js` 将正式后端模块映射到共享白名单 `src/shared/contracts/api.js`。由 Electron 主进程调用 `startHttpServer(backend)`，仅监听 `127.0.0.1`，不要求独立守护进程。
+`http-server.js` 将正式后端模块映射到共享白名单 `src/shared/contracts/api.js`。由 Electron 主进程调用 `startHttpServer(backend)`，桌面内部入口仅监听 `127.0.0.1`，不要求独立守护进程。
 
 业务客户端位于 `src/renderer/src/backend/client.js`。读写命令通过 HTTP，页面通过 WebSocket 订阅对话、演出、工具交互和设置。
 
-写入前客户端按需申请命令会话。[`command-sessions.js`](./command-sessions.js) 分开管理在途任务与已完成结果，读写请求捎带累计确认。显式重试使用当前 `client.createCommandId()` 分配的同一个标识，确认或过期后不再重放。
+写入前客户端按需申请命令会话。[`command-sessions.js`](./command-sessions.js) 分开管理在途任务与已完成结果，读写请求捎带累计确认。恢复事件订阅时随票据请求核对命令会话，过期后仅为新操作建立窗口。显式重试使用当前 `client.createCommandId()` 分配的同一个标识，确认或过期后不再重放。
 
 主页用 `conversations.observe(chatId, listener, { historyDeltas: true })` 订阅只读快照。首次订阅和重连会收到完整状态，后续消息携带基线版本、当前运行状态、变更的聊天资料与要替换的历史轮次区段。客户端重建完整快照，复用未修改的轮次。版本不匹配时重新连接并取得新基线。默认订阅仍会收到独立的完整快照。
 
@@ -23,3 +23,5 @@
 - 正式客户端会合并同一轮的访问申请与释放，自动续期只发一批或按上限分批。页面使用最初得到的本地句柄释放资源。后端明确报告过期时，客户端申请全新的凭据并更新对应 URL。原生文件导入使用 `currentDraftId` 取得当前后端身份，成功后补登记资源引用。
 
 参见[资源生命周期](../../docs/data-directories-and-resources.md#引用生命周期与聊天版本清理)。
+
+可选的设备入口由 [device-service.js](device-service.js) 管理，默认关闭。网页同源 HTTP / WS 和原生 HTTPS / WSS 由 [device-listeners.js](device-listeners.js) 成组启动。桌面管理、签名编码、认证与撤销规则见[连接设备和访问会话](../../docs/device-pairing.md)。

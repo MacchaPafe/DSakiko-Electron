@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { renewOnVisible } from '../../src/renderer/src/host/lifecycle.js'
+import { createHttpTransport } from '../../src/renderer/src/backend/transport.js'
 import { createElectronPlatform } from '../../src/renderer/src/host/electron.js'
 import { assetTransfer } from '../../src/renderer/src/host/asset-transfer.js'
 import { installPlatformHost } from '../../src/renderer/src/host/platform.js'
@@ -24,7 +25,7 @@ function fixture(overrides = {}) {
   return {
     view,
     bridge: view.dsakikoHost,
-    host: createElectronPlatform(view, createClient),
+    host: createElectronPlatform(view, createClient, createHttpTransport),
     createClient
   }
 }
@@ -33,6 +34,8 @@ test('主页面与预览各自持有连接，同一页面共用诊断身份和�
   const { host, bridge, createClient } = fixture()
   const [app, preview] = await Promise.all([host.connection.connect(), host.connection.connect()])
   expect(app).not.toBe(preview)
+  expect(createClient.mock.calls[0][0]).not.toHaveProperty('token')
+  expect(createClient.mock.calls[0][0].transport.request).toBeTypeOf('function')
   expect(createClient.mock.calls[0][0].clientId).toEqual(createClient.mock.calls[1][0].clientId)
   expect(bridge.getBackendConnection).toHaveBeenCalledTimes(2)
   await Promise.all([host.preferences.load(), host.preferences.load()])

@@ -13,11 +13,22 @@ export async function verifySlashCommands(page, backend, chatId) {
   const focused = (locator) => locator.evaluate((element) => element === document.activeElement)
 
   await page.getByRole('tab', { name: '对话', exact: true }).click()
-  await expect.poll(async () => (await snapshot()).admission.canEditHistory).toBe(true)
+  // 抽签结果出现后，后台仍可能在完成当前轮。失败时保留阻塞原因，区分未结束和存档异常。
+  await expect
+    .poll(async () => (await snapshot()).admission, { timeout: 15000 })
+    .toMatchObject({ canEditHistory: true, reasons: [] })
 
   const voice = page.getByRole('button', { name: '语音合成', exact: true })
   const wasEnabled = (await voice.getAttribute('aria-pressed')) === 'true'
   const originalTurns = (await snapshot()).chat.turns
+  const mute = page.getByRole('button', { name: '本机静音', exact: true })
+  const speech = (await snapshot()).chat.meta.settings.speech
+  await input.fill('/mute')
+  await input.press('Enter')
+  await expect.poll(() => mute.getAttribute('aria-pressed')).toBe('true')
+  expect((await snapshot()).chat.meta.settings.speech).toEqual(speech)
+  expect(await voice.getAttribute('aria-pressed')).toBe(String(wasEnabled))
+  await mute.click()
   await voice.click()
   await expect
     .poll(async () => (await snapshot()).chat.meta.settings.speech.enabled)

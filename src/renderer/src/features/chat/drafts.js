@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 /** 文本原型的草稿所有者；发送确认不会清除发送期间新增的内容。 */
 export class Drafts {
   drafts = new Map()
@@ -7,7 +8,7 @@ export class Drafts {
   update(chatId, text) {
     const previous = this.drafts.get(chatId)
     if (previous?.text === text) return
-    this.drafts.set(chatId, { text, requestId: crypto.randomUUID() })
+    this.drafts.set(chatId, { text, requestId: randomUuid() })
   }
   prepare(chatId) {
     const draft = this.drafts.get(chatId)

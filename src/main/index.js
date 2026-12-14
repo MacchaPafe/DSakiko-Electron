@@ -130,7 +130,17 @@ async function startApplication() {
   const origins = ['null', 'file://']
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL)
     origins.push(new URL(process.env.ELECTRON_RENDERER_URL).origin)
-  transport = await startHttpServer(backend, { origins })
+  transport = await startHttpServer(backend, {
+    origins,
+    webRoot: fileURLToPath(new URL('../web/', import.meta.url)),
+    deviceRoot: join(directories.appDataRoot, 'devices'),
+    onDeviceError: (error) =>
+      logFault(error, { source: 'main', operation: 'devices.start', notify: true })
+  })
+  handleHost('host:devices', (action, id) => {
+    requireValue(transport.manageDevices, 'device_service_unavailable', '设备连接服务不可用。')
+    return transport.manageDevices(action, id)
+  })
   uiPreferences = createUiPreferences(join(directories.appDataRoot, 'ui-preferences.json'))
   handleHost('host:get-ui-preferences', () => {
     return uiPreferences.get()

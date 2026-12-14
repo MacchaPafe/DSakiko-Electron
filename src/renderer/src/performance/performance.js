@@ -1,3 +1,4 @@
+import { randomUuid } from '../host/random.js'
 import { problemError } from '../../../shared/contracts/desktop.js'
 
 /**
@@ -20,7 +21,7 @@ export class Performance {
   constructor({ surface, now = () => performance.now(), autoTick = true } = {}) {
     this.surface = surface
     this.now = now
-    this.epoch = crypto.randomUUID()
+    this.epoch = randomUuid()
     if (autoTick) this.timer = setInterval(() => this.tick(), 80)
   }
   require(id) {

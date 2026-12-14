@@ -4,7 +4,7 @@ import { SerialQueue, readJson, requireValue, writeJson } from '../backend/core/
 const volume = z.number().min(0).max(1)
 const id = z.string().min(1).max(300)
 const fields = {
-  playback: z.strictObject({ volume, bgmVolume: volume }),
+  playback: z.strictObject({ volume, bgmVolume: volume, muted: z.boolean().optional() }),
   historySize: z.strictObject({
     width: z.number().positive(),
     height: z.number().positive()

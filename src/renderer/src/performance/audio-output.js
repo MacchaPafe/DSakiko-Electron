@@ -1,7 +1,7 @@
 /**
  * 创建无页面依赖的浏览器音频输出；模型绘制可由未来舞台组合适配器完成。
  * @param {Pick<import('../backend/client.js').BackendClient, 'assets'>} client 仅使用 assets.access 获取短期音频地址。
- * @param {{ Audio?: typeof Audio, onSpeechAudio?: (audio: HTMLAudioElement|null) => void }} [options] 浏览器构造器及口型分析入口，null 表示停止。
+ * @param {{ Audio?: typeof Audio, onSpeechAudio?: (audio: HTMLAudioElement|null) => AudioParam|void }} [options] 浏览器构造器及口型分析入口，可返回取样后的增益控制，null 表示停止。
  * @returns {import('./interface.js').PlaybackOutput & {playPreview: (material: import('../../../shared/contracts/presentation.js').AudioMaterial, options: {volume: number, signal: AbortSignal, onStop: (error?: Error) => void}) => Promise<void>}} 舞台和历史共用的音频输出。
  */
 export function createAudioOutput(
@@ -27,12 +27,19 @@ export function createAudioOutput(
   // 资源地址查询可能晚于停止或换曲返回，用代次拒绝旧结果，避免重新启动已取消的播放。
   let speechEpoch = 0
   let bgmEpoch = 0
+  let speechGain = null
   let speechMuted = false
   let volume = 1
   let bgmVolume = 1
   let bgmKey = null
   let visible = true
+  function applySpeechVolume() {
+    const level = speechMuted ? 0 : volume
+    if (speechGain) speechGain.value = level
+    else if (speech) speech.volume = level
+  }
   function stop(error) {
+    speechGain = null
     speechEpoch += 1
     speech?.pause()
     onSpeechAudio(null)
@@ -74,6 +81,8 @@ export function createAudioOutput(
         preview.onStop(error)
       }
     }
+    // 资源授权期间可能切换静音。加载结束时使用最新值，不能再覆盖成请求时的音量。
+    volume = options.volume ?? volume
     speechMuted = options.silent === true
     try {
       const access = await client.assets.access(
@@ -96,7 +105,8 @@ export function createAudioOutput(
       audio.crossOrigin = 'anonymous'
       speech = audio
       // 历史语音沿用同一条音轨，只有实时台词需要驱动舞台口型。
-      if (!preview) onSpeechAudio(audio)
+      if (!preview) speechGain = onSpeechAudio(audio)
+      applySpeechVolume()
       audio.addEventListener(
         'ended',
         () => {
@@ -111,7 +121,6 @@ export function createAudioOutput(
         },
         { once: true }
       )
-      audio.volume = speechMuted ? 0 : (options.volume ?? volume)
       audio.addEventListener(
         'loadedmetadata',
         () => {
@@ -209,7 +218,7 @@ export function createAudioOutput(
     },
     setVolume(options) {
       volume = options.volume
-      if (speech) speech.volume = speechMuted ? 0 : volume
+      applySpeechVolume()
     },
     setBgmVolume(value) {
       bgmVolume = value

@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
-import { launchElectron, root } from './electron.js'
+import { launchRenderer, root } from './electron.js'
 import { createServer as createViteServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -546,7 +546,7 @@ async function verifyDraftOutfit(page, backend, defaultName) {
       gaps: centers.slice(1).map((center, index) => center - centers[index])
     }
   })
-  expect(spacing).toEqual({ rotate: '90deg', gaps: [48, 48, 48, 48, 48, 48] })
+  expect(spacing).toEqual({ rotate: '90deg', gaps: Array(7).fill(48) })
   await toolbar.screenshot({ path: '/tmp/sakiko-stage-toolbar-horizontal.png' })
   await dragStageToolsOver(page, page.getByRole('textbox', { name: '消息' }))
   const grip = await page.getByRole('button', { name: '拖动舞台工具栏' }).boundingBox()
@@ -871,6 +871,12 @@ async function verifyHistory(page, application, backend, selected) {
 
   await page.evaluate(() => {
     window.historyAudio = []
+    // 记录口型分析之后的实际输出节点，避免把媒体元素静音误判成保留了口型。
+    const connect = AnalyserNode.prototype.connect
+    AnalyserNode.prototype.connect = function (...args) {
+      if (args[0] instanceof GainNode) window.stageOutput = args[0]
+      return connect.apply(this, args)
+    }
     const play = HTMLAudioElement.prototype.play
     HTMLAudioElement.prototype.play = async function () {
       await play.call(this)
@@ -1362,47 +1368,7 @@ test.each(['production', 'development'])(
       server = await startHttpServer(backend, {
         origins: ['null', 'file://', ...(rendererUrl ? [rendererUrl] : [])]
       })
-      const hostFile = join(directory, 'host.cjs')
-      await writeFile(
-        hostFile,
-        `const { app, BrowserWindow, ipcMain } = require('electron')
-const uiPreferences = {}
-app.whenReady().then(async () => {
-  ipcMain.handle('host:backend-connection', () => JSON.parse(process.env.HOME_TEST_CONNECTION))
-  ipcMain.handle('host:get-window-visibility', () => true)
-  ipcMain.handle('host:get-ui-preferences', () => uiPreferences)
-  ipcMain.handle('host:set-ui-preference', (_event, key, value) => { uiPreferences[key] = value })
-  const window = new BrowserWindow({
-    width: 1440, height: 1024,
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', titleBarOverlay: true } : {}),
-    webPreferences: {
-      preload: process.env.HOME_TEST_PRELOAD, contextIsolation: true, nodeIntegration: false, sandbox: true
-    }
-  })
-  if (process.env.HOME_TEST_RENDERER_URL) await window.loadURL(process.env.HOME_TEST_RENDERER_URL)
-  else await window.loadFile(process.env.HOME_TEST_RENDERER)
-  app.show?.()
-  window.show()
-})
-app.on('window-all-closed', () => app.quit())`
-      )
-      const env = {
-        ...process.env,
-        HOME_TEST_CONNECTION: JSON.stringify({ baseUrl: server.baseUrl, token: server.token }),
-        HOME_TEST_RENDERER_URL: rendererUrl,
-        HOME_TEST_PRELOAD: join(root, 'out/preload/index.cjs'),
-        HOME_TEST_RENDERER: join(root, 'out/renderer/index.html')
-      }
-      delete env.ELECTRON_RUN_AS_NODE
-      application = await launchElectron({
-        args: [
-          hostFile,
-          '--user-data-dir=' + join(directory, 'desktop'),
-          '--use-fake-device-for-media-stream',
-          '--use-fake-ui-for-media-stream'
-        ],
-        env
-      })
+      application = await launchRenderer({ server, directory, home: true, rendererUrl })
       const page = await application.firstWindow()
       page.setDefaultTimeout(15000)
       const errors = []

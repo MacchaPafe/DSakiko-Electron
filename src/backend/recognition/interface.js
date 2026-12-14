@@ -32,13 +32,17 @@ export class Recognition {
     this.progress = null
   }
 
-  /** @returns {RecognitionState} 可轮询的模型加载与识别状态，不泄露本机路径。 */
-  getState() {
-    return { state: this.state, requestId: this.active?.id ?? null, progress: this.progress }
+  /** @param {string|null} [deviceId] 已认证的设备，只向任务发起设备返回请求编号。 @returns {RecognitionState} 可轮询的模型加载与识别状态，不泄露本机路径。 */
+  getState(deviceId = null) {
+    return {
+      state: this.state,
+      requestId: this.active?.deviceId === deviceId ? this.active.id : null,
+      progress: this.progress
+    }
   }
 
   /** 单任务执行；取消时终止实际推理，避免仅取消等待却继续占用 CPU。 */
-  async task(id, signal, operation) {
+  async task(id, signal, operation, deviceId = null) {
     requireValue(!this.closed, 'recognition_closed', '识别服务已关闭。')
     requireValue(!this.uninstalling, 'recognition_busy', '语音识别正在卸载。')
     requireValue(!this.active, 'recognition_busy', '已有识别任务正在执行。')
@@ -54,7 +58,7 @@ export class Recognition {
     const done = new Promise((resolve) => {
       complete = resolve
     })
-    this.active = { id, controller, done }
+    this.active = { id, controller, done, deviceId }
     const cancel = () => {
       void this.stopChild()
     }
@@ -205,43 +209,48 @@ export class Recognition {
     })
   }
 
-  /** @param {AbortSignal} [signal] 取消加载。 @returns {Promise<void>} 本地模型准备完成。 */
-  async prepare(signal) {
-    await this.task(uuid(), signal, (combined) => this.invoke('prepare', {}, combined))
+  /** @param {AbortSignal} [signal] 取消加载。 @param {string|null} [deviceId] 发起设备。 @returns {Promise<void>} 本地模型准备完成。 */
+  async prepare(signal, deviceId = null) {
+    await this.task(uuid(), signal, (combined) => this.invoke('prepare', {}, combined), deviceId)
   }
 
-  /** @param {RecognitionRequest} request 录音与语言提示。 @param {AbortSignal} [signal] 取消本任务。 @returns {Promise<RecognitionResult>} 识别结果，不自动写入对话。 */
-  async transcribe(request, signal) {
+  /** @param {RecognitionRequest} request 录音与语言提示。 @param {AbortSignal} [signal] 取消本任务。 @param {string|null} [deviceId] 发起设备。 @returns {Promise<RecognitionResult>} 识别结果，不自动写入对话。 */
+  async transcribe(request, signal, deviceId = null) {
     try {
-      return await this.task(request.requestId ?? uuid(), signal, async (combined) => {
-        requireValue(
-          Number.isInteger(request.sampleRateHz) &&
-            request.sampleRateHz >= 8000 &&
-            request.sampleRateHz <= 192000,
-          'invalid_audio',
-          '录音采样率无效。'
-        )
-        requireValue(
-          request.language == null ||
-            (typeof request.language === 'string' && request.language.length <= 40),
-          'invalid_audio'
-        )
-        return this.assets.using(request.audio, async () => {
-          const info = await this.assets.inspect(request.audio)
+      return await this.task(
+        request.requestId ?? uuid(),
+        signal,
+        async (combined) => {
           requireValue(
-            info.kind === 'file' && info.sizeBytes > 44 && info.sizeBytes <= 32 * 1024 * 1024,
+            Number.isInteger(request.sampleRateHz) &&
+              request.sampleRateHz >= 8000 &&
+              request.sampleRateHz <= 192000,
             'invalid_audio',
-            '请提供不超过 32 MiB 的 WAV 录音。'
+            '录音采样率无效。'
           )
-          const file = await this.assets.localPath(request.audio)
-          const result = await this.invoke(
-            'transcribe',
-            { file, sampleRateHz: request.sampleRateHz, language: request.language ?? null },
-            combined
+          requireValue(
+            request.language == null ||
+              (typeof request.language === 'string' && request.language.length <= 40),
+            'invalid_audio'
           )
-          return { status: 'succeeded', text: result.text }
-        })
-      })
+          return this.assets.using(request.audio, async () => {
+            const info = await this.assets.inspect(request.audio)
+            requireValue(
+              info.kind === 'file' && info.sizeBytes > 44 && info.sizeBytes <= 32 * 1024 * 1024,
+              'invalid_audio',
+              '请提供不超过 32 MiB 的 WAV 录音。'
+            )
+            const file = await this.assets.localPath(request.audio)
+            const result = await this.invoke(
+              'transcribe',
+              { file, sampleRateHz: request.sampleRateHz, language: request.language ?? null },
+              combined
+            )
+            return { status: 'succeeded', text: result.text }
+          })
+        },
+        deviceId
+      )
     } catch (error) {
       if (error.name === 'AbortError') return { status: 'cancelled' }
       return {
@@ -251,9 +260,10 @@ export class Recognition {
     }
   }
 
-  /** @param {string} requestId 当前任务身份。 @returns {boolean} 是否取消了匹配任务。 */
-  cancel(requestId) {
-    if (this.active?.id !== requestId) return false
+  /** @param {string} requestId 当前任务身份。 @param {string|null} [deviceId] 发起设备。 @returns {boolean} 是否取消了匹配任务。 */
+  cancel(requestId, deviceId = null) {
+    if (!this.active || this.active.deviceId !== deviceId || this.active.id !== requestId)
+      return false
     this.active.controller.abort()
     return true
   }

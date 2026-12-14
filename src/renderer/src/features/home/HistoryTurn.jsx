@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 import { Fragment, useLayoutEffect, useState } from 'react'
 import { lastDialogue } from '../../../../shared/chat-history.js'
 import * as Menu from '@radix-ui/react-dropdown-menu'
@@ -256,7 +257,7 @@ export function HistoryTurn({
     setIntent({
       action,
       row,
-      requestId: crypto.randomUUID(),
+      requestId: randomUuid(),
       remaining,
       stamp,
       range: action === 'rollback' ? snapshot.history.turns.slice(index + 1) : null
@@ -302,7 +303,7 @@ export function HistoryTurn({
     } catch (failure) {
       onConflict?.(failure)
       if (failure.code === 'history_changed')
-        setIntent((old) => old && { ...old, requestId: crypto.randomUUID() })
+        setIntent((old) => old && { ...old, requestId: randomUuid() })
       setError(failure.message)
     } finally {
       setBusy(false)

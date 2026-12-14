@@ -33,7 +33,7 @@ function clearDisabledReason(state) {
 }
 
 /**
- * @param {{state: HomeState, role: object|undefined, activeForm: string|undefined, backgroundReason?: string, wardrobeReason?: string, personaReason?: string, onSwitch: (chat: ChatSummary) => void, onClear: (chatId: string, expected: string[]) => Promise<void>, onBackground: () => void, onWardrobe: () => void, onForm: (formId: string) => Promise<void>, replyVoice: ReplyVoiceControl, onReplyLanguage: () => void}} context 页面状态和已有动作入口。
+ * @param {{state: HomeState, role: object|undefined, activeForm: string|undefined, backgroundReason?: string, wardrobeReason?: string, personaReason?: string, onSwitch: (chat: ChatSummary) => void, onClear: (chatId: string, expected: string[]) => Promise<void>, onBackground: () => void, onWardrobe: () => void, onForm: (formId: string) => Promise<void>, sound: {muted: boolean, toggle: () => void}, replyVoice: ReplyVoiceControl, onReplyLanguage: () => void}} context 页面状态和已有动作入口。
  * @returns {ChatCommand[]} 当前普通对话的命令。
  */
 export function chatCommands({
@@ -49,6 +49,7 @@ export function chatCommands({
   onWardrobe,
   onForm,
   replyVoice,
+  sound,
   onReplyLanguage
 }) {
   const options = []
@@ -88,6 +89,14 @@ export function chatCommands({
       aliases: ['voice', '语音合成'],
       disabledReason: replyVoice.disabledReason,
       run: replyVoice.toggle
+    },
+    {
+      id: 'mute',
+      shortcut: '/mute',
+      label: sound.muted ? '解除本机静音' : '本机静音',
+      description: '只控制本机舞台语音和背景音乐，语音合成不变',
+      aliases: ['静音', '音量'],
+      run: sound.toggle
     },
     {
       id: 'l',

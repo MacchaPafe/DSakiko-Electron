@@ -1,3 +1,5 @@
+import { useHistoryPreview } from './use-history-preview.js'
+import { MutedPreviewNotice } from './MutedPreviewNotice.jsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
@@ -170,9 +172,8 @@ function HistoryMessage({
   row,
   actions,
   editor,
-  playback,
+  preview,
   turnReplay,
-  onPlay,
   onReplayTurn
 }) {
   if (row.kind === 'reasoning') return <ReasoningDetails text={row.text} chat={chat} />
@@ -201,15 +202,15 @@ function HistoryMessage({
     )
   }
   const audio = row.kind === 'assistant' ? row.audio : null
-  const linePlayback = playback?.id === row.id ? playback : null
+  const linePlayback = preview.playback?.id === row.id ? preview.playback : null
   const turnPlayback = turnReplay?.id === row.replayTurnId ? turnReplay : null
-  const playing = linePlayback && !linePlayback.error
+  const playing = linePlayback?.playing
   const replaying = turnPlayback && !turnPlayback.error
   const playbackLabel = playing ? '停止语音' : '播放语音'
   let replayLabel = theatre ? '回放整场' : '回放本轮回复'
   if (replaying) replayLabel = '停止回放'
   function toggleAudio() {
-    onPlay(row.id, audio)
+    preview.toggle(row.id, audio)
   }
   function toggleTurn() {
     onReplayTurn(row.replayTurnId)
@@ -268,6 +269,9 @@ function HistoryMessage({
             </div>
           ))}
       </div>
+      {linePlayback?.blocked && (
+        <MutedPreviewNotice onPlay={() => preview.unmuteAndPlay(row.id, audio)} />
+      )}
       {(linePlayback?.error || turnPlayback?.error) && (
         <p className="home-inline-problem" role="status">
           {turnPlayback?.error ?? '这句语音无法播放'}
@@ -278,10 +282,11 @@ function HistoryMessage({
 }
 
 /**
- * @param {{showModelThinking: boolean, snapshot: object|null, characters: object[], onClose: () => void, onPlayAudio: (audio: import('./history.js').AudioMaterial, signal: AbortSignal, onStop: (error?: Error) => void) => void, onPlayTurn: (turnId: string) => void, turnReplay: {id: string, error: string|null}|null}} props 对话观察、单句试听与由舞台管理的整轮回放。
+ * @param {{sound: {muted: boolean, toggle: () => void}, showModelThinking: boolean, snapshot: object|null, characters: object[], onClose: () => void, onPlayAudio: (audio: import('./history.js').AudioMaterial, signal: AbortSignal, onStop: (error?: Error) => void) => void, onPlayTurn: (turnId: string) => void, turnReplay: {id: string, error: string|null}|null}} props 对话观察、单句试听与由舞台管理的整轮回放。
  * @returns {import('react').ReactElement} 独立滚动的悬浮历史，离开底部时不抢占阅读位置。
  */
 export function HistoryPanel({
+  sound,
   tab,
   setTab,
   reminders,
@@ -306,33 +311,12 @@ export function HistoryPanel({
   const [unread, setUnread] = useState(false)
   const [preferred, setPreferred] = useState(readHistorySize)
   const [available, setAvailable] = useState({ width: 360, height: 671 })
-  const [playback, setPlayback] = useState(null)
-  const playbackRequest = useRef(null)
+  const preview = useHistoryPreview(onPlayAudio, sound)
   const drag = useRef(null)
   const currentSize = useRef(preferred)
   const size = fitHistorySize(preferred, available)
-  useEffect(() => () => playbackRequest.current?.abort(), [])
-
-  function playAudio(id, audio) {
-    playbackRequest.current?.abort()
-    if (playback?.id === id && !playback.error) {
-      playbackRequest.current = null
-      setPlayback(null)
-      return
-    }
-    const request = new AbortController()
-    playbackRequest.current = request
-    setPlayback({ id, error: null })
-    onPlayAudio(audio, request.signal, (error) => {
-      if (request.signal.aborted || playbackRequest.current !== request) return
-      playbackRequest.current = null
-      setPlayback(error ? { id, error: true } : null)
-    })
-  }
   function replayTurn(turnId) {
-    playbackRequest.current?.abort()
-    playbackRequest.current = null
-    setPlayback(null)
+    preview.stop()
     onPlayTurn(turnId)
   }
   useEffect(() => {
@@ -553,9 +537,8 @@ export function HistoryPanel({
                     row={row}
                     actions={actions}
                     editor={editor}
-                    playback={playback}
+                    preview={preview}
                     turnReplay={turnReplay}
-                    onPlay={playAudio}
                     onReplayTurn={replayTurn}
                   />
                 )}

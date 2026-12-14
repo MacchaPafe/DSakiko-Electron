@@ -11,6 +11,7 @@ import {
 } from 'react'
 import {
   ArrowUp,
+  AudioLines,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -23,8 +24,7 @@ import {
   Theater,
   Trash2,
   Users,
-  Volume2,
-  VolumeX
+  Volume2
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { CommandPalette } from '../../components/ui/CommandPalette.jsx'
@@ -40,7 +40,7 @@ import { CharacterAvatar } from './CharacterAvatar.jsx'
 import { HomeFlow, hasConnection, inputKey, missingModel, selectedModel } from './home-flow.js'
 import { diagnosticCommands } from '../diagnostics/diagnostic-commands.js'
 import { FakeScenarioSelect } from '../diagnostics/FakeScenarioSelect.jsx'
-import { StageController, SubtitleProgress } from './stage-controller.js'
+import { useHomeStage } from './use-home-stage.js'
 import { resolveTheatreStageState } from './theatre-stage.js'
 import { TheatreActions, TheatreSetup } from './TheatreSetup.jsx'
 import { TheatrePositions } from './TheatrePositions.jsx'
@@ -782,15 +782,12 @@ function Composer({
                 aria-label="语音合成"
                 aria-pressed={replyVoice.enabled}
                 aria-description={replyVoice.hint}
-                title={replyVoice.disabledReason ?? replyVoice.hint ?? '语音合成'}
+                title={replyVoice.disabledReason ?? replyVoice.hint}
                 disabled={Boolean(replyVoice.disabledReason)}
                 onClick={toggleReplyVoice}
               >
-                {replyVoice.enabled ? (
-                  <Volume2 aria-hidden="true" />
-                ) : (
-                  <VolumeX aria-hidden="true" />
-                )}
+                <AudioLines aria-hidden="true" />
+                <span>语音</span>
               </Button>
             )}
             {diagnosticsControl}
@@ -804,14 +801,16 @@ function Composer({
           <div className="home-composer-actions">
             {modelControl}
             {!readonly && <ThinkingPicker flow={flow} />}
-            <VoiceInput
-              onRecordingChange={onRecordingChange}
-              client={flow.client}
-              flow={flow}
-              disabled={readonly}
-              ready={asrReady}
-              onInstall={onVoiceInstall}
-            />
+            {platformHost().media && (
+              <VoiceInput
+                onRecordingChange={onRecordingChange}
+                client={flow.client}
+                flow={flow}
+                disabled={readonly}
+                ready={asrReady}
+                onInstall={onVoiceInstall}
+              />
+            )}
             {submitButton}
           </div>
         </div>
@@ -822,7 +821,6 @@ function Composer({
 
 /** @param {{client: import('../../backend/client.js').BackendClient, setup: object, setupState: object, startupPending: boolean, onStartupReady: () => void}} props 应用连接、后台任务和启动封面。 @returns {import('react').ReactElement} 正式主页，历史悬浮于稳定舞台之上。 */
 export function HomePage({ client, setup, setupState, startupPending, onStartupReady }) {
-  const [subtitles] = useState(() => new SubtitleProgress())
   const [flow] = useState(() => new HomeFlow(client))
   const state = useSyncExternalStore(flow.subscribe, flow.getSnapshot)
   const applicationUpdate = useApplicationUpdate()
@@ -1054,21 +1052,18 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const theatreRoles = (theatreChat?.characterIds ?? [])
     .map((id) => state.characters.find((item) => item.id === id))
     .filter(Boolean)
-  const [stageState, setStageState] = useState({
-    text: '',
-    name: '',
-    guideId: null,
-    canReplayLine: false,
-    replayingLine: false,
-    lineReplayError: null,
-    problem: null,
-    loading: false,
-    hasModel: false,
-    modelsSettled: false,
-    canRetryModel: false,
-    shownOutfitKey: null,
-    failedOutfitKey: null,
-    sides: null
+  const now = useRevealClock(state.snapshot?.chat.meta.lotteries)
+  const activeInteraction = useActiveInteraction(state, now)
+  const revealPending =
+    state.snapshot?.chat.meta.lotteries?.some((item) => item.revealAt > now) ?? false
+  const { stage, canvas, stageState, subtitles, onRecordingChange, sound } = useHomeStage({
+    client,
+    flow,
+    state,
+    isTheatre,
+    revealPending,
+    story,
+    auto
   })
   const theatreStage = isTheatre
     ? resolveTheatreStageState({
@@ -1078,14 +1073,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
         requestedPanel: editor?.panel ?? null
       })
     : null
-  const canvas = useRef(null)
-  const stage = useRef(null)
-  const onRecordingChange = useCallback((active) => stage.current?.setRecording(active), [])
-  const stageTarget =
-    state.loading && !state.target.chatId && !state.target.characterId ? null : state.target
   const subtitleChat = state.snapshot?.chat.id === stageState.chatId ? state.snapshot?.chat : null
-  const sequenceId = state.snapshot?.presentation.sequenceId ?? null
-  const draftPresentation = state.draftOutfit?.model?.presentation
   const currentReplay = turnReplay?.chatId === state.target.chatId ? turnReplay : null
   const downloadsOpen = activeDialog === 'downloads'
   const downloads = useDownloadJobs(client, {
@@ -1101,7 +1089,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   useEffect(() => {
     void setup.refreshFeatures()
   }, [setup])
-  useEffect(() => {
+  // 启动封面移除后立即接收快捷键，避免首帧已可交互但被动副作用还没有注册监听。
+  useLayoutEffect(() => {
     if (startupPending || deleting || voiceInstall || rootDialog || (story && historyOpen)) return
     const isMac = platformHost().shortcutModifier === 'meta'
     function handleSettingsShortcut(event) {
@@ -1127,38 +1116,6 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     window.addEventListener('keydown', handleSettingsShortcut)
     return () => window.removeEventListener('keydown', handleSettingsShortcut)
   }, [startupPending, deleting, voiceInstall, rootDialog, open, story, historyOpen])
-  useEffect(() => {
-    const controller = new StageController(client, setStageState, subtitles)
-    stage.current = controller
-    controller.mount(canvas.current)
-    const stop = platformHost().lifecycle.subscribe(({ visible }) => controller.setVisible(visible))
-    return () => {
-      stop()
-      controller.dispose()
-      stage.current = null
-    }
-  }, [client, subtitles])
-  useEffect(() => {
-    if (!stageTarget) return
-    if (stage.current)
-      stage.current.player.suppressScript = isTheatre && flow.liveTheatre !== stageTarget
-    void stage.current?.select(
-      stageTarget.characterId,
-      stageTarget.chatId,
-      sequenceId,
-      draftPresentation,
-      isTheatre,
-      state.draftOutfit?.formId
-    )
-  }, [stageTarget, flow, sequenceId, draftPresentation, isTheatre, state.draftOutfit?.formId])
-  const now = useRevealClock(state.snapshot?.chat.meta.lotteries)
-  const activeInteraction = useActiveInteraction(state, now)
-  const revealPending =
-    state.snapshot?.chat.meta.lotteries?.some((item) => item.revealAt > now) ?? false
-  const restoredSubtitle = state.restoredStage?.subtitle ?? null
-  useEffect(() => {
-    stage.current?.setHistory(state.snapshot, restoredSubtitle)
-  }, [state.snapshot, restoredSubtitle, revealPending])
   useEffect(() => {
     if (
       startupPending &&
@@ -1691,7 +1648,6 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       return finishStoryReply(previous.turnId)
   }, [storyWritable, activeChatId, activeTurnId])
   useLayoutEffect(() => {
-    stage.current?.player.setStoryCaptions(story)
     const previous = previousStageCenter.current
     previousStageCenter.current = null
     if (previous === null || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
@@ -1720,11 +1676,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       fade.cancel()
       if (slide) slide.cancel()
     }
-  }, [story])
-  useLayoutEffect(() => {
-    stage.current?.player.setReplayAuto(!story || stageState.replayingLine || auto)
-  }, [story, auto, stageState.replayingLine])
-
+  }, [story, canvas])
   useEffect(() => {
     if (!story) return
     function shortcut(event) {
@@ -1838,7 +1790,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const replyVoice = {
     enabled: voiceEnabled,
     disabledReason: voiceDisabledReason,
-    hint: voiceEnabled && voiceFeature?.ready === false ? '语音资源尚未就绪。' : undefined,
+    hint:
+      voiceEnabled && voiceFeature?.ready === false
+        ? '语音资源尚未就绪。'
+        : (voiceEnabled ? '关闭' : '开启') + '语音合成，影响此对话后续回复，所有设备共享。',
     toggle: toggleReplyVoice
   }
   const commandOptions = isTheatre
@@ -1864,6 +1819,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
         onWardrobe: () => openWardrobePicker(true),
         onForm: chooseStageForm,
         replyVoice,
+        sound,
         onReplyLanguage: openReplyLanguage
       })
   const fakeConnection =
@@ -2359,6 +2315,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           )}
           {story && (
             <StoryRail
+              sound={sound}
               key={state.target.chatId}
               reminders={reminders}
               chatId={state.target.chatId}
@@ -2384,6 +2341,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           )}
           {(!story || toolsOpen) && (
             <StageToolbar
+              sound={sound}
               key={story ? 'story' : 'normal'}
               story={story}
               initialAnchor={story ? null : toolAnchor}
@@ -2565,6 +2523,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           )}
           {story && historyOpen && (
             <StoryLog
+              sound={sound}
               snapshot={state.snapshot}
               characters={state.characters}
               now={now}
@@ -2576,6 +2535,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           {!story &&
             (historyOpen ? (
               <HistoryPanel
+                sound={sound}
                 tab={historyTab}
                 setTab={setHistoryTab}
                 reminders={reminders}

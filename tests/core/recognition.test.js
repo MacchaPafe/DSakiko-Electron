@@ -115,3 +115,15 @@ test('空闲释放、超时、进程崩溃与缺失模型可明确诊断', async
     problem: { code: 'recognition_model_missing' }
   })
 })
+
+test('录音任务只向发起设备返回编号，猜到编号也不能跨设备取消', async () => {
+  const { recognition } = await fixture()
+  const task = recognition.transcribe(request('recording', 'wait'), undefined, 'a')
+  await running(recognition)
+  expect(recognition.getState('a').requestId).toBe('recording')
+  expect(recognition.getState('b').requestId).toBeNull()
+  expect(recognition.cancel('recording', 'b')).toBe(false)
+  expect(recognition.cancel('recording')).toBe(false)
+  expect(recognition.cancel('recording', 'a')).toBe(true)
+  expect(await task).toEqual({ status: 'cancelled' })
+})

@@ -12,3 +12,7 @@ allowBuilds:
   '@tailwindcss/oxide': true
   # Windows 使用 NSIS，未启用 Squirrel 安装器。
   electron-winstaller: false
+
+# X.509 扩展和序列化器必须共用一份 ASN.1 类型注册表。
+overrides:
+  '@peculiar/asn1-schema@^2': 2.11.1

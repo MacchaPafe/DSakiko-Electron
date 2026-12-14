@@ -60,9 +60,10 @@ function windowControls(bridge, browser) {
 /**
  * @param {Window & {dsakikoHost:import('../../../shared/contracts/api.js').DesktopHost}} view 当前窗口，只有此处接触原生桥。
  * @param {typeof import('../backend/client.js').createBackendClient} createClient 业务客户端工厂。
+ * @param {typeof import('../backend/transport.js').createHttpTransport} createTransport Electron 的 HTTP 适配器工厂。
  * @returns {import('./platform.js').PlatformHost} Electron 本机宿主，凭据只传给本次连接。
  */
-export function createElectronPlatform(view, createClient) {
+export function createElectronPlatform(view, createClient, createTransport) {
   const bridge = view.dsakikoHost
   if (!bridge) throw new Error('无法连接桌面宿主，请重新打开程序。')
   const browser = view.navigator
@@ -73,7 +74,7 @@ export function createElectronPlatform(view, createClient) {
       async connect() {
         const connection = await bridge.getBackendConnection()
         return createClient({
-          ...connection,
+          transport: createTransport(connection),
           clientId,
           onTransportError: (error) => reportFrontendError('renderer.network', error)
         })
@@ -130,6 +131,7 @@ export function createElectronPlatform(view, createClient) {
       subscribe: bridge.onFeedbackChange
     },
     localAdministration: {
+      devices: bridge.manageDevices,
       storage: {
         overview: bridge.getStorageOverview,
         characterUsage: bridge.getCharacterStorageUsage,

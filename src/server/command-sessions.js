@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { problem, requireValue } from '../backend/core/support.js'
 
 /** @typedef {{material:string, payload:string|null, expires:number}} Receipt 结果可被逐出，窗口内的执行记录仍保留。 */
-/** @typedef {{origin:string|null, expires:number, high:number, floor:number, pending:Map<number,{material:string,result:Promise<object>}>, done:Map<number,Receipt>}} Session 每个已鉴权页面独立的命令序列。 */
+/** @typedef {{origin:string|null, deviceId:string|null, expires:number, high:number, floor:number, pending:Map<number,{material:string,result:Promise<object>}>, done:Map<number,Receipt>}} Session 每个已鉴权页面独立的命令序列。 */
 
 /** 只在一次后端运行内去重。会话号由服务端签发，失效后绝不按来访者提供的旧号码重建。 */
 export class CommandSessions {
@@ -23,12 +23,13 @@ export class CommandSessions {
     this.bytes = 0
   }
 
-  open(origin) {
+  open(origin, deviceId = null) {
     this.sweep()
     requireValue(this.active.size < this.sessions, 'command_capacity', '活跃页面过多，请稍后再试。')
     const id = randomUUID()
     this.active.set(id, {
       origin,
+      deviceId,
       expires: this.now() + this.ttl,
       high: 0,
       floor: 0,
@@ -52,6 +53,14 @@ export class CommandSessions {
     }
     for (const [id, session] of this.active) {
       if (!clear && session.expires > this.now()) continue
+      for (const entry of session.done.values()) this.discard(entry)
+      this.active.delete(id)
+    }
+  }
+
+  revoke(deviceId) {
+    for (const [id, session] of this.active) {
+      if (session.deviceId !== deviceId) continue
       for (const entry of session.done.values()) this.discard(entry)
       this.active.delete(id)
     }

@@ -195,7 +195,7 @@ playback.close()
 client.close()
 ```
 
-WebUI 使用同一个 `createBackendClient({ baseUrl, token })`，不依赖 `window.dsakikoHost`。当前尚未实现浏览器登录/配对页面；可信宿主须提供 token，并将实际 WebUI Origin 加入服务白名单。不得把永久 token 放在查询参数或永久资源引用里。
+2026-12-14 补充。WebUI 已实现浏览器登录，使用 `createBackendClient({ transport })`，不依赖 `window.dsakikoHost`。设备授权、同源校验、明文 HTTP 风险和验证方式见[连接设备](device-pairing.md)。
 
 直接调用通常不需要关心传输身份。需要恢复一个结果不确定的非 Turn 命令时，显式保存 `call` 的 requestId：
 

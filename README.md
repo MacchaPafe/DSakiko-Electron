@@ -54,13 +54,14 @@ pnpm dev fresh-temp    # 每次创建一个空档案，退出后自动清理
 
 ## 检查命令
 
-| 命令                              | 内容                                                                                                  |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `pnpm test`                       | 正式接口、HTTP/WS、前端封装及保留显示层的回归；不调用外部模型服务                                     |
-| `pnpm lint` / `pnpm format:check` | 代码与格式检查                                                                                        |
-| `pnpm build`                      | 构建 main、preload 和 renderer                                                                        |
-| `pnpm test:python`                | 无需真实权重的 Python 调度与 HTTP 协议测试                                                            |
-| `pnpm test:smoke`                 | 构建并启动真实 Electron，验证宿主、通信与退出；内置资源存在时同时验证欢迎页模型、追踪、切换和失败恢复 |
+| 命令                              | 内容                                                                       |
+| --------------------------------- | -------------------------------------------------------------------------- |
+| `pnpm test`                       | 正式接口、HTTP/WS、前端封装及保留显示层的回归；不调用外部模型服务          |
+| `pnpm lint` / `pnpm format:check` | 代码与格式检查                                                             |
+| `pnpm build`                      | 构建 main、preload 和 renderer                                             |
+| `pnpm test:python`                | 无需真实权重的 Python 调度与 HTTP 协议测试                                 |
+| `pnpm test:smoke`                 | 构建并在后台运行 Electron 端到端测试，默认隐藏窗口、静音，使用页面内部焦点 |
+| `pnpm test:smoke:native`          | 前台运行宿主与欢迎页两组原生窗口验收，会切换系统焦点，建议暂停输入后执行   |
 
 `pnpm test` 使用临时生成的内置角色资源。语音进程测试需要 Python 3.9+，Windows 默认查找 `python`，macOS 默认查找 `python3`，也可以通过环境变量 `DSAKIKO_PYTHON` 指定解释器。设置 `DSAKIKO_TEST_RELEASE_BUILTINS` 为直接包含 `manifest.json` 和 `archives/` 的目录，可同时验证实际发布归档。发布任务会自动启用这项验证。
 

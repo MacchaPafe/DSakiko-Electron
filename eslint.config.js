@@ -27,7 +27,8 @@ export default [
       'src/main/**/*.js',
       'src/preload/**/*.js',
       'src/backend/**/*.js',
-      'scripts/**/*.{js,mjs}'
+      'scripts/**/*.{js,mjs}',
+      'tests/e2e/**/*.cjs'
     ],
     languageOptions: { globals: globals.node }
   },

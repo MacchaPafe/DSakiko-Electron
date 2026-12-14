@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 import {
   applyToolSelection,
   defaultToolNames,
@@ -54,7 +55,7 @@ export class HomeFlow {
     {
       storage = optionalPlatform()?.preferences.backend,
       draftStorage = optionalPlatform()?.session,
-      randomId = () => crypto.randomUUID()
+      randomId = () => randomUuid()
     } = {}
   ) {
     Object.assign(this, { client, storage, draftStorage, randomId })

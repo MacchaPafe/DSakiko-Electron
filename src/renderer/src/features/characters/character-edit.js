@@ -1,7 +1,8 @@
+import { randomUuid } from '../../host/random.js'
 /** @returns {import('../../../../shared/contracts/characters.js').CharacterDefinition} 只含一个默认形态的新角色草稿。 */
 export function newCharacter() {
   return {
-    id: crypto.randomUUID(),
+    id: randomUuid(),
     revision: 0,
     name: '',
     defaultFormId: 'default',
@@ -25,7 +26,7 @@ export function newCharacter() {
 /** @param {object} source 当前人格。 @returns {object} 使用独立身份的新草稿，仅复制头像和配色。 */
 export function newForm(source) {
   return {
-    id: crypto.randomUUID(),
+    id: randomUuid(),
     displayName: '',
     description: '',
     avatar: source.avatar,

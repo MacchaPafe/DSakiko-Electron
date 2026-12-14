@@ -81,7 +81,6 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       await page.emulateMedia({ reducedMotion: 'no-preference' })
       const errors = []
       page.on('pageerror', (error) => errors.push(error.message))
-      await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show())
       await page.waitForSelector('[data-preview-state="ready"]')
       await page.getByRole('button', { name: '预览素世', exact: true }).click()
       await page.waitForSelector('[data-character="soyo"][data-preview-state="ready"]')

@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 import { Choice } from '../../components/ui/Choice.jsx'
 import { useId, useRef, useState } from 'react'
 import {
@@ -47,7 +48,7 @@ const providerOptions = providerPresets.map((item) => ({
 function makeDraft(connection) {
   return (
     connection ?? {
-      id: crypto.randomUUID(),
+      id: randomUuid(),
       revision: 0,
       name: '',
       provider: 'deepseek',
@@ -60,7 +61,7 @@ function makeDraft(connection) {
 
 function modelRows(connection) {
   return (connection.models.length ? connection.models : [{ id: '' }]).map((model) => ({
-    key: crypto.randomUUID(),
+    key: randomUuid(),
     model
   }))
 }
@@ -164,7 +165,7 @@ function ConnectionEditor({ connection, client, onBack, onSaved }) {
     )
   }
   function addModel() {
-    setRows((current) => [...current, { key: crypto.randomUUID(), model: { id: '' } }])
+    setRows((current) => [...current, { key: randomUuid(), model: { id: '' } }])
     setResult(null)
   }
   function removeModel(index) {

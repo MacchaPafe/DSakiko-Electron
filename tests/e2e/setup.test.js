@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { launchElectron, root } from './electron.js'
+import { launchRenderer, root } from './electron.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { startHttpServer } from '../../src/server/http-server.js'
 
@@ -105,21 +105,6 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
     let backend
     let server
     let application
-    const hostFile = join(directory, 'host.cjs')
-    await writeFile(
-      hostFile,
-      `
-      const {app,BrowserWindow,ipcMain}=require('electron');
-      app.whenReady().then(async()=>{
-        ipcMain.handle('host:backend-connection',()=>JSON.parse(process.env.SETUP_TEST_CONNECTION));
-        ipcMain.handle('host:get-window-visibility',()=>true);
-        const window=new BrowserWindow({width:1360,height:860,webPreferences:{preload:process.env.SETUP_TEST_PRELOAD,contextIsolation:true,nodeIntegration:false,sandbox:true}});
-        await window.loadFile(process.env.SETUP_TEST_RENDERER);
-        app.show?.();window.show();
-      });
-      app.on('window-all-closed',()=>app.quit());
-    `
-    )
     async function launch() {
       backend = await createCoreBackend({
         ...roots,
@@ -129,17 +114,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         fetch: source.fetchResource
       })
       server = await startHttpServer(backend, { origins: ['null', 'file://'] })
-      const env = {
-        ...process.env,
-        SETUP_TEST_CONNECTION: JSON.stringify({ baseUrl: server.baseUrl, token: server.token }),
-        SETUP_TEST_PRELOAD: join(root, 'out/preload/index.cjs'),
-        SETUP_TEST_RENDERER: join(root, 'out/renderer/index.html')
-      }
-      delete env.ELECTRON_RUN_AS_NODE
-      application = await launchElectron({
-        args: [hostFile, '--user-data-dir=' + join(directory, 'desktop')],
-        env
-      })
+      application = await launchRenderer({ server, directory })
       return application.firstWindow()
     }
     try {

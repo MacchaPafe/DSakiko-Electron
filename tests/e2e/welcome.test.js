@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { launchElectron, root } from './electron.js'
+import { launchElectron, root, visibleWindows } from './electron.js'
 
 async function recordComposition(page) {
   await page.evaluate(() => {
@@ -71,10 +71,11 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       await page.emulateMedia({ reducedMotion: 'no-preference' })
       const errors = []
       page.on('pageerror', (error) => errors.push(error.message))
-      await application.evaluate(({ app, BrowserWindow }) => {
-        app.show?.()
-        BrowserWindow.getAllWindows()[0].show()
-      })
+      if (visibleWindows)
+        await application.evaluate(({ app, BrowserWindow }) => {
+          app.show?.()
+          BrowserWindow.getAllWindows()[0].show()
+        })
       await page.waitForSelector('[data-character="sakiko"][data-preview-state="ready"]')
       expect(await page.getByRole('button', { name: '快速开始', exact: true }).isDisabled()).toBe(
         false
@@ -105,11 +106,13 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         mobile: false
       })
       // CDP 鼠标事件仍走页面的追踪逻辑，避免系统切换前台窗口时触发回正。
-      await screen.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+      if (visibleWindows) await screen.send('Emulation.setFocusEmulationEnabled', { enabled: true })
       await page.mouse.move(30, 300)
       // 原生窗口失焦会按产品规则回正；先确认焦点再检查真实鼠标追踪。
-      await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus())
-      await page.bringToFront()
+      if (visibleWindows) {
+        await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus())
+        await page.bringToFront()
+      }
       await page.mouse.move(31, 300)
       await expect
         .poll(() => page.evaluate(() => window.previewFocus), { timeout: 3000 })
@@ -125,7 +128,8 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       )
       await expect.poll(() => page.evaluate(() => Math.abs(window.previewFocus))).toBeLessThan(0.03)
       await page.screenshot({ path: join(output, 'welcome-desktop.png'), scale: 'css' })
-      await screen.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+      if (visibleWindows)
+        await screen.send('Emulation.setFocusEmulationEnabled', { enabled: false })
 
       await page.evaluate(() => {
         window.testVisibility = []
@@ -223,8 +227,10 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
       await verifyComposition(page, { from: 616, to: 504, animated: true })
       await page.waitForSelector('[data-character="anon"][data-preview-state="ready"]')
-      await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus())
-      await page.bringToFront()
+      if (visibleWindows) {
+        await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus())
+        await page.bringToFront()
+      }
       // 原生焦点恢复可能吃掉第一条指针事件。这里验证渲染器接到事件后驱动的真实模型参数。
       const followPointer = (clientX) =>
         page.evaluate((x) => {

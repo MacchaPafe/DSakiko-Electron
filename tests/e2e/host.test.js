@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import electronExecutable from 'electron'
-import { launchElectron, root } from './electron.js'
+import { launchElectron, root, visibleWindows, windowArgs } from './electron.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
 
 let application
@@ -112,7 +112,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
   const secondArgs = launchOptions.executablePath ? [] : [root]
   secondArgs.push('--user-data-dir=' + join(directory, 'desktop'))
   // Windows 上 Playwright 的被监控进程是 cmd.exe，第二实例需要直接启动 Electron。
-  const second = spawn(launchOptions.executablePath ?? electronExecutable, secondArgs, {
+  const second = spawn(launchOptions.executablePath ?? electronExecutable, windowArgs(secondArgs), {
     env,
     stdio: 'ignore'
   })
@@ -133,12 +133,16 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
   expect(secondExit).toBe(0)
   await expect
     .poll(() =>
-      application.evaluate(({ BrowserWindow }) => ({
-        received: globalThis.secondInstanceCount,
-        visible: BrowserWindow.getAllWindows()[0].isVisible()
-      }))
+      application.evaluate(({ BrowserWindow }, native) => {
+        const window = BrowserWindow.getAllWindows()[0]
+        // 后台核对单实例路由是否请求显示并聚焦。只有前台模式能验收原生窗口的可见性。
+        return {
+          received: globalThis.secondInstanceCount,
+          restored: native ? window.isVisible() : window.testWakeRequested()
+        }
+      }, visibleWindows)
     )
-    .toEqual({ received: 1, visible: true })
+    .toEqual({ received: 1, restored: true })
 
   // 旧页面仍可能报告缺少原型桥；此测试只验收真实 preload、IPC 和业务传输，不冒充页面验收。
   await page.waitForFunction(() => Boolean(window.dsakikoHost))
@@ -181,7 +185,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     expect(region.x).toBeGreaterThanOrEqual(available.x)
     expect(region.x + region.width).toBeLessThanOrEqual(available.right)
     expect(region.height).toBe(available.height)
-    if (process.platform === 'darwin') {
+    if (visibleWindows && process.platform === 'darwin') {
       await application.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0].webContents.openDevTools({ mode: 'right' })
       )
@@ -200,7 +204,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
         await page.waitForFunction((width) => window.innerWidth === width, viewportWidth)
       }
     }
-    if (process.platform === 'win32') {
+    if (visibleWindows && process.platform === 'win32') {
       await application.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0].setFullScreen(true)
       )
@@ -240,6 +244,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     'importAttachment',
     'importFiles',
     'importOutfitDirectory',
+    'manageDevices',
     'onAppUpdate',
     'onFeedbackChange',
     'onWindowVisibility',

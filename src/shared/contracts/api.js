@@ -189,6 +189,8 @@ export const API_METHODS = {
 
 /** @typedef {{ code: string, message: string, retryable: boolean }} ApiProblem */
 /**
+ * @typedef {{address:string,name:string,label:string,available:boolean,selectable:boolean}} DeviceAddress 监听状态由后端判断。
+ * @typedef {{legacy?:boolean,network?:{enabled:boolean,confirmed:boolean,single:boolean,address:string,running:boolean,error:string|null,webOrigin:string|null,webPort:number,tlsPort:number},addresses:DeviceAddress[],devices:{deviceId:string,name:string,createdAt:number}[],invitation:null|{id:string,address:string,expiresAt:number,link:string|null,pending:null|{name:string,deviceId:string}}}} DeviceList 桌面管理视图，无私钥或访问会话。
  * @typedef {object} DesktopHost Electron 专有能力，WebUI 使用自己的授权入口。
  * @property {() => Promise<{id:string,operation:string,count:number,summary?:string}[]>} getFeedbackNotices 查询未关闭的故障卡片。
  * @property {(id:string)=>Promise<void>} copyFeedbackId 将可见卡片的错误编号写入剪贴板。
@@ -206,6 +208,7 @@ export const API_METHODS = {
  * @property {(id: string) => Promise<void>} openStorageFolder 打开已配置的存储根目录。
  * @property {() => Promise<{result?:object,problem?:object}>} selectVertexAccount 通过系统选择器导入服务账号到后端草稿。
  * @property {(action:string,id?:string) => Promise<{result?:unknown,problem?:object}>} chatGPTAccount 管理订阅账号，返回公开状态。
+ * @property {(action:'list'|'refresh'|'invite'|'approve'|'cancel'|'rename'|'revoke'|'upgrade'|'configure',id?:string|{deviceId:string,name:string}|{enabled?:boolean,confirmed?:boolean,address?:string,single?:boolean,alternative?:boolean})=>Promise<DeviceList>} manageDevices 仅主窗口允许连接、改名和撤销。
  * @property {() => Promise<BackendConnection>} getBackendConnection 获取本次运行的业务连接，不把令牌写入日志或持久 URL。
  * @property {() => Promise<{platform: string, appVersion: string}>} getRuntimeInfo 宿主平台与应用版本。
  * @property {(provider: string) => Promise<void>} openProviderKeyPage 在默认浏览器打开受支持的密钥管理页。

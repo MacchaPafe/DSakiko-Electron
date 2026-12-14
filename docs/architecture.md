@@ -2,11 +2,11 @@
 
 ## 运行环境
 
-业务通信统一使用 HTTP/WebSocket。Electron 的 main 装配正式 Node 后端并监听 `127.0.0.1`；前端通过 `backend/client.js` 调用业务方法和订阅完整快照。未来 WebUI 可复用同一封装，由自己的授权入口提供连接与凭证。
+业务通信统一使用 HTTP/WebSocket。Electron 的 main 装配正式 Node 后端，桌面内部入口只监听 `127.0.0.1`。用户开启[网页访问](device-pairing.md)后，另行监听浏览器及原生客户端端口。两种前端共用 `backend/client.js` 和应用组件，网页在设备登录成功后才装配浏览器宿主。
 
 preload 通过 [dsakikoHost](../src/preload/index.js) 提供连接信息、文件选择、窗口管理、偏好、反馈、更新和存储管理等 IPC 接口。主进程验证调用来自当前主窗口顶层页面。渲染层只有 [Electron 适配器](../src/renderer/src/host/electron.js) 接触这个桥，页面统一使用 [PlatformHost 与 AssetTransfer](platform-host.md)。
 
-界面偏好归当前桌面安装所有。渲染进程启动时通过 IPC 读取一份，修改时先更新内存，再由 [主进程](../src/main/ui-preferences.js) 逐项校验、串行合并，写入 `appDataRoot/ui-preferences.json`。例如 `navigation` 记录最后打开的角色、聊天和页签。聊天存档不携带它，其他设备也不订阅它。当前桌面只连接本机一个后端。如果以后允许切换后端，导航、最近模型和文字草稿需要按稳定的后端身份隔离。
+界面偏好归当前桌面安装所有。渲染进程启动时通过 IPC 读取一份，修改时先更新内存，再由 [主进程](../src/main/ui-preferences.js) 逐项校验、串行合并，写入 `appDataRoot/ui-preferences.json`。例如 `navigation` 记录最后打开的角色、聊天和页签。聊天存档不携带它，其他设备也不订阅它。当前桌面只连接本机一个后端。浏览器将导航、最近模型和文字草稿按稳定的后端身份隔离，保存在当前站点的本地存储或页面会话中。
 
 - main 可以导入 backend、server 和 shared。
 - preload 可以导入 shared，并使用受限的 Electron 能力。
@@ -60,7 +60,13 @@ Notices 从 Onboarding、ResourceSetup 等模块的持久业务结果生成通�
 
 ## 验证与构建
 
-`tests/core` 验证正式接口与传输，`tests/integration` 保留仍存在的显示层和草稿回归。`tests/e2e/host.test.js` 启动构建后的 Electron 验证宿主 bootstrap、renderer 发起 HTTP 请求以及退出清理，不以旧页面功能作为通过条件。默认 `pnpm test` 不启动图形界面，`pnpm test:smoke` 单独运行宿主冒烟测试。
+`tests/core` 验证正式接口与传输，`tests/integration` 保留仍存在的显示层和草稿回归。`tests/e2e/host.test.js` 启动构建后的 Electron 验证宿主 bootstrap、renderer 发起 HTTP 请求以及退出清理，不以旧页面功能作为通过条件。默认 `pnpm test` 不启动图形界面。
+
+日常运行 `pnpm test:smoke`。它会构建应用，在隐藏的 Electron 窗口里运行页面、preload 和 IPC，用 Chromium 模拟页面焦点并静音。单独运行 `pnpm exec vitest run --config vitest.e2e.config.js tests/e2e/welcome.test.js` 也默认在后台运行，使用已有构建。Linux 仍需图形会话或虚拟显示器。
+
+[测试启动器](../tests/e2e/electron.js) 在 Electron 创建窗口前加载[后台窗口脚本](../tests/e2e/quiet-electron.cjs)。macOS 禁止测试应用激活。窗口的显示、隐藏和聚焦请求由脚本记录，按应用约定发出可见性事件。启动和退出时另查实际窗口可见性和焦点，测试过程中监听激活和聚焦事件。需要系统对话框的测试要预置返回值。引导和主页使用[共用测试宿主](../tests/e2e/renderer-host.cjs)，各自保留临时数据目录与独立进程，覆盖退出、重启及数据恢复。新增测试统一使用测试启动器，窗口创建时需设为 `show: false`。
+
+需要验证真实的单实例唤起、关闭后重新显示、窗口焦点、macOS 停靠开发者工具或 Windows 全屏时，显式运行 `pnpm test:smoke:native`。它只打开宿主与欢迎页两组测试。调试其他场景时可以单次设置环境变量 `DSAKIKO_E2E_VISIBLE=1`。这些前台操作可能中断输入法组合，不要长期设置该变量。
 
 electron-vite 分别构建 main、preload 和 renderer，输出到 out。固定 Nunjucks 模板复制到构建资源目录；用户数据、大型模型与运行日志位于安装目录外。Python 解释器、工作目录和资源目录由宿主显式提供，不依赖父仓库隐式导入。安装包及不同设备上的真实推理需另行验收。
 

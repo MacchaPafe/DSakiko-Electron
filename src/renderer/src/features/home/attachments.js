@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 import { assetTransfer } from '../../host/asset-transfer.js'
 /** @typedef {{id:string,name:string,file?:File,preview?:string,state:string,attachment?:object,error?:string,draftId?:string|null,abort?:AbortController|null,notify?:()=>void}} DraftFile 会话草稿的一项附件。 */
 /** 草稿按会话持有；每个文件有独立导入身份，迟到的结果无法恢复已删除项。 */
@@ -5,7 +6,7 @@ export class AttachmentDraft {
   constructor(client, initial = []) {
     this.client = client
     this.items = initial.map((attachment) => ({
-      id: crypto.randomUUID(),
+      id: randomUuid(),
       state: 'ready',
       name: attachment.name,
       attachment
@@ -24,13 +25,13 @@ export class AttachmentDraft {
   /** 复用本会话工作目录内已有的文件；持久资源不需要新的草稿租约。 */
   attachExisting(attachment) {
     if (this.items.some((item) => item.attachment?.asset.id === attachment.asset.id)) return
-    this.items.push({ id: crypto.randomUUID(), name: attachment.name, attachment, state: 'ready' })
+    this.items.push({ id: randomUuid(), name: attachment.name, attachment, state: 'ready' })
     this.publish()
   }
   add(files) {
     for (const file of files) {
       const item = {
-        id: crypto.randomUUID(),
+        id: randomUuid(),
         file,
         name: file.name,
         state: 'importing',

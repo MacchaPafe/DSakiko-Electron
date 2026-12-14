@@ -52,14 +52,16 @@ export function createMainWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.session.setPermissionRequestHandler(
     (contents, permission, callback, details) => {
-      callback(
+      const mainPage =
         contents === window.webContents &&
-          permission === 'media' &&
-          details.isMainFrame &&
-          details.requestingUrl === contents.getURL() &&
-          details.mediaTypes?.length === 1 &&
-          details.mediaTypes[0] === 'audio'
-      )
+        details.isMainFrame &&
+        details.requestingUrl === contents.getURL()
+      const microphone =
+        permission === 'media' &&
+        details.mediaTypes?.length === 1 &&
+        details.mediaTypes[0] === 'audio'
+      // navigator.clipboard.writeText 也经过这里，无需授予剪贴板读取权限。
+      callback(mainPage && (microphone || permission === 'clipboard-sanitized-write'))
     }
   )
   window.webContents.on('will-navigate', function preventNavigation(event) {

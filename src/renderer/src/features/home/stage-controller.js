@@ -11,7 +11,7 @@ import {
 } from '../../../../shared/chat-history.js'
 
 /** @typedef {import('../../../../shared/contracts/presentation.js').ReplayMaterials} ReplayMaterials */
-/** @typedef {{text: string, name: string, guideId: string|null, translation: string|null, canReplayLine: boolean, replayingLine: boolean, lineReplayError: string|null, problem: string|null, loading: boolean, hasModel: boolean, modelsSettled: boolean, canRetryModel: boolean, shownOutfitKey: string|null, failedOutfitKey: string|null, sides: boolean[]|null}} StageState 本地字幕和模型状态；modelsSettled 表示各模型均已绘制、确认缺省或明确失败。 */
+/** @typedef {{muted: boolean, text: string, name: string, guideId: string|null, translation: string|null, canReplayLine: boolean, replayingLine: boolean, lineReplayError: string|null, problem: string|null, loading: boolean, hasModel: boolean, modelsSettled: boolean, canRetryModel: boolean, shownOutfitKey: string|null, failedOutfitKey: string|null, sides: boolean[]|null}} StageState 本地字幕和模型状态；modelsSettled 表示各模型均已绘制、确认缺省或明确失败。 */
 const WAITING_FACE_DELAY_MS = 300
 
 /** 逐字进度只通知字幕，避免每个字都重绘整页和侧栏。 */
@@ -30,6 +30,28 @@ export class SubtitleProgress {
   }
 }
 
+/** @returns {StageState} 首次挂载和控制器共用的空舞台。 */
+export function initialStageState() {
+  return {
+    muted: false,
+    text: '',
+    name: '',
+    translation: null,
+    guideId: null,
+    canReplayLine: false,
+    replayingLine: false,
+    lineReplayError: null,
+    problem: null,
+    loading: false,
+    hasModel: false,
+    modelsSettled: false,
+    canRetryModel: false,
+    shownOutfitKey: null,
+    failedOutfitKey: null,
+    sides: null
+  }
+}
+
 /** 正式舞台的资源与输出边界：共享预览加载器，跟随后端计划，实例不随面板开关重建。 */
 export class StageController {
   /** @param {import('../../backend/client.js').BackendClient} client 业务连接。 @param {(state: StageState) => void} publish 展示快照。 @param {SubtitleProgress} subtitles 字幕订阅源。 */
@@ -42,27 +64,16 @@ export class StageController {
       async (presentation) => client.performance.getLocalStageMotions(presentation),
       () => this.progress(this.player.getSnapshot())
     )
-    this.state = {
-      text: '',
-      name: '',
-      translation: null,
-      guideId: null,
-      canReplayLine: false,
-      replayingLine: false,
-      lineReplayError: null,
-      problem: null,
-      loading: false,
-      hasModel: false,
-      modelsSettled: false,
-      canRetryModel: false,
-      shownOutfitKey: null,
-      failedOutfitKey: null,
-      sides: null
-    }
+    this.state = initialStageState()
     this.output = createAudioOutput(client, { onSpeechAudio: (audio) => this.analyse(audio) })
     this.player = new Performance({ client, output: this.output })
     this.actors.push(this.createActor())
-    this.stopPlayer = this.player.observe((snapshot) => this.progress(snapshot))
+    this.stopPlayer = this.player.observe((snapshot) => {
+      // 模型加载期间也能静音，不能依赖绘制循环是否已启动。
+      if (this.state.muted !== snapshot.playback.muted)
+        this.update({ muted: snapshot.playback.muted })
+      this.progress(snapshot)
+    })
   }
   createActor() {
     const actor = new StageActor(this.client, () => this.publishActors(), this.player)
@@ -270,8 +281,7 @@ export class StageController {
    * @returns {void} 只使用本地语音音轨，不切换演出进度。
    */
   playHistoryAudio(audio, signal, onStop) {
-    const { volume } = this.player.getPlaybackOptions()
-    void this.output.playPreview(audio, { volume, signal, onStop })
+    void this.output.playPreview(audio, { volume: this.player.outputVolume, signal, onStop })
   }
   /**
    * @param {string} chatId 来源对话。 @param {string} turnId 要播放的轮次。
@@ -501,6 +511,8 @@ export class StageController {
     this.audio = audio
     this.source?.disconnect()
     this.analyser?.disconnect()
+    this.speechOutput?.disconnect()
+    this.speechOutput = null
     this.source = null
     this.analyser = null
     this.mouth = 0
@@ -513,7 +525,11 @@ export class StageController {
       this.analyser.fftSize = 1024
       this.samples = new Float32Array(this.analyser.fftSize)
       this.source.connect(this.analyser)
-      this.analyser.connect(this.context.destination)
+      // 音量在口型取样之后生效，静音和调低音量都不改变角色张嘴的幅度。
+      this.speechOutput = this.context.createGain()
+      this.analyser.connect(this.speechOutput)
+      this.speechOutput.connect(this.context.destination)
+      return this.speechOutput.gain
     } catch {
       /* 口型分析不可用时仍保留普通音频播放。 */
     }

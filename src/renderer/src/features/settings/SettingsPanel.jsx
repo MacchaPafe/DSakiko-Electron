@@ -8,6 +8,7 @@ import {
   Download,
   HardDrive,
   Monitor,
+  Smartphone,
   RefreshCw,
   Volume2,
   X
@@ -21,6 +22,7 @@ import { DownloadMirrors } from './DownloadMirrors.jsx'
 import { ApplicationUpdate } from './ApplicationUpdate.jsx'
 import { ChatArchive } from '../home/ChatArchive.jsx'
 import { FeedbackSettings } from './FeedbackSettings.jsx'
+import { DeviceSettings } from './DeviceSettings.jsx'
 import { StoragePage } from './StoragePage.jsx'
 import { SpeechSettings } from './SpeechSettings.jsx'
 import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings.jsx'
@@ -341,9 +343,10 @@ export function SettingsPanel({
     ? [{ id: 'diagnostics', name: '开发者诊断', Icon: Bug }]
     : []
   const storageAvailable = Boolean(platformHost().localAdministration?.storage)
-  const allVisibleSections = [...coreSections, ...extensionSections, ...diagnosticSections].filter(
-    (item) => item.id !== 'storage' || storageAvailable
-  )
+  const visibleCore = coreSections.filter((item) => item.id !== 'storage' || storageAvailable)
+  if (platformHost().localAdministration?.devices)
+    visibleCore.push({ id: 'devices', name: '连接设备', Icon: Smartphone })
+  const allVisibleSections = [...visibleCore, ...extensionSections, ...diagnosticSections]
   const effectiveSection = allVisibleSections.some((item) => item.id === section)
     ? section
     : 'application'
@@ -389,7 +392,7 @@ export function SettingsPanel({
           设置
         </h1>
         <nav aria-label="设置分类">
-          <div className="settings-nav-section">{coreSections.map(renderNavButton)}</div>
+          <div className="settings-nav-section">{visibleCore.map(renderNavButton)}</div>
           {extensionSections.length > 0 && (
             <div className="settings-nav-group" role="group" aria-label="扩展功能">
               <span className="settings-nav-heading" aria-hidden="true">
@@ -458,6 +461,7 @@ export function SettingsPanel({
               applicationUpdate={applicationUpdate}
             />
           )}
+          {effectiveSection === 'devices' && <DeviceSettings />}
           {effectiveSection === 'storage' && (
             <StoragePage
               client={client}

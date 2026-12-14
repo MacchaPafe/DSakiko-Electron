@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 import { assetTransfer } from '../../host/asset-transfer.js'
 import { platformHost } from '../../host/platform.js'
 import { useModalDialog } from '../../components/ui/use-modal-dialog.js'
@@ -130,7 +131,7 @@ export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordi
   async function start() {
     if (active.current) return
     setProblem(null)
-    const operation = { id: crypto.randomUUID(), input: flow.input(), abort: new AbortController() }
+    const operation = { id: randomUuid(), input: flow.input(), abort: new AbortController() }
     active.current = operation
     setStatus('starting')
     try {

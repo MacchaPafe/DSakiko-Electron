@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 /**
  * 创建或切换角色时固定默认形态，同一角色已有的明确选择不得被覆盖。
  * @param {import('../../../../shared/contracts/persona.js').UserPersonaDefinition['source']} source 当前编辑的身份来源。
@@ -31,5 +32,5 @@ export function personaOptions(personas) {
 
 /** @param {import('../../../../shared/contracts/persona.js').UserPersonaDefinition['source']} source 自定义或角色形态来源。 @returns {import('../../../../shared/contracts/persona.js').UserPersonaDefinition} 尚未写入目录的身份。 */
 export function newPersona(source) {
-  return { id: crypto.randomUUID(), revision: 0, source }
+  return { id: randomUuid(), revision: 0, source }
 }

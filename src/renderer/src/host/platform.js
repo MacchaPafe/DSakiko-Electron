@@ -21,6 +21,7 @@
  */
 /**
  * @typedef {object} LocalAdministration
+ * @property {import('../../../shared/contracts/api.js').DesktopHost['manageDevices']} [devices] 后端所在电脑管理配对。
  * @property {{overview:()=>Promise<object[]>, characterUsage:()=>Promise<Record<string,object>>,previewCleanup:()=>Promise<object[]>,clean:(ids:string[])=>Promise<object[]>}} [storage] 当前安装的存储统计与清理。
  * @property {()=>Promise<{sourceId:string,name:string}|null>} [selectLegacyDirectory] 选择旧版数据源。
  * @property {()=>Promise<{result?:object,problem?:object}>} [selectVertexAccount] 授权导入服务账号。
@@ -31,13 +32,14 @@
  * @property {{connect:()=>Promise<import('../backend/client.js').BackendClient>}} connection 每次连接由调用方负责关闭。
  * @property {{getState:()=>LifecycleState, subscribe:(listener:(state:LifecycleState)=>void)=>()=>void}} lifecycle 订阅立即交付当前状态，返回取消函数。
  * @property {{load:()=>Promise<void>,device:PreferenceStore,backend:PreferenceStore}} preferences 显示偏好与当前后端导航。
- * @property {Storage|null} session 当前后端的页面会话，禁用存储时可为空。
- * @property {Storage|null} cache 可重建的本机缓存。
+ * @property {Pick<Storage,'getItem'|'setItem'|'removeItem'>|null} session 当前后端的页面会话，禁用存储时可为空。
+ * @property {Pick<Storage,'getItem'|'setItem'|'removeItem'>|null} cache 可重建的本机缓存。
  * @property {import('./asset-transfer.js').PlatformFiles} files 文件交互与本机直传优化。
  * @property {{openExternal?:(url:string)=>Promise<void>,openProviderKeyPage:(id:string)=>Promise<void>}} links 外部链接。
  * @property {{writeText:(text:string)=>Promise<void>}} clipboard 剪贴板。
- * @property {{requestMicrophone:()=>Promise<MediaStream>}} media 录音授权。
+ * @property {{requestMicrophone:()=>Promise<MediaStream>}} [media] 录音授权。
  * @property {'meta'|'ctrl'} shortcutModifier 主快捷键。
+ * @property {()=>()=>void} [enterStoryDisplay] 可选的横屏全屏请求。退出剧情或卸载时调用返回的恢复函数，宿主负责处理申请尚未完成的情况。
  * @property {WindowControls} [windowControls] 桌面标题栏和关闭策略。
  * @property {Updates} [updates] 本机应用更新。
  * @property {Feedback} [feedback] 本机反馈。

@@ -25,7 +25,7 @@ Performance 已拆为[后端计划调度](../src/backend/performance/interface.j
 | 模块                                        | 接口文件                                                                                 | 职责                                                                     |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Settings                                    | [settings/interface.js](../src/backend/settings/interface.js)                            | 类型化设置、连接、能力来源与受控凭据写入                                 |
-| ToolCatalog / Interactions / BoundReminders | [tools/interface.js](../src/backend/tools/interface.js)                                  | 依赖与授权、可靠交互、对话内的提醒工具                               |
+| ToolCatalog / Interactions / BoundReminders | [tools/interface.js](../src/backend/tools/interface.js)                                  | 依赖与授权、可靠交互、对话内的提醒工具                                   |
 | Worldbook                                   | [worldbook/interface.js](../src/backend/worldbook/interface.js)                          | 固定知识范围、受限查询与独立诊断，本次不实际检索                         |
 | Conversation 内部查询绑定                   | [worldbook-query-interface.js](../src/backend/conversation/worldbook-query-interface.js) | 直接上下文与工具共用查询，统一关联来源、校验资格和接收诊断，不公开到 IPC |
 | PythonChatImporter                          | [python-import-interface.js](../src/backend/storage/python-import-interface.js)          | 旧 Python 一次性有损转换                                                 |
@@ -147,9 +147,9 @@ Agent 的 `onResponse` 用稳定 responseId 追加尚未接受的 parts：可先
 
 ## 客户端本地播放音量
 
-每个客户端在前端持久化 `PlaybackOptions { volume, bgmVolume }`。两个值均为有限值，范围 `[0, 1]`，本地值缺失、无效或被清除后对应字段使用 1（100%）。volume 为总音量，bgmVolume 为 BGM 相对音量；第一版不增加 muted 或上次音量，volume 为 0 即静音。它们不属于 Settings、SpeechOptions、Chat、Turn 或 guide，不参与生成时的设置冻结。
+每个客户端在前端持久化 `PlaybackOptions { volume, bgmVolume, muted }`。总音量 `volume` 与 BGM 相对音量 `bgmVolume` 的范围为 `[0, 1]`，缺失或无效时取 1。独立的 `muted` 默认关闭，打开时保留两路音量，解除时按原值输出。它们不参与生成时的设置冻结。
 
-`Performance.getPlaybackOptions()` 读取本地偏好，`setPlaybackOptions(options)` 在前端保存并即时应用，不发送后端命令。启动及展示端重建读取本端最新值，本地保存和交接按顺序处理，迟到读取不能覆盖更新后的值；保存失败显式报告，不伪装已经持久化。同一 Electron 客户端的普通窗口与桌宠共用本地偏好；独立浏览器或设备互不覆盖。客户端按自己的前端存储空间管理偏好，不按 Chat 保存。
+`Performance.getPlaybackOptions()` 读取本地偏好，`setPlaybackOptions(options)` 按字段更新本地偏好并即时应用，不发送后端命令。启动及展示端重建读取本端最新值，本地保存和交接按顺序处理，迟到读取不能覆盖更新后的值；保存失败显式报告，不伪装已经持久化。同一 Electron 客户端的普通窗口与桌宠共用本地偏好；独立浏览器或设备互不覆盖。客户端按自己的前端存储空间管理偏好，不按 Chat 保存。
 
 `GlobalSettings.playback` 与 `BgmSettings.volume` 不属于当前配置，不提供旧字段迁移。BGM 的曲目、开关与循环仍属于原共享配置，实际输出音量只在客户端计算。
 
@@ -159,7 +159,7 @@ Agent 的 `onResponse` 用稳定 responseId 追加尚未接受的 parts：可先
 | 本端 BGM                                | 使用 volume × bgmVolume，曲目开关与本地暂停仍独立生效。 |
 | 本端未播放的 sequence、显式 silent 回放 | 继续无声，提高本地音量不能使其发声。                    |
 
-总音量为 0 时只关闭本端声音输出，字幕、动作和口型照常推进，不重播、不补合成、不改写历史音频，也不影响后端计划时间线与 Turn 完成。silent 由客户端用于本次回放，不修改材料或持久音量。普通模式与桌宠交接不能恢复旧窗口的音量。自动语音开关仍控制本轮是否合成，下轮生效。
+开启本机静音或总音量为 0 时只关闭本端声音输出，字幕、动作和口型照常推进，不重播、不补合成、不改写历史音频，也不影响后端计划时间线与 Turn 完成。silent 由客户端用于本次回放，不修改材料或持久音量。普通模式与桌宠交接不能恢复旧窗口的音量。自动语音开关仍控制本轮是否合成，下轮生效。
 
 ## 停止与本地回放
 

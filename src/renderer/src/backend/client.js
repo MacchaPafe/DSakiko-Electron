@@ -1,3 +1,4 @@
+import { randomUuid } from '../host/random.js'
 /**
  * @typedef {object} ResourceClient
  * @property {(asset: import('../../../shared/contracts/common.js').AssetRef) => Promise<import('../../../backend/resources/interface.js').AssetInfo>} inspect 查询指定资源的元数据信息。
@@ -20,6 +21,7 @@
  * @property {import('../../../backend/resources/imports.js').ResourceImports['removeLibraryItem']} removeLibraryItem 从长期资源库中移除指定的条目。
  * @property {import('../../../backend/resources/imports.js').ResourceImports['listLibraryItems']} listLibraryItems 列出长期资源库中的所有条目。
  */
+import { createHttpTransport } from './transport.js'
 import { installResourceLeases } from './resource-leases.js'
 import { API_METHODS } from '../../../shared/contracts/api.js'
 
@@ -84,7 +86,7 @@ export class BackendError extends Error {
 // 每次打开页面或发现旧会话已过期，都换一组身份。序号直接编码在重试标识里，
 // 因此不需要永久保留 requestId 到序号的映射，过期重试也不会被重新编号。
 function commandWindow() {
-  const prefix = globalThis.crypto.randomUUID() + '.'
+  const prefix = randomUuid() + '.'
   const confirmed = new Set()
   let issued = 0
   let ack = 0
@@ -131,21 +133,19 @@ function commandWindow() {
 /**
  * 构建 Electron/WebUI 共用的业务客户端；没有 React 或 Electron 依赖。
  * 普通方法直接 await client.conversations.createTurn(...)；取消等待不会撤销已受理命令。
- * @param {BackendConnection & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, clientId?: string, randomId?: () => string, onTransportError?: (error: unknown) => void }} options 可信 bootstrap 或 WebUI 登录结果。
+ * @param {(BackendConnection | {transport:import('./transport.js').BackendTransport}) & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, clientId?: string, randomId?: () => string, onTransportError?: (error: unknown) => void }} options 可信 bootstrap 或 WebUI 登录结果。
  * @returns {BackendClient} 分模块 Promise 方法、快照订阅及 close；call 可显式传入重试 requestId/signal。
  */
-export function createBackendClient({
-  baseUrl,
-  token,
-  fetch: fetcher = globalThis.fetch,
-  WebSocket: Socket = globalThis.WebSocket,
-  clientId = globalThis.crypto.randomUUID(),
-  onTransportError,
-  randomId = () => globalThis.crypto.randomUUID()
-}) {
+export function createBackendClient(options) {
+  const {
+    transport = createHttpTransport(options),
+    clientId = randomUuid(),
+    onTransportError,
+    randomId = () => randomUuid()
+  } = options
   /** @type {Map<string, ClientSubscription>} */
   const subscriptions = new Map()
-  const sessionId = globalThis.crypto.randomUUID()
+  const sessionId = randomUuid()
   let commands = commandWindow()
   const connectionListeners = new Set()
   let socket = null
@@ -173,25 +173,11 @@ export function createBackendClient({
       !route.endsWith('/releaseLeases')
     )
       throw new BackendError({ code: 'client_closed', message: '客户端已关闭。', retryable: false })
-    const headers = { Authorization: 'Bearer ' + token }
-    let payload = JSON.stringify(body)
-    if (file) {
-      const form = new FormData()
-      form.append('command', payload)
-      form.append('file', file, 'attachment')
-      payload = form
-    } else headers['Content-Type'] = 'application/json'
-    const response = await fetcher(baseUrl + route, {
-      method: 'POST',
-      headers,
-      body: payload,
-      signal
-    })
-    const result = await response.json()
-    if (result.problem || (response.ok && Object.hasOwn(result, 'value')))
+    const { ok, result } = await transport.request(route, { body, signal, file })
+    if (result.problem || (ok && Object.hasOwn(result, 'value')))
       windowState?.confirm(body.sequence, result.command)
     if (result.problem) throw new BackendError(result.problem)
-    if (!response.ok)
+    if (!ok)
       throw new BackendError({
         code: 'transport_error',
         message: '后端请求失败。',
@@ -261,6 +247,11 @@ export function createBackendClient({
   /** 只重连快照订阅，不重放已经发送的业务命令。 */
   function retry(error) {
     if (closed || !subscriptions.size || retryTimer) return
+    // 访问令牌失效可以重做握手。设备已从服务器移除时，继续请求挑战无法恢复连接。
+    if (error?.requiresPairing) {
+      connectionChanged({ connected: false, problem: error.problem })
+      return
+    }
     connectionChanged({
       connected: false,
       problem: {
@@ -281,9 +272,12 @@ export function createBackendClient({
     if (closed || !subscriptions.size || socket?.readyState === 1) return
     if (connecting) return connecting
     connecting = (async () => {
-      const ticket = await post('/api/v1/events-ticket', {})
+      const previous = commands
+      const ticket = await post('/api/v1/events-ticket', previous.id ? previous.envelope() : {})
+      // 仅为将来的操作换窗口。旧编号继续失效，未知结果的写入不能自动重发。
+      if (ticket.commandSessionExpired && commands === previous) commands = commandWindow()
       if (closed || !subscriptions.size) return
-      const current = new Socket(ticket.url)
+      const current = transport.openEvents(ticket.url)
       socket = current
       current.addEventListener('open', () => {
         if (closed || socket !== current) {
@@ -410,15 +404,12 @@ export function createBackendClient({
           message: '客户端已关闭。',
           retryable: false
         })
-      const response = await fetcher(baseUrl + '/api/v1/health', {
-        headers: { Authorization: 'Bearer ' + token },
-        cache: 'no-store',
+      const { ok, result: value } = await transport.request('/api/v1/health', {
         signal: signal ?? AbortSignal.timeout(3000)
       })
-      const value = await response.json()
       if (value.problem) throw new BackendError(value.problem)
       if (
-        !response.ok ||
+        !ok ||
         typeof value.backendRunId !== 'string' ||
         !['running', 'stopping'].includes(value.status)
       )

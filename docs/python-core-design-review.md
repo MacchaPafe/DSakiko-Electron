@@ -152,6 +152,6 @@ async 在整个 running 阶段只收集结果，包含生成结束后的合成�
 
 以下三项已确认，并已同步到[需求清单](python-feature-requirements.md)与[核心接口契约](core-interfaces.md)，不是新的待定建议。
 
-- **客户端播放音量**：前端 PlaybackOptions 保存 volume 与 bgmVolume，各客户端独立，范围 [0, 1]，本地缺值、无效或清除后为 1；第一版不增加 muted 或上次音量。同一客户端普通窗口与桌宠共用偏好，启动/展示重建应用本地最新值。删除后端 GlobalSettings.playback 和 BgmSettings.volume，旧字段迁移时丢弃；不逐 sequence 保存副本，不因为静音改变 Turn 完成时机。
+- **客户端播放音量**：前端 PlaybackOptions 保存 volume 与 bgmVolume，各客户端独立，范围 [0, 1]，本地缺值、无效或清除后为 1；第一版通过音量 0 静音。后续增加独立的本机静音开关来保留原音量，见[当前播放契约](core-interfaces.md#客户端本地播放音量)。同一客户端普通窗口与桌宠共用偏好，启动/展示重建应用本地最新值。删除后端 GlobalSettings.playback 和 BgmSettings.volume，旧字段迁移时丢弃；不逐 sequence 保存副本，不因为静音改变 Turn 完成时机。
 - **世界书诊断**：Worldbook.query 返回同次检索的 evidence/trace，不决定阶段或写 Turn。Conversation 内部 bindWorldbookQuery 固定 Turn、范围、有效期和接收器；直接上下文与工具共用路径，来源由可信调用路径赋值，工具使用已有调用身份。source/query/result 只记录一次，不重复保存 stage/selected，不增加 Agent 诊断通知。受理前暂存，失败丢弃；受理后拒收失效结果，保存故障保留内存。诊断接收失败不触发重复查询或工具执行。
 - **模型目标状态**：保留 setModelState，模型 mapping 用 states/on/off 声明布尔目标对应的动作，stateEffects 声明其他动作或表情的影响。目标动作必须能到达并保持目标，不能只有 toggle。状态能力只发布键和说明，后端 Performance 维护计划目标与 pending，客户端另外维护实际实例状态；同目标可复用在途 guide，后端按计划结束结算，客户端实际成功不反向控制后端；抢占/失败时计划值为未知，换模型不沿用旧状态。复用现有过渡调度，第一版只支持 motion 映射，不引入完整状态机或持久化运行值。

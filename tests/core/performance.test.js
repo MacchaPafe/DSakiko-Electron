@@ -298,7 +298,7 @@ test('本地音量、回放和逐字计算不向后端上报；其他端新内�
   }
   const output = { play: vi.fn(), stop: vi.fn(), setVolume: vi.fn() }
   const playback = new Playback({ client, storage, events: null, now: () => now, output })
-  expect(playback.getPlaybackOptions()).toEqual({ volume: 1, bgmVolume: 1 })
+  expect(playback.getPlaybackOptions()).toEqual({ volume: 1, bgmVolume: 1, muted: false })
   playback.setPlaybackOptions({ volume: 0.2, bgmVolume: 0.5 })
   playback.follow('live')
   listener({
@@ -329,7 +329,8 @@ test('本地音量、回放和逐字计算不向后端上报；其他端新内�
   expect(playback.getSnapshot().progress.current.guideId).toBe('live-two')
   expect(new Playback({ client, storage, events: null }).getPlaybackOptions()).toEqual({
     volume: 0.2,
-    bgmVolume: 0.5
+    bgmVolume: 0.5,
+    muted: false
   })
   playback.close()
 })
@@ -444,6 +445,84 @@ test('模型目标状态重复请求幂等；相反目标顺序执行，抢占�
   expect((await planner.getProgress(id)).modelStates[0].value).toBeNull()
   await planner.close()
 })
+test('本机静音跨句与重建生效，保留计时和音量，其他设备仍正常播放', () => {
+  let now = 0
+  let saved = JSON.stringify({ volume: 0.6, bgmVolume: 0.5 })
+  const storage = {
+    getItem: () => saved,
+    setItem: (_key, value) => {
+      saved = value
+    }
+  }
+  const output = { play: vi.fn(), setVolume: vi.fn(), setBgm: vi.fn(), setBgmVolume: vi.fn() }
+  const player = new Playback({ client: {}, storage, events: null, now: () => now, output })
+  const next = (guideId) =>
+    player.adopt({
+      progress: { current: { guideId, guide, elapsedMs: 0, durationMs: 1000 } },
+      receivedAt: now
+    })
+  next('a')
+  expect(output.play).toHaveBeenCalledWith(guide, expect.objectContaining({ volume: 0.6 }))
+  player.setPlaybackOptions({ muted: true })
+  expect(output.setVolume).toHaveBeenLastCalledWith(expect.objectContaining({ volume: 0 }))
+  expect(output.setBgmVolume).toHaveBeenLastCalledWith(0)
+  player.setBgm({ enabled: true })
+  expect(output.setBgm).toHaveBeenLastCalledWith({ enabled: true }, { volume: 0 })
+  now = 550
+  expect(player.getSnapshot().elapsedMs).toBe(550)
+  expect(output.play).toHaveBeenCalledTimes(1)
+  next('b')
+  expect(output.play).toHaveBeenLastCalledWith(guide, expect.objectContaining({ volume: 0 }))
+  const restored = new Playback({ client: {}, storage, events: null })
+  const other = new Playback({ client: {}, storage: null, events: null })
+  expect(restored.outputVolume).toBe(0)
+  expect(other.outputVolume).toBe(1)
+  player.setPlaybackOptions({ muted: false })
+  expect(output.play).toHaveBeenCalledTimes(2)
+  expect(output.setVolume).toHaveBeenLastCalledWith(expect.objectContaining({ volume: 0.6 }))
+  expect(output.setBgmVolume).toHaveBeenLastCalledWith(0.3)
+  for (const instance of [restored, other, player]) instance.close()
+})
+
+test('偏好写入失败时仍立即静音并通知舞台', () => {
+  const failure = new Error('storage disabled')
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const storage = {
+    getItem: () => null,
+    setItem: () => {
+      throw failure
+    }
+  }
+  const output = { setVolume: vi.fn() }
+  const player = new Playback({ client: {}, storage, events: null, output })
+  try {
+    const changes = vi.fn()
+    player.observe(changes)
+    player.setPlaybackOptions({ muted: true })
+    expect(output.setVolume).toHaveBeenCalledWith(expect.objectContaining({ volume: 0 }))
+    expect(changes.mock.lastCall[0].playback.muted).toBe(true)
+    expect(report).toHaveBeenCalledWith('保存本机播放偏好失败', failure)
+  } finally {
+    report.mockRestore()
+    player.close()
+  }
+})
+
+test('剧情记录暂停背景音乐和本机静音分别生效', () => {
+  const output = { setBgmVolume: vi.fn() }
+  const player = new Playback({ client: {}, storage: null, events: null, output })
+  player.setPlaybackOptions({ muted: true })
+  player.setReadingLog(true)
+  player.setPlaybackOptions({ muted: false })
+  expect(output.setBgmVolume).toHaveBeenLastCalledWith(0)
+  player.setPlaybackOptions({ muted: true })
+  player.setReadingLog(false)
+  expect(output.setBgmVolume).toHaveBeenLastCalledWith(0)
+  player.setPlaybackOptions({ muted: false })
+  expect(output.setBgmVolume).toHaveBeenLastCalledWith(1)
+  player.close()
+})
+
 test('清除本地偏好后恢复 100%，BGM 使用总音量乘以相对音量', () => {
   let onStorage
   const entries = new Map()
@@ -467,7 +546,7 @@ test('清除本地偏好后恢复 100%，BGM 使用总音量乘以相对音量',
   expect(output.setBgmVolume).toHaveBeenLastCalledWith(0.2)
   entries.clear()
   onStorage({ key: null })
-  expect(playback.getPlaybackOptions()).toEqual({ volume: 1, bgmVolume: 1 })
+  expect(playback.getPlaybackOptions()).toEqual({ volume: 1, bgmVolume: 1, muted: false })
   playback.close()
 })
 

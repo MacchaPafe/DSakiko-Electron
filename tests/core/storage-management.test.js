@@ -170,6 +170,9 @@ test('并发保存桌面偏好并在重新读取时恢复各字段', async () =>
     historySize: { width: 380, height: 700 },
     outfitVersion: 'v3'
   })
+  const playback = { volume: 0.6, bgmVolume: 0.4, muted: true }
+  await writer.set('playback', playback)
+  expect((await createUiPreferences(file).get()).playback).toEqual(playback)
 })
 
 test('在线图库缩略图单独统计和清理，清理前的请求不会重新写入缓存', async () => {

@@ -1,3 +1,4 @@
+import { randomUuid } from '../../host/random.js'
 /**
  * @typedef {import('../../../../shared/contracts/setup.js').SetupSnapshot} SetupSnapshot
  * @typedef {{id: string, name: string, ready: boolean, available: boolean, sizeKnown: boolean, downloadBytes: number, accelerator?: 'cpu'|'cuda', requiresSelection?: string|null, unavailableReason: string|null}} ResourceOption
@@ -32,7 +33,7 @@ const managedRefreshIntervalMs = 10 * 60 * 1000
 /** 应用级初始化与下载会话；React 卸载只断开观察，不撤销后端任务。 */
 export class SetupFlow {
   /** @param {{connect: () => Promise<import('../../backend/client.js').BackendClient>, selectLegacyDirectory?: () => Promise<{sourceId: string, name: string}|null>, randomId?: () => string}} options 传输连接及可验证的命令身份。 */
-  constructor({ connect, selectLegacyDirectory, randomId = () => crypto.randomUUID() }) {
+  constructor({ connect, selectLegacyDirectory, randomId = () => randomUuid() }) {
     this.connect = connect
     this.randomId = randomId
     this.selectLegacyDirectory = selectLegacyDirectory

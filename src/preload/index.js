@@ -14,6 +14,7 @@ const host = {
     ipcRenderer.on('feedback:changed', receive)
     return () => ipcRenderer.removeListener('feedback:changed', receive)
   },
+  manageDevices: (action, id) => ipcRenderer.invoke('host:devices', action, id),
   getBackendConnection: () => ipcRenderer.invoke('host:backend-connection'),
   getRuntimeInfo: () => ipcRenderer.invoke('host:runtime-info'),
   getUiPreferences: () => ipcRenderer.invoke('host:get-ui-preferences'),

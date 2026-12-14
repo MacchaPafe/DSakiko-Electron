@@ -1,3 +1,4 @@
+import { StageMuteButton } from './StageMuteButton.jsx'
 import { useEffect, useId, useLayoutEffect, useRef } from 'react'
 import { BackgroundPicker } from './BackgroundGallery.jsx'
 import {
@@ -52,6 +53,7 @@ function measureToolbar(bar, grip) {
  * @returns {import('react').ReactElement} 拖动中按舞台空间调整朝向的工具栏。
  */
 export function StageToolbar({
+  sound,
   target,
   wardrobe,
   background,
@@ -379,6 +381,7 @@ export function StageToolbar({
         >
           <Picture />
         </Button>
+        {!story && <StageMuteButton sound={sound} />}
         {!story && (
           <Button
             variant="ghost"

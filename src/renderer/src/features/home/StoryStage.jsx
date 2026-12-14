@@ -1,5 +1,8 @@
+import { useHistoryPreview } from './use-history-preview.js'
+import { MutedPreviewNotice } from './MutedPreviewNotice.jsx'
+import { StageMuteButton } from './StageMuteButton.jsx'
 import { useModalDialog } from '../../components/ui/use-modal-dialog.js'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   BookOpenText,
   Drama,
@@ -62,6 +65,7 @@ function Glyph({ kind }) {
 
 /** @param {object} props 剧情舞台的播放状态与现有舞台操作。 @returns {import('react').ReactElement} 右侧收放工具栏。 */
 export function StoryRail({
+  sound,
   reminders,
   chatId,
   client,
@@ -112,6 +116,7 @@ export function StoryRail({
           {!canToggleAuto && <LockKeyhole className="story-lock" />}
           <span>自动</span>
         </button>
+        <StageMuteButton story sound={sound} />
         <button onClick={onTools} aria-expanded={toolsOpen}>
           <Settings2 />
           <span>舞台</span>
@@ -183,12 +188,12 @@ export function StoryCaption({ state, chat, subtitles, manual, advance }) {
 }
 
 /** @param {object} props 正式存档、角色目录与独立语音试听。 @returns {import('react').ReactElement} 覆盖舞台的只读剧情记录。 */
-export function StoryLog({ snapshot, characters, now, onClose, play, onReplayTurn }) {
+export function StoryLog({ sound, snapshot, characters, now, onClose, play, onReplayTurn }) {
   const dialog = useModalDialog(onClose)
   const list = useRef(null)
-  const request = useRef(null)
-  const [playing, setPlaying] = useState(null)
-  const [error, setError] = useState(null)
+  const preview = useHistoryPreview(play, sound)
+  const { playback } = preview
+  const playing = playback?.playing ? playback.id : null
   const rows = useMemo(
     () => storyHistoryRows(snapshot, now, characters),
     [snapshot, now, characters]
@@ -196,22 +201,6 @@ export function StoryLog({ snapshot, characters, now, onClose, play, onReplayTur
   useLayoutEffect(() => {
     list.current.scrollTop = list.current.scrollHeight
   }, [])
-  useEffect(() => () => request.current?.abort(), [])
-  function listen(row) {
-    const repeat = playing === row.id
-    request.current?.abort()
-    setError(null)
-    if (repeat) return
-    const active = new AbortController()
-    request.current = active
-    setPlaying(row.id)
-    play(row.audio, active.signal, (problem) => {
-      if (request.current !== active) return
-      request.current = null
-      setPlaying(null)
-      if (problem) setError({ id: row.id, text: problem.message })
-    })
-  }
   return (
     <dialog {...dialog} className="story-log" aria-label="剧情记录">
       <button className="story-log-close" aria-label="关闭剧情记录" onClick={onClose} autoFocus>
@@ -245,12 +234,17 @@ export function StoryLog({ snapshot, characters, now, onClose, play, onReplayTur
               <button
                 className="story-entry-action"
                 aria-label={playing === row.id ? '停止试听' : '重播语音'}
-                onClick={() => listen(row)}
+                onClick={() => preview.toggle(row.id, row.audio)}
               >
                 {playing === row.id ? <Square /> : <Glyph kind="voice" />}
               </button>
             )}
-            {error?.id === row.id && <p role="alert">{error.text}</p>}
+            {playback?.id === row.id && playback.blocked && (
+              <MutedPreviewNotice onPlay={() => preview.unmuteAndPlay(row.id, row.audio)} />
+            )}
+            {playback?.id === row.id && playback.error && (
+              <p role="alert">{playback.error.message}</p>
+            )}
           </article>
         ))}
       </div>

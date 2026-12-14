@@ -1,7 +1,7 @@
 import { SerialQueue, requireValue, safeId, uuid } from '../core/support.js'
 
 /** 草稿租约的有效时长（30 分钟）。编辑页面存活期间会定期续期；若页面异常关闭，超过该时间后草稿引用会自动过期。 */
-const DRAFT_TTL = 30 * 60 * 1000
+export const DRAFT_TTL = 30 * 60 * 1000
 
 /**
  * 资源草稿与资源库导入管理模块，负责管理编辑过程中的临时资源草稿、长期资源库条目以及草稿保存后的引用交接。

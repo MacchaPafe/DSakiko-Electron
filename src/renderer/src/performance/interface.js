@@ -40,9 +40,13 @@ function volume(value) {
 function preferences(storage) {
   try {
     const saved = JSON.parse(storage?.getItem(PREFERENCES_KEY) ?? 'null')
-    return { volume: volume(saved?.volume), bgmVolume: volume(saved?.bgmVolume) }
+    return {
+      volume: volume(saved?.volume),
+      bgmVolume: volume(saved?.bgmVolume),
+      muted: saved?.muted === true
+    }
   } catch {
-    return { volume: 1, bgmVolume: 1 }
+    return { volume: 1, bgmVolume: 1, muted: false }
   }
 }
 
@@ -97,10 +101,17 @@ export class Performance {
     events?.addEventListener?.('storage', this.storageListener)
     this.stopSettings = client?.settings?.observe?.((settings) => this.setBgm(settings.bgm))
   }
+  /** 静音只压低输出，保留原音量和演出时钟，解除时接着当前进度播放。 */
+  get outputVolume() {
+    return this.options.muted ? 0 : this.options.volume
+  }
+  get bgmOutputVolume() {
+    return this.readingLog ? 0 : this.outputVolume * this.options.bgmVolume
+  }
   /** BGM 相对音量叠乘总音量，不改共享曲目设置。 */
   applyVolume() {
-    this.output?.setVolume?.(this.options)
-    this.output?.setBgmVolume?.(this.readingLog ? 0 : this.options.volume * this.options.bgmVolume)
+    this.output?.setVolume?.({ ...this.options, volume: this.outputVolume })
+    this.output?.setBgmVolume?.(this.bgmOutputVolume)
   }
   /**
    * 应用共享 BGM 曲目，实际音量只取本地偏好。
@@ -111,7 +122,7 @@ export class Performance {
     this.bgm = structuredClone(settings)
     Promise.resolve(
       this.output?.setBgm?.(settings, {
-        volume: this.readingLog ? 0 : this.options.volume * this.options.bgmVolume
+        volume: this.bgmOutputVolume
       })
     ).catch((error) => {
       this.localProblem = { code: 'bgm_failed', message: error.message }
@@ -127,14 +138,24 @@ export class Performance {
   }
   /**
    * 持久保存本地音量并更新当前输出。
-   * @param {PlaybackOptions} options 当前设备的完整音量选择。
+   * @param {Partial<PlaybackOptions>} options 当前设备变更的播放偏好。
    * @returns {void} 不发送后端请求。
    */
   setPlaybackOptions(options) {
-    this.options = { volume: volume(options.volume), bgmVolume: volume(options.bgmVolume) }
-    this.storage?.setItem(PREFERENCES_KEY, JSON.stringify(this.options))
+    const next = { ...this.options, ...options }
+    this.options = {
+      volume: volume(next.volume),
+      bgmVolume: volume(next.bgmVolume),
+      muted: next.muted === true
+    }
+    // 即使浏览器拒绝写入本地存储，也必须立即响应静音。
     this.applyVolume()
     this.publish()
+    try {
+      this.storage?.setItem(PREFERENCES_KEY, JSON.stringify(this.options))
+    } catch (error) {
+      console.error('保存本机播放偏好失败', error)
+    }
   }
   /**
    * 订阅当前客户端要展示的后端计划。
@@ -181,7 +202,7 @@ export class Performance {
             offsetMs,
             // 资源加载本身可能跨过语音终点，播放前按同一个句内时钟重新取偏移。
             getOffsetMs: () => this.getSnapshot().elapsedMs,
-            volume: this.options.volume,
+            volume: this.outputVolume,
             recurring: current.recurring
           })
         ).catch((error) => {
@@ -365,7 +386,7 @@ export class Performance {
     }
     if (guide.audio && offsetMs < guide.audio.durationMs && !session.silent && this.output?.play) {
       Promise.resolve(
-        this.output.play(guide, { offsetMs, volume: this.options.volume, recurring: false })
+        this.output.play(guide, { offsetMs, volume: this.outputVolume, recurring: false })
       ).then(
         () => show(guide.audio.durationMs),
         () => show(null)
@@ -445,7 +466,7 @@ export class Performance {
     if (open === this.readingLog) return
     this.readingLog = open
     const session = this.replaySession
-    this.output?.setBgmVolume?.(open ? 0 : this.options.volume * this.options.bgmVolume)
+    this.output?.setBgmVolume?.(this.bgmOutputVolume)
     this.playEpoch += 1
     this.playingId = null
     this.output?.stop?.()

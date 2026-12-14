@@ -46,6 +46,37 @@ test('音频真正结束或停止时释放访问租约，循环 BGM 保留到停
   expect(client.assets.releaseAccess).toHaveBeenCalledTimes(2)
 })
 
+test.each([
+  [0.7, 0],
+  [0, 0.7]
+])('等待资源时从 %s 切换至 %s，使用最新音量', async (before, after) => {
+  const access = Promise.withResolvers()
+  const { output } = fixture(() => access.promise)
+  const pending = output.play(guide, { volume: before })
+  output.setVolume({ volume: after })
+  access.resolve({ url: 'audio', leaseId: 'lease' })
+  await pending
+  expect(FakeAudio.instances[0].volume).toBe(after)
+  output.setVolume({ volume: before })
+  expect(FakeAudio.instances[0].volume).toBe(before)
+})
+
+test('实时语音只调整分析后的增益，切回历史试听时改用媒体音量', async () => {
+  const gain = { value: 1 }
+  const { output } = fixture(undefined, (audio) => (audio ? gain : undefined))
+  await output.play(guide, { volume: 0.7 })
+  expect(gain.value).toBe(0.7)
+  output.setVolume({ volume: 0 })
+  expect(gain.value).toBe(0)
+  expect(FakeAudio.instances[0].volume).toBeUndefined()
+  const request = new AbortController()
+  await output.playPreview(guide.audio, { volume: 0.5, signal: request.signal, onStop: vi.fn() })
+  expect(FakeAudio.instances[1].volume).toBe(0.5)
+  output.setVolume({ volume: 0.3 })
+  expect(FakeAudio.instances[1].volume).toBe(0.3)
+  expect(gain.value).toBe(0)
+})
+
 test('停止发生在访问请求返回之前，迟到租约立即释放且不播放', async () => {
   let resolveAccess
   const { output, client } = fixture(
