@@ -63,9 +63,14 @@ def remove_runtime_path(path: Path) -> bool:
         return False
 
 
+def temporary_audio_path(output: Path) -> Path:
+    """调度器与推理进程共用同一个待提交路径。"""
+    return output.with_suffix(".tmp.mp3")
+
+
 def remove_temporary_audio(output: Path) -> None:
     """只在写入者已经结束后删除未发布的音频。"""
-    temporary = Path(str(output) + ".tmp.wav")
+    temporary = temporary_audio_path(output)
     try:
         temporary.unlink(missing_ok=True)
     except OSError:

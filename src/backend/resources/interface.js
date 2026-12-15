@@ -1,3 +1,4 @@
+import { ModelManifests } from './model-manifests.js'
 import { MAX_UPLOAD_BYTES } from '../../shared/contracts/assets.js'
 import { processUsesResources } from './process.js'
 import { AssetIndexStore } from './index-store.js'
@@ -38,7 +39,7 @@ import {
 
 /** @typedef {import('../../shared/contracts/common.js').AssetRef} AssetRef */
 /** @typedef {import('../../shared/contracts/assets.js').AssetPurpose} AssetPurpose */
-/** @typedef {{root: 'application' | 'library' | 'cache', relativePath: string, entry: string | null, registered?: boolean}} AssetLocation 资源的内部存储位置。 */
+/** @typedef {{root: 'application' | 'library' | 'cache', relativePath: string, entry: string | null, registered?: boolean, bounds?: import("../../shared/contracts/presentation.js").ModelBounds}} AssetLocation 资源的内部存储位置。 */
 
 const purpose_to_locations = {
   'chat-image': ['application', 'files'],
@@ -58,7 +59,7 @@ const purpose_to_locations = {
  * @typedef {{ kind: 'bytes', name: string, mediaType: string, bytes: Uint8Array }
  *   | { kind: 'uploaded-file', path: string, name:string, mediaType:string }
  *   | { kind: 'local-file', path: string }
- *   | { kind: 'local-directory', path: string, entry?: string }
+ *   | { kind: 'local-directory', path: string, entry?: string, manifest?: import("../../shared/contracts/assets.js").ModelManifest, bounds?: import("../../shared/contracts/presentation.js").ModelBounds }
  *   | { kind: 'remote-url', url: string }} AssetSource
  */
 
@@ -153,6 +154,7 @@ export class MediaAssets {
       'overlapping_data_roots',
       '三个数据目录不能重叠。'
     )
+    this.manifests = new ModelManifests(cacheRoot)
     this.index = path.join(this.roots.application, 'index.json')
     this.queue = new SerialQueue()
     this.grantAccess = grantAccess
@@ -310,6 +312,22 @@ export class MediaAssets {
   }
 
   /**
+   * 在已持有资源租约时读取可重建的文件清单；不为工作区、单文件或外部登记文件提供缓存身份。
+   * @param {AssetRef} asset 当前授权引用。
+   * @returns {Promise<object>} 只读的模型清单与可选的预计算范围。
+   */
+  async modelMetadata(asset) {
+    const state = await this.state()
+    const location = state.locations[safeId(asset.id)]
+    if (!location?.entry || location.registered || state.assets[asset.id]?.purpose !== 'live2d')
+      return {}
+    const root = resourcePath(this.roots[location.root], location.relativePath)
+    await containedPath(this.roots[location.root], root)
+    const manifest = await this.manifests.get(asset.id, root, location.entry)
+    return { manifest, bounds: location.bounds }
+  }
+
+  /**
    * 导入一份媒体资源，并将其关联到指定的持有者名下。最大可以导入 64MB 的文件。
    * @param {AssetSource} source 资源数据来源（字节数组或本地文件路径）。
    * @param {AssetOwnerId} ownerId 初始持有者标识（例如草稿 ID、任务 ID 或对话 ID），用于防止资源在正式使用前被清理。
@@ -426,6 +444,8 @@ export class MediaAssets {
           if (purpose === 'live2d') {
             const entry = resourcePath(destination, source.entry)
             await indexImportedV3Model(entry, this.roots.cache, signal)
+            if (source.bounds) location.bounds = copy(source.bounds)
+            await this.manifests.get(asset.id, destination, source.entry, source.manifest, signal)
           }
         } else if (localFile) {
           await copyFile(localFile, destination)

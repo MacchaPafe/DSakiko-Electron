@@ -1,3 +1,4 @@
+import { inspectModelFolder } from '../backend/live2d-import/interface.js'
 import { openDeviceService } from './device-service.js'
 import { CommandSessions } from './command-sessions.js'
 import { DRAFT_TTL, ResourceImports } from '../backend/resources/imports.js'
@@ -79,6 +80,19 @@ export async function startHttpServer(
   /** @type {Map<string, AssetGrant>} */
   const grants = new Map()
   const previews = new Map()
+  const previewManifests = new Map()
+  function previewManifest(preview) {
+    const key = JSON.stringify([preview.directory, preview.entry, preview.contentVersion])
+    if (!previewManifests.has(key)) {
+      const pending = inspectModelFolder(preview.directory, undefined, preview.entry)
+        .then((info) => info.manifest)
+        .catch(() => {
+          previewManifests.delete(key)
+        })
+      previewManifests.set(key, pending)
+    }
+    return previewManifests.get(key)
+  }
   const allowedOrigins = new Set(origins)
   const sockets = new Set()
   const drafts = new Map()
@@ -219,6 +233,7 @@ export async function startHttpServer(
     if (namespace === 'onboarding' && method === 'getBuiltinPreview') {
       const [characterId] = args
       const preview = await backend.onboarding.prepareBuiltinPreview(characterId)
+      const manifest = args[1]?.modelManifest === true ? await previewManifest(preview) : undefined
       const ticket = randomBytes(24).toString('base64url')
       const expiresAt = Date.now() + 5 * 60 * 1000
       requireValue(active(session), 'unauthorized')
@@ -229,6 +244,7 @@ export async function startHttpServer(
         formId: preview.formId,
         contentVersion: preview.contentVersion,
         bounds: preview.bounds,
+        manifest,
         url: serviceUrl + '/api/v1/previews/' + ticket + '/' + entry,
         expiresAt: new Date(expiresAt).toISOString()
       }
@@ -363,6 +379,11 @@ export async function startHttpServer(
       const ticket = randomBytes(24).toString('base64url')
       const expiresAt = Date.now() + 5 * 60 * 1000
       const owner = await backend.assets.createTemporaryOwner('access', [asset], 5 * 60 * 1000)
+      // 列表缩略图、音频等只需要票据。仅允许服务端为实际的模型包提供派生数据。
+      let metadata
+      if (entry && info.purpose === 'live2d' && args[0]?.modelManifest === true) {
+        metadata = await backend.assets.modelMetadata(asset).catch(() => undefined)
+      }
       if (!active(session)) {
         await backend.assets.releaseWhenPossible(owner)
         if (closing) throw failure('backend_closed', '后端已关闭。')
@@ -370,6 +391,7 @@ export async function startHttpServer(
       }
       grants.set(ticket, { serviceUrl, deviceId, asset, expiresAt, owner })
       return {
+        ...metadata,
         leaseId: ticket,
         // 入口保留包内路径，使 Live2D 的纹理、动作等相对请求仍落在同一短期授权下。
         url:

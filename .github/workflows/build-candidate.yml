@@ -20,7 +20,39 @@ permissions:
   contents: read
 
 jobs:
+  cubism:
+    name: 编译并验证 Cubism Wasm
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasi-sdk-35.tar.gz
+          key: wasi-sdk-35.0-x86_64-linux-92848e3c
+      - run: bash scripts/cubism/build-ci.sh
+      - id: verify
+        run: node scripts/cubism/verify.mjs build >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: cubism-core-${{ github.run_attempt }}
+          path: src/renderer/src/performance/cubism/core.wasm
+          if-no-files-found: error
+          retention-days: 1
+
   build:
+    needs: cubism
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +63,7 @@ jobs:
             platform: win
     runs-on: ${{ matrix.runner }}
     env:
+      CUBISM_WASM_SHA256: ${{ needs.cubism.outputs.sha256 }}
       RELEASE_VERSION: ${{ inputs.version }}
       DSAKIKO_MAC_BUILD_NUMBER: ${{ github.run_number }}
       DSAKIKO_BUILTIN_CHARACTERS_URL: ${{ vars.DSAKIKO_BUILTIN_CHARACTERS_URL }}
@@ -49,6 +82,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.cubism.outputs.artifact }}
+          merge-multiple: true
+          path: src/renderer/src/performance/cubism
+      - run: node scripts/cubism/verify.mjs download
       - run: pnpm install --frozen-lockfile
       - shell: bash
         run: node scripts/release/package.mjs "$RELEASE_VERSION"
@@ -56,6 +95,8 @@ jobs:
         env:
           DSAKIKO_TEST_RELEASE_BUILTINS: ./resources/builtin-characters
       - run: pnpm build:${{ matrix.platform }}
+      - name: 检查安装包中的桌面和 WebUI 核心
+        run: node scripts/cubism/verify.mjs package
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.platform }}

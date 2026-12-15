@@ -298,9 +298,27 @@ export class CharacterCatalog {
       }
       await this.assets.assertPersistent(definition)
       const next = copy(definition)
-      // 派生版本字段只用于界面展示，不写入 characters.json。
+      // 编辑器会回传整份角色资料。预计算构图只能来自资源库或同一模型的旧存档，
+      // 不能通过保存角色把某台客户端的测量值扩散到其他设备。
+      const previous = state.characters[next.id]
+      const storedBounds = new Map()
+      for (const form of previous?.forms ?? []) {
+        for (const { presentation } of form.models) {
+          if (presentation?.model?.id && presentation.bounds)
+            storedBounds.set(presentation.model.id, presentation.bounds)
+        }
+      }
+      const locations = models.length ? (await this.assets.state()).locations : null
       for (const form of next.forms) {
-        for (const model of form.models) delete model.version
+        for (const model of form.models) {
+          delete model.version
+          const presentation = model.presentation
+          if (!presentation) continue
+          const id = presentation.model?.id
+          const bounds = locations?.[id]?.bounds ?? storedBounds.get(id)
+          if (bounds) presentation.bounds = copy(bounds)
+          else delete presentation.bounds
+        }
       }
       requireValue(
         next.bangDreamId === undefined ||
@@ -310,7 +328,6 @@ export class CharacterCatalog {
         '请选择目录中的 BanG Dream! 角色。'
       )
       requireValue(Array.isArray(previewedThemeFormIds))
-      const previous = state.characters[next.id]
       requireValue(
         ['character', 'form'].includes(next.selfNameMode ?? 'character'),
         'invalid_self_name_mode'

@@ -97,7 +97,7 @@ function modelReferences(data, v3) {
  * @param {string} directory 用户选定目录或已隔离的解包目录。
  * @param {AbortSignal} [signal] 导入取消信号。
  * @param {string} [knownEntry] 已登记的模型入口，用于比较兼容旧包的模型内容。
- * @returns {Promise<{entry: string, version: 'v2'|'v3', thumbnail: string|undefined, digest: string}>} 已校验的入口及内容身份。
+ * @returns {Promise<{entry: string, version: 'v2'|'v3', thumbnail: string|undefined, digest: string, manifest: import("../../shared/contracts/assets.js").ModelManifest}>} 已校验的入口及内容身份。
  */
 export async function inspectModelFolder(directory, signal, knownEntry) {
   const files = await packageFiles(directory, signal)
@@ -134,6 +134,7 @@ export async function inspectModelFolder(directory, signal, knownEntry) {
   const v3 = /model3\.json$/iu.test(entry)
   const directoryName = path.posix.dirname(entry)
   const hash = createHash('sha256').update(fingerprint(data))
+  const members = Object.create(null)
   const references = [...new Set(modelReferences(data, v3))]
   for (const name of references.sort()) {
     signal?.throwIfAborted()
@@ -152,7 +153,10 @@ export async function inspectModelFolder(directory, signal, knownEntry) {
       'missing_live2d_reference',
       '模型缺少引用的文件：' + member
     )
-    hash.update(JSON.stringify([name, await sha256(await sourcePath(directory, member), signal)]))
+    const file = await sourcePath(directory, member)
+    const digest = await sha256(file, signal)
+    members[name] = { digest, size: (await lstat(file)).size }
+    hash.update(JSON.stringify([name, digest]))
   }
   for (const member of [
     entry.replace(/\.json$/iu, '.performance.json'),
@@ -163,7 +167,14 @@ export async function inspectModelFolder(directory, signal, knownEntry) {
   const thumbnail = ['icon.png', 'preview.png', 'thumbnail.png']
     .map((name) => path.posix.join(directoryName, name))
     .find((name) => files.includes(name))
-  return { entry, version: v3 ? 'v3' : 'v2', thumbnail, digest: hash.digest('hex') }
+  const digest = hash.digest('hex')
+  const manifest = {
+    version: 1,
+    revision: digest,
+    entry: { digest: createHash('sha256').update(raw).digest('hex'), size: Buffer.byteLength(raw) },
+    files: members
+  }
+  return { entry, version: v3 ? 'v3' : 'v2', thumbnail, digest, manifest }
 }
 
 /** 将本地模型和在线包送入同一条目录校验与资源入库流程。 */
@@ -188,7 +199,7 @@ export class Live2dImporter {
       '模型包的入口版本与下载目录不符。'
     )
     const asset = await this.assets.importAsset(
-      { kind: 'local-directory', path: directory, entry: info.entry },
+      { kind: 'local-directory', path: directory, entry: info.entry, manifest: info.manifest },
       owner,
       'live2d',
       signal

@@ -1,6 +1,6 @@
 import http from 'node:http'
 import https from 'node:https'
-import { readFile } from 'node:fs/promises'
+import { webContent } from './web-content.js'
 import { join, extname } from 'node:path'
 
 /** @param {string} address 网卡 IP。 @returns {string} 用于 URL 的主机名。 */
@@ -10,6 +10,7 @@ export function hostLiteral(address) {
 
 const types = {
   '.js': 'text/javascript',
+  '.wasm': 'application/wasm',
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -19,7 +20,7 @@ const types = {
 }
 
 // 只允许独立 web 构建的入口和固定资源。不要把主进程、桌面入口、调试文件映射到静态目录。
-async function serve(root, path, response, origin) {
+async function serve(root, path, request, response, origin) {
   const index = path === '/' || path === '/connect'
   const name = index ? 'index.html' : path.slice(1)
   const type = types[extname(name)]
@@ -29,16 +30,18 @@ async function serve(root, path, response, origin) {
     (!index &&
       name !== 'live2d.min.js' &&
       name !== 'cubism/core5/live2dcubismcore.min.js' &&
-      !/^assets\/[a-zA-Z0-9_-]+\.(?:css|js|png|svg|webp|woff2)$/.test(name))
+      !/^assets\/(?:[a-zA-Z0-9_-]+|cubism[24]\.es-[\w-]+)\.(?:css|js|png|svg|webp|woff2|wasm)$/.test(
+        name
+      ))
   ) {
     response.writeHead(404).end()
     return
   }
   try {
-    const bytes = await readFile(join(root, name))
-    response.writeHead(200, {
+    const { bytes, status, headers } = await webContent(join(root, name), request, index)
+    response.writeHead(status, {
       'Content-Type': type,
-      'Cache-Control': index ? 'no-store' : 'no-cache',
+      ...headers,
       'Content-Security-Policy':
         "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' " +
         origin.replace(/^http:/, 'ws:') +
@@ -110,7 +113,7 @@ export async function bindDevices({ config, identity, handleRequest, upgrade, we
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
       const path = req.url.split('?')[0]
       if (!tls && req.method === 'GET' && !path.startsWith('/api/'))
-        return void serve(webRoot, path, res, req.gateway.endpoint)
+        return void serve(webRoot, path, req, res, req.gateway.endpoint)
       // 即使用户上传了主动内容，导航到资源 URL 也不能取得同源脚本权限。
       res.setHeader(
         'Content-Security-Policy',

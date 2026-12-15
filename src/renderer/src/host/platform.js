@@ -34,6 +34,7 @@
  * @property {{load:()=>Promise<void>,device:PreferenceStore,backend:PreferenceStore}} preferences 显示偏好与当前后端导航。
  * @property {Pick<Storage,'getItem'|'setItem'|'removeItem'>|null} session 当前后端的页面会话，禁用存储时可为空。
  * @property {Pick<Storage,'getItem'|'setItem'|'removeItem'>|null} cache 可重建的本机缓存。
+ * @property {ReturnType<typeof import('./resource-cache.js').createResourceCache>} [resourceCache] 当前后端的可重建二进制文件与设备容量设置。
  * @property {import('./asset-transfer.js').PlatformFiles} files 文件交互与本机直传优化。
  * @property {{openExternal?:(url:string)=>Promise<void>,openProviderKeyPage:(id:string)=>Promise<void>}} links 外部链接。
  * @property {{writeText:(text:string)=>Promise<void>}} clipboard 剪贴板。

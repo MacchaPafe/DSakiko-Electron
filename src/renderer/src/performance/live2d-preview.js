@@ -1,11 +1,14 @@
+import { modelSource } from './model-source.js'
 import { optionalPlatform } from '../host/platform.js'
 import { Application, RenderTexture } from 'pixi.js'
-import { Live2DModel } from 'pixi-live2d-display'
+import { displayRuntime } from './cubism/runtime.js'
 import { createRuntimeAdapter } from './live2d-adapter.js'
 import { defaultStageLayout } from './stage-layout.js'
 
 /** @typedef {import('../../../shared/contracts/presentation.js').ModelBounds} ModelBounds */
-const boundsStorageKey = 'dsakiko.live2d-bounds.v1'
+class BoundsError extends Error {}
+
+const boundsStorageKey = 'dsakiko.live2d-bounds.v2'
 // 模块加载先于宿主装配，第一次使用模型时才读取缓存。
 let measuredBounds
 function boundsCache() {
@@ -48,20 +51,27 @@ function rememberBounds(key, bounds) {
 /**
  * 在小离屏画布上测量实际人物范围，只在模型加载后执行一次。
  * @param {Application} app 当前渲染器。
- * @param {Live2DModel} model 已加载的模型。
+ * @param {import("./live2d-adapter.js").Live2DRuntimeAdapter} adapter 已加载的模型适配器。
+ * @param {boolean} fullMeasurement 兼容模式下恢复完整模拟和绘制。
  * @returns {ModelBounds} 用于欢迎页裁切的角色范围。
  */
-function measureModel(app, model) {
+function measureModel(app, adapter, fullMeasurement) {
+  const model = adapter.model
   const scale = Math.min(512 / model.width, 1024 / model.height)
   model.scale.set(scale)
   const width = Math.ceil(model.width)
   const height = Math.ceil(model.height)
   const texture = RenderTexture.create({ width, height, resolution: 1 })
   try {
-    // 首帧动作与物理需要实际绘制才推进，先稳定到中性站姿再测量。
-    for (let frame = 0; frame < 30; frame += 1) {
-      model.update(1000 / 60)
+    const dt = 1000 / 60
+    function renderFrame() {
+      model.update(dt)
       app.renderer.render(model, { renderTexture: texture })
+    }
+    if (fullMeasurement) {
+      for (let i = 0; i < 30; i++) renderFrame()
+    } else {
+      adapter.prepareBounds(renderFrame, dt)
     }
     const pixels = app.renderer.extract.pixels(texture)
     let left = width
@@ -152,18 +162,44 @@ export class Live2DPreview {
    * @param {string} url 受控模型 URL。
    * @param {() => boolean} current 是否仍属于当前选择。
    * @param {AbortSignal} signal 页面取消信号。
-   * @param {{cacheKey?: string, bounds?: ModelBounds, getLayout?: (version: string) => object}} [options] 已测构图与新实例的舞台视角。
+   * @param {{cacheKey?: string, bounds?: ModelBounds, manifest?: import("../../../shared/contracts/assets.js").ModelManifest, stageDirection?:string, getLayout?: (version: string) => object}} [options] 已测构图与新实例的舞台视角。
    * @returns {Promise<boolean>} 候选首帧绘制成功并接管画布时返回 true。
    */
-  async show(
-    url,
-    current,
-    signal,
-    { cacheKey, bounds, stageDirection, getLayout = defaultStageLayout } = {}
-  ) {
-    const response = await fetch(url, { signal })
-    if (!response.ok) throw new Error('无法读取预览模型，请重试。')
-    const json = await response.json()
+  async show(url, current, signal, options = {}) {
+    const { manifest } = options
+    const cache = optionalPlatform()?.resourceCache
+    const source = await modelSource(cache, manifest, url, signal)
+    let attached = false
+    try {
+      attached = await this.loadModel(url, current, signal, options, source)
+      return attached
+    } catch (error) {
+      if (signal.aborted || !current() || this.destroyed) throw error
+      if (error instanceof BoundsError) {
+        // 更新过程已改变动作和物理状态，须在全新实例上退回原来的完整绘制。
+        source?.close()
+        return this.loadModel(url, current, signal, options, null, true)
+      }
+      if (!source || !source.canRetry()) throw error
+      // 无法解码的纹理不能阻止加载。移除本次使用的文件，按原租约直接重试一次。
+      source.close()
+      await source.invalidate()
+      signal.throwIfAborted()
+      return this.loadModel(url, current, signal, options, null)
+    } finally {
+      if (!attached) source?.close()
+    }
+  }
+
+  async loadModel(url, current, signal, options, source, fullMeasurement = false) {
+    const { cacheKey, bounds, manifest, stageDirection, getLayout = defaultStageLayout } = options
+    let json
+    if (source) json = await source.entry()
+    else {
+      const response = await fetch(url, { signal })
+      if (!response.ok) throw new Error('无法读取预览模型，请重试。')
+      json = await response.json()
+    }
     if (!current()) return false
     const version = json.FileReferences ? 'v3' : 'v2'
     const motions = json.FileReferences?.Motions ?? json.motions ?? {}
@@ -194,15 +230,21 @@ export class Live2DPreview {
     if (json.FileReferences) json.FileReferences.Motions = available
     else json.motions = available
     const initialIdle = stageDirection ? 'StageIdle' + stageDirection : idleGroup
-    const loading = Live2DModel.from(
-      { ...json, url },
-      {
+    async function createModel() {
+      const sdk = await displayRuntime(version)
+      signal.throwIfAborted()
+      const settings = source ? await source.prepare(json, sdk) : { ...json, url }
+      signal.throwIfAborted()
+      const instance = await sdk.Live2DModel.from(settings, {
         autoInteract: false,
         autoUpdate: false,
         motionPreload: 'NONE',
         idleMotionGroup: initialIdle
-      }
-    )
+      })
+      if (source) instance.once('destroy', source.close)
+      return instance
+    }
+    const loading = createModel()
     let expired = false
     let timeout
     let cancel
@@ -246,11 +288,23 @@ export class Live2DPreview {
         adapter.destroy()
         return false
       }
-      const cached = boundsCache().get(cacheKey)
+      const key =
+        cacheKey &&
+        JSON.stringify([
+          manifest?.revision ?? cacheKey,
+          initialIdle,
+          Boolean(this.holdDialoguePose)
+        ])
+      const cached = boundsCache().get(key)
       let measured = validBounds(bounds) ? bounds : cached
       if (!validBounds(measured)) {
-        measured = measureModel(this.app, model)
-        if (cacheKey) rememberBounds(cacheKey, measured)
+        try {
+          measured = measureModel(this.app, adapter, fullMeasurement)
+        } catch (error) {
+          if (fullMeasurement) throw error
+          throw new BoundsError(error.message, { cause: error })
+        }
+        if (key) rememberBounds(key, measured)
       }
       this.replaceModel({
         model,

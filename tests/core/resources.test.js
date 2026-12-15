@@ -1,3 +1,4 @@
+import { CharacterCatalog } from '../../src/backend/characters/interface.js'
 import { Readable } from 'node:stream'
 import { readUpload } from '../../src/server/upload.js'
 import { MAX_UPLOAD_BYTES } from '../../src/shared/contracts/assets.js'
@@ -639,4 +640,76 @@ test('同一批次隔离失败，过期后更换访问票据和草稿，旧票�
   await expect(
     client.call('assets', 'accessBatch', [Array(129).fill(asset)])
   ).rejects.toHaveProperty('code', 'invalid_lease_batch')
+})
+
+test('Live2D 访问按需下发相对引用摘要，旧包补建清单；票据、客户端测量值和无关文件不参与', async () => {
+  const { assets, directory, roots } = await fixture()
+  const model = path.join(directory, '角色')
+  await mkdir(path.join(model, 'dir'), { recursive: true })
+  const entry = 'dir/role.model3.json'
+  const json = JSON.stringify({
+    FileReferences: {
+      Moc: '../model.moc3',
+      Textures: ['a.png', 'b.png'],
+      Motions: { Default: [{ File: 'a.motion3.json' }] }
+    }
+  })
+  await writeFile(path.join(model, entry), json)
+  await writeFile(path.join(model, 'model.moc3'), 'model')
+  for (const texture of ['a.png', 'b.png'])
+    await writeFile(path.join(model, 'dir', texture), 'image')
+  await writeFile(path.join(model, 'dir', 'a.motion3.json'), '{}')
+  await writeFile(path.join(model, 'private.txt'), 'private')
+  const bounds = { left: 1, top: 2, width: 3, height: 4 }
+  const { asset } = await assets.importAsset(
+    { kind: 'local-directory', path: model, entry, bounds },
+    'test',
+    'live2d'
+  )
+  const catalog = new CharacterCatalog({ directory: roots.appDataRoot, assets })
+  const saved = await catalog.save({
+    id: 'role',
+    revision: 0,
+    defaultFormId: 'main',
+    forms: [
+      {
+        id: 'main',
+        displayName: '测试',
+        defaultModelId: 'test',
+        models: [
+          { id: 'test', name: '测试模型', presentation: { model: asset, bounds: { width: 20 } } }
+        ]
+      }
+    ]
+  })
+  expect(saved.forms[0].models[0].presentation.bounds).toEqual(bounds)
+  const server = await startHttpServer({ assets })
+  cleanups.push(() => server.close())
+  const client = createBackendClient(server)
+  cleanups.push(() => client.close())
+  const plain = await client.assets.access(asset)
+  expect(plain.manifest).toBeUndefined()
+  const access = () =>
+    client.assets.access(asset, undefined, undefined, {
+      modelManifest: true,
+      bounds: { width: 20 }
+    })
+  const first = await access()
+  expect(first.bounds).toEqual(bounds)
+  expect(first.manifest.entry.size).toBe(Buffer.byteLength(json))
+  const files = first.manifest.files
+  expect(Object.keys(files).sort()).toEqual(['../model.moc3', 'a.motion3.json', 'a.png', 'b.png'])
+  expect(files['a.png']).toEqual(files['b.png'])
+  expect(files['../model.moc3'].digest).toMatch(/^[a-f0-9]{64}$/)
+  await client.assets.releaseAccess(first.leaseId)
+  await rm(path.join(roots.cacheRoot, 'live2d-manifests'), { recursive: true, force: true })
+  const next = await access()
+  expect(next.url).not.toBe(first.url)
+  expect(next.manifest).toEqual(first.manifest)
+  expect((await fetch(first.url)).ok).toBe(false)
+  expect(await (await fetch(new URL('../model.moc3', next.url))).text()).toBe('model')
+  const audio = await assets.importAsset(source('voice.wav'), 'test', 'audio')
+  expect(
+    (await client.assets.access(audio.asset, null, null, { modelManifest: true })).manifest
+  ).toBeUndefined()
 })

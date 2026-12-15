@@ -36,7 +36,9 @@ Electron 启动 `python -B -u -m speech.server --assets-root <资源库> --outpu
 
 `runtime.py` 管理 `<cacheRoot>/speech-temp/run-<UUID>/`。启动时先扫描残留，再创建本次目录和 `.owner.json`，记录宿主 PID、Python PID 及 POSIX 独立进程组；登记成功前不启动 worker。Electron 通过 `DSAKIKO_SPEECH_HOST_PID` 传入自身 PID，独立调试时默认使用 Python 的父 PID。
 
-Electron 正常退出先拒绝新的语音提交和查询，等待在途请求及音频导入结束，此时仍保留宿主心跳接口。随后关闭业务与 Python。Python 收到 `/shutdown` 后，等待全部 worker 和执行任务结束，再删除本次目录。worker 淘汰或失败时独立清理自己的缓存子目录；任务失败后的临时 WAV 只在写入进程结束后删除。关闭确认失败时保留目录；删除失败记录日志，归属记录最后删除，方便重试。
+新合成的语音由 worker 使用现有 soundfile 依赖直接写成单声道 64 kbps 恒定码率 MP3，保留模型采样率。时长按编码前的采样数计算，临时文件写完后原子替换。已有 WAV、参考音频和语音识别输入保持原格式。
+
+Electron 正常退出先拒绝新的语音提交和查询，等待在途请求及音频导入结束，此时仍保留宿主心跳接口。随后关闭业务与 Python。Python 收到 `/shutdown` 后，等待全部 worker 和执行任务结束，再删除本次目录。worker 淘汰或失败时独立清理自己的缓存子目录；任务失败后的临时 MP3 只在写入进程结束后删除。关闭确认失败时保留目录；删除失败记录日志，归属记录最后删除，方便重试。
 
 下次语音启动只回收归属有效、宿主和 Python 均已退出且 POSIX 进程组也不存在的目录；存活、查询权限不足、损坏或缺失归属记录、旧无标记目录及运行目录符号链接均保留。不以时间长短推断是否仍在使用。Windows 只检查主进程，不增加完整进程树追踪。若 Python 因信号或心跳自行结束，但宿主仍存活且没有 `/shutdown` 的交接确认，则保留运行目录，防止删除仍在导入的音频，待后续启动回收。
 
@@ -49,7 +51,7 @@ test_`runtime.py`、`test_lifecycle.py` 和 Node 生命周期测试覆盖真实�
 - `python -m unittest discover -s python/tests -v`：标准库契约和生命周期测试；安装推理依赖时也运行真实小型 BERT/HuBERT 网络、分词器与 G2PW 文件装配测试。
 - 可选真实推理测试：设置 `DSAKIKO_TEST_SPEECH_CONFIG` 为 JSON 文件路径，包含 `gptSovits`（上面的启动对象）和 `voice`（任务中的声音配置字段），执行 `python -B -m unittest discover -s python/tests -p test_gpt_sovits_inference.py -v`。
 
-真实推理测试在临时目录中为每个输入文件创建独立的无后缀硬链接，再通过真实 worker 合成中、日文短句并验证 WAV 输出。测试模型与临时目录需位于支持硬链接的同一文件系统；该操作仅用于验证文件位置无关性，不是产品导入功能。Open JTalk 词典需预先安装，或通过 `OPEN_JTALK_DICT_DIR` 指定已有词典位置。
+真实推理测试在临时目录中为每个输入文件创建独立的无后缀硬链接，再通过真实 worker 合成中、日文短句并验证 MP3 格式、采样率和解码时长。测试模型与临时目录需位于支持硬链接的同一文件系统；该操作仅用于验证文件位置无关性，不是产品导入功能。Open JTalk 词典需预先安装，或通过 `OPEN_JTALK_DICT_DIR` 指定已有词典位置。
 
 2026-10-25 在 macOS、Python 3.11、CPU/float32 环境下，v2ProPlus 与 v4 均通过上述真实合成测试，输出分别为 32 kHz 和 48 kHz 的非静音单声道 WAV。Python 3.9 完成语法解析检查；Windows、CUDA/MPS 和 LoRA 实际推理尚未验证。
 

@@ -173,10 +173,12 @@ export function installResourceLeases(api, call, BackendError) {
     listener(structuredClone([...problems.values()]))
     return () => listeners.delete(listener)
   }
-  api.access = async (asset, onChange, onLost) => {
+  api.access = async (asset, onChange, onLost, options) => {
     ensureOpen()
-    const result = await acquire({ id: asset.id })
-    track('access', result.leaseId, { asset: { id: asset.id }, onChange, onLost })
+    const item = { id: asset.id }
+    if (options?.modelManifest) item.modelManifest = true
+    const result = await acquire(item)
+    track('access', result.leaseId, { asset: item, onChange, onLost })
     return result
   }
   api.accessBatch = (items) =>

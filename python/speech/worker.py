@@ -14,12 +14,28 @@ from typing import Dict, Optional, Tuple, Union, cast
 
 from .contracts import DEFAULT_SPEECH_PAUSE_MS, DEFAULT_SPEECH_SPEED, SpeechRequest, ModelWeights
 from .gpt_sovits_resources import GptSovitsResources, GptSovitsResourceSet, configure_text_resources
-from .runtime import remove_runtime_path
+from .runtime import remove_runtime_path, temporary_audio_path
 
 
 def prohibit_nltk_download(*args: object, **kwargs: object) -> bool:
     """离线推理不得隐式联网，缺少词典时交给资源模块重新准备。"""
     raise RuntimeError("缺少 NLTK 语言资源，请在附加资源页面重新准备语音合成资源")
+
+
+def write_mp3(output: Path, samples: object, sample_rate: int) -> None:
+    """直接编码新合成的单声道波形，文件写完后再交给资源库。"""
+    import soundfile
+
+    # 当前支持的 GSV 架构输出 32 或 48 kHz。libsndfile 的 MPEG-1 恒定码率
+    # 按 320 到 32 kbps 线性映射压缩级别，低采样率的 MPEG-2 使用另一套范围。
+    if sample_rate not in (32000, 44100, 48000):
+        raise ValueError(f"不支持的语音合成采样率：{sample_rate}")
+    temporary = temporary_audio_path(output)
+    soundfile.write(
+        temporary, samples, sample_rate, format="MP3", bitrate_mode="CONSTANT",
+        compression_level=(320 - 64) / (320 - 32),
+    )
+    os.replace(temporary, output)
 
 
 def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovitsResourceSet], device: str, directory: str, precision: str = "float32", architecture: str = "v2", font_cache: Optional[Path] = None) -> None:
@@ -38,7 +54,6 @@ def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovits
         os.environ["DSAKIKO_TEXT_CACHE_DIR"] = str(runtime)
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
         import torch
-        import soundfile
         import pyopenjtalk
         import nltk
         nltk.download = prohibit_nltk_download
@@ -89,7 +104,6 @@ def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovits
         def render(request: SpeechRequest, output: str) -> float:
             """用当前角色的专属参考缓存生成完整文件。"""
             pipeline = load_model(request.voice)
-            temporary = output + ".tmp.wav"
             inputs: Dict[str, object] = {
                 "text": request.text, "text_lang": request.language,
                 "ref_audio_path": request.voice.reference_audio_path,
@@ -106,8 +120,7 @@ def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovits
             generator = pipeline.run(inputs)
             try:
                 sample_rate, samples = next(generator)
-                soundfile.write(temporary, samples, sample_rate, format="WAV")
-                os.replace(temporary, output)
+                write_mp3(Path(output), samples, sample_rate)
                 return len(samples) * 1000 / sample_rate
             finally:
                 generator.close()

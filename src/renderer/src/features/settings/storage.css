@@ -493,3 +493,45 @@ details[open] > summary.storage-usage-row::before {
     transition: none;
   }
 }
+
+.cache-settings .storage-summary small {
+  font-size: 16px;
+  font-weight: 500;
+}
+.cache-settings .storage-meter span {
+  min-width: 0;
+  background: var(--primary);
+}
+.cache-settings .settings-card {
+  padding: 0 17px;
+}
+.cache-settings .settings-switch-row,
+.cache-confirm {
+  padding: 17px 0;
+  flex-wrap: wrap;
+}
+.cache-settings .settings-card > div + div {
+  border-top: 1px solid var(--border);
+}
+.cache-settings .field-input {
+  width: 112px;
+}
+.cache-confirm div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 9px;
+}
+.cache-settings .cache-note {
+  display: flex;
+  gap: 7px;
+  margin-top: 16px;
+}
+.cache-note svg {
+  flex: none;
+  margin-top: 3px;
+}
+.cache-settings .settings-ok:not(:empty),
+.cache-settings .settings-error {
+  margin-top: 12px;
+}

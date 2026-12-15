@@ -257,7 +257,7 @@ class Scheduler:
     async def _execute(self, record: TaskRecord, resident: Resident) -> None:
         """先完成文件，再提交唯一终态；已取消任务的迟到输出被删除。"""
         task_id = record.snapshot.task_id
-        output = Path(self.config.output_directory) / f"{task_id}.wav"
+        output = Path(self.config.output_directory) / f"{task_id}.mp3"
         failed = False
         try:
             try:

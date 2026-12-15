@@ -23,6 +23,7 @@ import { ApplicationUpdate } from './ApplicationUpdate.jsx'
 import { ChatArchive } from '../home/ChatArchive.jsx'
 import { FeedbackSettings } from './FeedbackSettings.jsx'
 import { DeviceSettings } from './DeviceSettings.jsx'
+import { CacheSettings } from './CacheSettings.jsx'
 import { StoragePage } from './StoragePage.jsx'
 import { SpeechSettings } from './SpeechSettings.jsx'
 import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings.jsx'
@@ -343,7 +344,10 @@ export function SettingsPanel({
     ? [{ id: 'diagnostics', name: '开发者诊断', Icon: Bug }]
     : []
   const storageAvailable = Boolean(platformHost().localAdministration?.storage)
-  const visibleCore = coreSections.filter((item) => item.id !== 'storage' || storageAvailable)
+  const resourceCache = platformHost().resourceCache
+  const visibleCore = coreSections.filter(
+    (item) => item.id !== 'storage' || storageAvailable || resourceCache
+  )
   if (platformHost().localAdministration?.devices)
     visibleCore.push({ id: 'devices', name: '连接设备', Icon: Smartphone })
   const allVisibleSections = [...visibleCore, ...extensionSections, ...diagnosticSections]
@@ -462,7 +466,10 @@ export function SettingsPanel({
             />
           )}
           {effectiveSection === 'devices' && <DeviceSettings />}
-          {effectiveSection === 'storage' && (
+          {effectiveSection === 'storage' && !storageAvailable && resourceCache && (
+            <CacheSettings cache={resourceCache} />
+          )}
+          {effectiveSection === 'storage' && storageAvailable && (
             <StoragePage
               client={client}
               flow={flow}

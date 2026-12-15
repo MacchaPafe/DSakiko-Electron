@@ -1,10 +1,8 @@
 import { reportFrontendError } from '../host/report-error.js'
-import { Application, Ticker } from 'pixi.js'
-import { Live2DModel, MotionPriority } from 'pixi-live2d-display'
+import { Application } from 'pixi.js'
+import { displayRuntime } from './cubism/runtime.js'
 import { createRuntimeAdapter } from './live2d-adapter.js'
 import { readModelCatalog } from '../../../shared/contracts/model-catalog.js'
-
-Live2DModel.registerTicker(Ticker)
 
 function waitForPlayback(ms, signal) {
   return new Promise((resolve) => {
@@ -104,7 +102,12 @@ export class StageSurface {
           const { url } = await this.client.resolveAsset(slot.presentation.model)
           const json = await (await fetch(url)).json()
           const version = json.FileReferences ? 'v3' : 'v2'
-          const loading = Live2DModel.from(url, { autoInteract: false, motionPreload: 'NONE' })
+          const { Live2DModel, MotionPriority } = await displayRuntime(version)
+          if (generation !== this.generation) return
+          const loading = Live2DModel.from(
+            { ...json, url },
+            { autoInteract: false, motionPreload: 'NONE' }
+          )
           let timer
           let expired = false
           void loading
@@ -132,6 +135,7 @@ export class StageSurface {
             adapter,
             width: model.width,
             height: model.height,
+            forcePriority: MotionPriority.FORCE,
             catalog: readModelCatalog(json)
           })
           this.app.stage.addChild(model)
@@ -255,7 +259,7 @@ export class StageSurface {
           item.adapter.startMotion(
             selected.group,
             selected.index,
-            MotionPriority.FORCE,
+            item.forcePriority,
             null,
             true,
             () => token === this.playback && !signal.aborted

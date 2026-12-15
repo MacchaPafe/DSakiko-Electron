@@ -64,6 +64,12 @@ export default defineConfig({
     }
   },
   renderer: {
+    // 桌面 file 页面无法直接 fetch 旁边的 wasm 文件，内嵌到按需加载的 V3 模块。
+    build: {
+      assetsInlineLimit(file) {
+        return file.endsWith('/cubism/core.wasm') ? true : undefined
+      }
+    },
     define: {
       __ENABLE_FAKE_DIAGNOSTICS__: JSON.stringify(enableFakeDiagnostics)
     },

@@ -77,6 +77,18 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
           BrowserWindow.getAllWindows()[0].show()
         })
       await page.waitForSelector('[data-character="sakiko"][data-preview-state="ready"]')
+      const hasWasm = existsSync(join(root, 'src/renderer/src/performance/cubism/core.wasm'))
+      const core = () => page.evaluate(() => document.documentElement.dataset.cubismCore)
+      expect(await core()).toBe(hasWasm ? 'wasm' : 'js')
+      if (hasWasm) {
+        expect(
+          await page.evaluate(() =>
+            performance
+              .getEntriesByType('resource')
+              .some((item) => /live2d.*min.js|[.]wasm$/.test(item.name))
+          )
+        ).toBe(false)
+      }
       expect(await page.getByRole('button', { name: '快速开始', exact: true }).isDisabled()).toBe(
         false
       )
@@ -318,6 +330,12 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       await page.screenshot({ path: join(output, 'resources-small.png'), scale: 'css' })
       const bounds = await page.getByRole('button', { name: '上一步', exact: true }).boundingBox()
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(640)
+      if (hasWasm)
+        await page.addInitScript(() => {
+          WebAssembly.compile = async () => {
+            throw new WebAssembly.CompileError('模拟编译失败')
+          }
+        })
       await page.reload()
       await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
       await screen.send('Emulation.setDeviceMetricsOverride', {
@@ -327,6 +345,11 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         mobile: false
       })
       await page.waitForSelector('[data-preview-state="ready"]')
+      expect(await core()).toBe('js')
+      if (hasWasm)
+        expect(await page.evaluate(() => document.documentElement.dataset.cubismFallback)).toBe(
+          'CompileError'
+        )
       expect(errors).toEqual([])
     } finally {
       await application?.close()

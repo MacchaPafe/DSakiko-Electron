@@ -100,9 +100,16 @@ export class StageController {
     this.mountActor(this.actors[0])
     this.actors[0].surface.app.ticker.add(() => this.tick())
     this.dragStart = (event) => {
-      if (event.button !== 0 || this.dual || !this.actors[0].surface.model || this.state.loading)
+      if (
+        this.drag ||
+        event.button !== 0 ||
+        this.dual ||
+        !this.actors[0].surface.model ||
+        this.state.loading
+      )
         return
       this.drag = {
+        pointerId: event.pointerId,
         x: event.clientX,
         y: event.clientY,
         moved: false,
@@ -112,7 +119,12 @@ export class StageController {
       element.setPointerCapture(event.pointerId)
     }
     this.dragMove = (event) => {
-      if (!this.drag || this.drag.key !== this.actors[0].modelKey) return
+      if (
+        !this.drag ||
+        this.drag.pointerId !== event.pointerId ||
+        this.drag.key !== this.actors[0].modelKey
+      )
+        return
       if (Math.hypot(event.clientX - this.drag.x, event.clientY - this.drag.y) >= 4)
         this.drag.moved = true
       if (!this.drag.moved) return
@@ -124,7 +136,12 @@ export class StageController {
       })
     }
     this.dragEnd = (event) => {
-      if (event.type === 'pointerup' && this.drag && !this.drag.moved) {
+      if (!this.drag || this.drag.pointerId !== event.pointerId) return
+      // 松手位置可能没有对应的 pointermove，丢失捕获时的坐标则不能用于定位。
+      if (event.type === 'pointerup') this.dragMove(event)
+      const { moved, key } = this.drag
+      this.drag = null
+      if (event.type === 'pointerup' && !moved && key === this.actors[0].modelKey) {
         const surface = this.actors[0].surface
         const rect = element.getBoundingClientRect()
         const point = surface.model?.toLocal({
@@ -142,7 +159,6 @@ export class StageController {
         )
           this.localMotions.idleGesture()
       }
-      this.drag = null
     }
     this.noteActivity = () => this.localMotions.restartIdleClock()
     element.ownerDocument?.addEventListener('pointerdown', this.noteActivity, true)

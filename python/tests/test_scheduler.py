@@ -34,9 +34,9 @@ class FakeWorker:
         """直到测试释放才写出完整结果。"""
         self.pending = asyncio.get_running_loop().create_future()
         if not await self.pending:
-            Path(str(output) + ".tmp.wav").write_bytes(b"partial")
+            output.with_suffix(".tmp.mp3").write_bytes(b"partial")
             raise RuntimeError("测试推理失败")
-        output.write_bytes(b"RIFF" + b"0" * 100)
+        output.write_bytes(b"test audio")
         return 1000.0
 
     def finish(self, success: bool = True) -> None:
@@ -106,7 +106,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.scheduler.records[first].active)
         self.workers[0].finish()
         await self.until(lambda: self.scheduler.records[second].active)
-        self.assertFalse((Path(self.directory.name) / f"{first}.wav").exists())
+        self.assertFalse((Path(self.directory.name) / f"{first}.mp3").exists())
 
     async def test_priority_and_atomic_batch(self) -> None:
         """高优先级先运行，无效批量请求不产生局部修改。"""
@@ -142,7 +142,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.workers[0].finish(False)
         await self.until(lambda: self.scheduler.records[second].active)
         self.assertEqual((await self.scheduler.get_task(first)).status, "failed")
-        self.assertFalse((Path(self.directory.name) / f"{first}.wav.tmp.wav").exists())
+        self.assertFalse((Path(self.directory.name) / f"{first}.tmp.mp3").exists())
 
     async def test_result_read_renews_retention(self) -> None:
         """重复查询续期，过期后删除文件并明确报告任务不可用。"""
@@ -150,6 +150,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: bool(self.workers and self.workers[0].pending))
         self.workers[0].finish()
         await self.until(lambda: self.scheduler.records[task].snapshot.status == "succeeded")
+        self.assertEqual(Path((await self.scheduler.get_task(task)).audio_path), Path(self.directory.name) / f"{task}.mp3")
         self.now = 0.8
         self.assertEqual((await self.scheduler.get_task(task)).status, "succeeded")
         self.now = 1.6
@@ -157,7 +158,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.now = 3.0
         with self.assertRaises(RequestError):
             await self.scheduler.get_task(task)
-        self.assertFalse((Path(self.directory.name) / f"{task}.wav").exists())
+        self.assertFalse((Path(self.directory.name) / f"{task}.mp3").exists())
 
     async def test_preload_group_requires_capacity_and_reuses_models(self) -> None:
         """小剧场两套权重必须一起放得下，真实台词复用已准备的实例。"""

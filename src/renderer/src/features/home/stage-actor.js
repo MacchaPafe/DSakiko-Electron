@@ -1,3 +1,4 @@
+import { optionalPlatform } from '../../host/platform.js'
 import { Live2DPreview } from '../../performance/live2d-preview.js'
 import { defaultStageLayout, StageLayouts, stageModelKey } from '../../performance/stage-layout.js'
 
@@ -146,13 +147,15 @@ export class StageActor {
                 canRetryModel: true,
                 failedOutfitKey: key
               })
-            }
+            },
+            { modelManifest: Boolean(optionalPlatform()?.resourceCache) }
           ))
         lease = access.leaseId
         if (!current()) return false
         const replaced = await this.surface.show(access.url, current, pending.abort.signal, {
           cacheKey: JSON.stringify(['asset', asset.id]),
-          bounds: presentation.bounds,
+          bounds: access.bounds ?? presentation.bounds,
+          manifest: access.manifest,
           stageDirection: this.layoutScope ? this.direction : null,
           getLayout: (version) =>
             this.layoutScope

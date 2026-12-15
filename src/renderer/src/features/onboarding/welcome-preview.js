@@ -1,3 +1,4 @@
+import { optionalPlatform } from '../../host/platform.js'
 /**
  * @typedef {object} WelcomePreviewState
  * @property {'sakiko'|'anon'|'soyo'} characterId 当前选择，与正式角色配置无关。
@@ -79,14 +80,20 @@ export class WelcomePreview {
       if (!surface || !this.connection) throw new Error('预览初始化失败，请重新打开程序。')
       const client = await this.connection
       if (!current()) return
-      const preview = await client.call('onboarding', 'getBuiltinPreview', [characterId], {
+      const args = [characterId]
+      if (optionalPlatform()?.resourceCache) args.push({ modelManifest: true })
+      const preview = await client.call('onboarding', 'getBuiltinPreview', args, {
         signal: abort.signal
       })
       if (!current()) return
       const cacheKey = preview.contentVersion
         ? JSON.stringify(['preview', preview.contentVersion, characterId, preview.formId])
         : undefined
-      await surface.show(preview.url, current, abort.signal, { cacheKey, bounds: preview.bounds })
+      await surface.show(preview.url, current, abort.signal, {
+        cacheKey,
+        bounds: preview.bounds,
+        manifest: preview.manifest
+      })
       if (current()) this.update({ phase: 'ready', displayedCharacterId: characterId })
     } catch (error) {
       if (current()) this.update({ phase: 'error', problem: error.message || '角色预览加载失败。' })

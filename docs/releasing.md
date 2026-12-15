@@ -17,6 +17,10 @@
 
 Sparkle 公钥为工具 `generate_keys` 输出，私钥为 `generate_keys -x` 导出内容。Windows 另用一对 Ed25519 密钥，变量接受 Base64 编码的 SPKI DER 公钥，机密接受 Base64 编码的 PKCS#8 DER 私钥。两对私钥均应备份。实际打包和签名工作流必须使用相应的配对密钥。
 
+## 候选构建中的 Cubism Wasm
+
+正式候选和冒烟候选都先在 Linux 上编译一次 [Cubism Wasm](../scripts/cubism/README.md)。该任务直接下载固定版本的官方 SDK，无需新增 R2 文件或仓库密钥。macOS 和 Windows 共用同一份二进制，两个平台都要通过包内校验。临时核心单独保留一天，候选汇总步骤只收集 `installer-*`。应用在用户设备上仍可自动回退至 JS。
+
 ## 候选、验收和发布
 
 1. 可在仓库的 `docs/release-notes/<版本号>.md` 填写更新日志，支持列表、Markdown 小标题和链接。文件缺失或正文为空时，应用只显示更新状态，发布时 GitHub 自动生成 Release 说明。触发「构建发布候选」，输入与文件名一致的版本号。CI 打包、运行测试并上传候选。记录工作流给出的候选编号。

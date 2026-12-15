@@ -3,10 +3,6 @@ import { displayMessage } from '../../src/renderer/src/features/chat/message-dis
 import { stageModelKey } from '../../src/renderer/src/performance/stage-layout.js'
 
 vi.mock('pixi.js', () => ({ Application: class {}, RenderTexture: {}, Ticker: {} }))
-vi.mock('pixi-live2d-display', () => ({
-  Live2DModel: { registerTicker() {} },
-  MotionPriority: { FORCE: 3 }
-}))
 const { StageSurface } = await import('../../src/renderer/src/performance/surface.js')
 const { StageController } = await import('../../src/renderer/src/features/home/stage-controller.js')
 const { createRuntimeAdapter } =
@@ -36,6 +32,7 @@ function fixture(startMotion) {
   }
   surface.models.set('a', {
     adapter,
+    forcePriority: 3,
     catalog: { motions: [{ id: 'IDLE:0', group: 'IDLE', index: 0 }] }
   })
   const guide = {
@@ -102,6 +99,63 @@ function dialogueStage() {
     getReplayMaterials
   }
 }
+
+test('单人舞台按松手坐标结算拖动，轻点和丢失捕获不补位移', () => {
+  const { stage } = dialogueStage()
+  const actor = stage.actors[0]
+  actor.modelKey = actor.state.shownOutfitKey
+  actor.surface.app = { ticker: { add: vi.fn() } }
+  actor.surface.bounds = { left: 0, top: 0, width: 500, height: 500 }
+  actor.surface.model.toLocal = (point) => point
+  stage.mountActor = vi.fn()
+  const gesture = vi.spyOn(stage.localMotions, 'idleGesture').mockImplementation(() => {})
+  const element = Object.assign(new EventTarget(), {
+    clientWidth: 560,
+    clientHeight: 512,
+    setPointerCapture: vi.fn(),
+    getBoundingClientRect: () => ({ left: 0, top: 0 })
+  })
+  function pointer(type, clientX, clientY, pointerId = 1) {
+    element.dispatchEvent(
+      Object.assign(new Event(type), { button: 0, pointerId, clientX, clientY })
+    )
+  }
+  stage.mount(element)
+  try {
+    const initial = actor.layout()
+    pointer('pointerdown', 100, 100)
+    pointer('pointermove', 200, 110)
+    pointer('pointerup', 212, 108)
+    pointer('lostpointercapture', 0, 0)
+    expect(actor.layout()).toEqual({
+      ...initial,
+      offsetX: initial.offsetX + 224,
+      offsetY: initial.offsetY + 16
+    })
+    expect(gesture).not.toHaveBeenCalled()
+
+    pointer('pointerdown', 100, 100)
+    pointer('pointermove', 110, 110)
+    const lastMove = actor.layout()
+    pointer('lostpointercapture', 0, 0)
+    pointer('pointerup', 150, 150)
+    expect(actor.layout()).toEqual(lastMove)
+
+    pointer('pointerdown', 100, 100)
+    pointer('pointerup', 102, 101)
+    expect(actor.layout()).toEqual(lastMove)
+    expect(gesture).toHaveBeenCalledTimes(1)
+
+    // 极快的拖动可能直到抬起才跨过阈值。
+    pointer('pointerdown', 100, 100)
+    pointer('pointerup', 250, 250, 2)
+    pointer('pointerup', 112, 100)
+    expect(actor.layout()).toEqual({ ...lastMove, offsetX: lastMove.offsetX + 24 })
+    expect(gesture).toHaveBeenCalledTimes(1)
+  } finally {
+    stage.dispose()
+  }
+})
 
 test('两个窗口独立登场、聆听与待机，句间保持和正式台词优先于本地动作', async () => {
   vi.useFakeTimers()

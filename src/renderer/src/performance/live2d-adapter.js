@@ -20,6 +20,45 @@ export class Live2DRuntimeAdapter {
     this.useResourceFades()
   }
 
+  /**
+   * 仅用于离屏构图。Cubism 4 在动作、物理和姿势都推进后才用参数重算顶点。
+   * 前 29 步没有人读取顶点，临时跳过当前实例的网格重算，最后一步恢复正常绘制。
+   * @param {()=>void} renderFrame 推进一步并绘制。
+   * @param {number} dt 每步的毫秒数。
+   */
+  prepareBounds(renderFrame, dt) {
+    if (this.version === 'v2') return renderFrame()
+    const model = this.model
+    const internal = model.internalModel
+    const core = internal?.coreModel
+    const original = core?.update
+    const descriptor = core && Object.getOwnPropertyDescriptor(core, 'update')
+    const supported =
+      typeof original === 'function' &&
+      typeof internal.update === 'function' &&
+      Number.isFinite(model.deltaTime) &&
+      Number.isFinite(model.elapsedTime) &&
+      (descriptor ? descriptor.configurable : Object.isExtensible(core))
+    if (!supported) {
+      for (let frame = 0; frame < 30; frame++) renderFrame()
+      return
+    }
+    let remaining = 29
+    try {
+      Object.defineProperty(core, 'update', { configurable: true, value: () => {} })
+      while (remaining > 0) {
+        model.update(dt)
+        internal.update(model.deltaTime, model.elapsedTime)
+        model.deltaTime = 0
+        remaining--
+      }
+    } finally {
+      if (descriptor) Object.defineProperty(core, 'update', descriptor)
+      else delete core.update
+    }
+    renderFrame()
+  }
+
   useResourceFades() {
     const manager = this.model.internalModel?.motionManager
     if (!manager?.createMotion) return

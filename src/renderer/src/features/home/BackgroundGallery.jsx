@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Check, ChevronRight, Download, Image as Picture, Search, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
+import { optionalPlatform } from '../../host/platform.js'
 import { assetTransfer } from '../../host/asset-transfer.js'
 import { pendingDownloads } from './download-jobs.js'
 import defaultBackgroundUrl from '../../assets/welcome/background.webp'
@@ -31,43 +32,97 @@ function useLibrary(client) {
   return items
 }
 
-function usePicture(client, id, onlineKey) {
+// 本地图库资源按不可变的资源 ID 复用。在线图和原图各占一项，换镜像或换内容即失效。
+function previewIdentity(item) {
+  const revision = item.previewSha256 ?? item.sha256
+  if (!revision) return null
+  return 'preview:' + item.mirror + ':' + revision + ':' + item.key
+}
+
+async function previewBlob(client, onlineKey, signal) {
+  const url = await client.backgrounds.preview(onlineKey)
+  signal.throwIfAborted()
+  const prefix = 'data:image/png;base64,'
+  if (!url.startsWith(prefix)) throw new Error('背景缩略图格式有误。')
+  const encoded = url.slice(prefix.length)
+  const bytes = Uint8Array.fromBase64
+    ? Uint8Array.fromBase64(encoded)
+    : Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
+  return new Blob([bytes], { type: 'image/png' })
+}
+
+function usePicture(client, id, online) {
   const [result, setResult] = useState(null)
-  const key = id ?? onlineKey
+  const onlineKey = online?.key
+  const digest = id ? 'background:' + id : online && previewIdentity(online)
+  const key = digest ?? onlineKey
   useEffect(() => {
     if (!key) return
-    let active = true
+    const cache = optionalPlatform()?.resourceCache
+    const controller = new AbortController()
+    const { signal } = controller
     let lease
+    let address
+    let objectUrl
+    let downloading = false
     function release() {
       if (lease) void client.assets.releaseAccess(lease).catch(() => {})
       lease = null
     }
+    function failed() {
+      if (!signal.aborted) setResult({ key, error: true })
+    }
+    async function download(requestSignal) {
+      if (!id) return previewBlob(client, onlineKey, requestSignal)
+      // 多个卡片或舞台可能共用本次下载。第一个使用者卸载时，其票据要保留到读取结束。
+      downloading = true
+      try {
+        const response = await fetch(address, { signal: requestSignal, redirect: 'error' })
+        if (!response.ok) throw new Error('背景加载失败。')
+        return await response.blob()
+      } finally {
+        downloading = false
+        if (signal.aborted) release()
+      }
+    }
+    async function direct() {
+      const url = id ? address : await client.backgrounds.preview(onlineKey)
+      if (!signal.aborted) setResult({ key, url })
+    }
+    function retry() {
+      if (signal.aborted || !objectUrl) return
+      URL.revokeObjectURL(objectUrl)
+      objectUrl = null
+      void cache.remove(digest).catch(() => {})
+      void direct().catch(failed)
+    }
     async function load() {
-      let url
       if (id) {
         const access = await client.assets.access(
           { id },
           (next) => {
-            if (active) setResult({ key, url: next.url })
+            address = next.url
+            if (!signal.aborted && !objectUrl) setResult({ key, url: address })
           },
-          () => {
-            if (active) setResult({ key, error: true })
-          }
+          failed
         )
         lease = access.leaseId
-        url = access.url
-      } else url = await client.backgrounds.preview(onlineKey)
-      if (active) setResult({ key, url })
-      else release()
+        if (signal.aborted) return release()
+        address = access.url
+      }
+      if (!cache || !digest) return direct()
+      const blob = await cache.read({ digest, image: true }, download, signal)
+      if (signal.aborted) return
+      objectUrl = URL.createObjectURL(blob)
+      setResult({ key, url: objectUrl, retry })
     }
-    void load().catch(() => {
-      if (active) setResult({ key, error: true })
-    })
+    void load().catch(failed)
     return () => {
-      active = false
-      release()
+      controller.abort()
+      if (!downloading) release()
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [client, id, onlineKey, key])
+  }, [client, id, onlineKey, digest, key])
   return result?.key === key ? result : null
 }
 
@@ -79,6 +134,7 @@ function BackdropLayer({ client, assetId, story, preview, pending, onReady }) {
   if (assetId === null) url = defaultBackgroundUrl
   else if (failed) url = preview ? null : defaultBackgroundUrl
   function imageFailed() {
+    if (picture?.retry && url === picture.url) return picture.retry()
     setFailedUrl(url)
     if (pending && !preview && url === defaultBackgroundUrl) onReady(assetId)
   }
@@ -194,8 +250,8 @@ export function StageBackgroundPreview({ client, candidate, story }) {
 }
 
 function GalleryPicture({ client, item }) {
-  const picture = usePicture(client, item.asset?.id, item.asset ? null : item.key)
-  if (picture?.url) return <img src={picture.url} alt="" loading="lazy" />
+  const picture = usePicture(client, item.asset?.id, item.asset ? null : item)
+  if (picture?.url) return <img src={picture.url} alt="" loading="lazy" onError={picture.retry} />
   return <Picture size={20} aria-hidden="true" />
 }
 

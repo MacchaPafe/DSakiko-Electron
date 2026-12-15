@@ -280,6 +280,7 @@ export class Onboarding {
       await this.assets.using({}, async (owner) => {
         const forms = []
         for (const form of role.forms) {
+          const bounds = builtinModelBounds(manifest.contentVersion, role.id, form.id)
           const imported = await this.builtinResources.usingForm(
             this.builtinDirectory,
             manifest,
@@ -287,12 +288,11 @@ export class Onboarding {
             form,
             (directory) =>
               this.assets.importAsset(
-                { kind: 'local-directory', path: directory, entry: form.entry },
+                { kind: 'local-directory', path: directory, entry: form.entry, bounds },
                 owner,
                 'live2d'
               )
           )
-          const bounds = builtinModelBounds(manifest.contentVersion, role.id, form.id)
           forms.push({
             id: form.id,
             displayName: form.displayName ?? role.name,
@@ -305,7 +305,7 @@ export class Onboarding {
               {
                 id: form.id + '-model',
                 name: form.modelName ?? '默认',
-                presentation: { model: imported.asset, ...(bounds && { bounds }) }
+                presentation: { model: imported.asset }
               }
             ],
             defaultModelId: form.id + '-model',

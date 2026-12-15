@@ -1,3 +1,4 @@
+import { createResourceCache } from './resource-cache.js'
 import { providerPresets } from '../../../shared/contracts/llm-providers.js'
 import { createLifecycle } from './lifecycle.js'
 import { createHttpTransport } from '@/backend/transport.js'
@@ -84,6 +85,7 @@ export function createBrowserPlatform({ serverId, deviceId, session }) {
     },
     session: scoped(window.sessionStorage, prefix),
     cache: scoped(local, prefix + 'cache.'),
+    resourceCache: createResourceCache(serverId),
     shortcutModifier: /^mac/i.test(navigator.platform) ? 'meta' : 'ctrl',
     clipboard: { writeText },
     media,
