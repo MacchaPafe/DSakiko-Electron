@@ -5,6 +5,8 @@ import { useModalDialog } from '../../components/ui/use-modal-dialog.js'
 import { useId, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   BookOpenText,
+  ChevronDown,
+  Pencil,
   Drama,
   LockKeyhole,
   Menu,
@@ -162,19 +164,68 @@ export function StoryRail({
 }
 
 /** @param {object} props 当前一句字幕与句内翻页操作。 @returns {import('react').ReactElement} 剧情字幕。 */
-export function StoryCaption({ state, chat, subtitles, manual, advance }) {
+export function StoryCaption({
+  state,
+  chat,
+  subtitles,
+  manual,
+  advance,
+  mobile,
+  mobileReply,
+  writing,
+  draft
+}) {
+  if (writing && mobileReply) {
+    return (
+      <div className="story-summary">
+        <div>
+          <strong>{state.name}</strong>
+          <SubtitleText text={state.translation || state.text || ''} chat={chat} />
+        </div>
+        <button type="button" aria-label="收起输入框" onClick={mobileReply}>
+          <ChevronDown size={20} />
+        </button>
+      </div>
+    )
+  }
+  const reply = mobileReply && (
+    <button
+      type="button"
+      className="story-reply"
+      data-draft={draft || undefined}
+      onClick={mobileReply}
+    >
+      <Pencil size={14} aria-hidden="true" />
+      回复
+    </button>
+  )
+  const words = (
+    <>
+      <div className="story-words" key={state.guideId ?? state.text}>
+        <PlayingSubtitle text={state.text} progress={subtitles} chat={chat} />
+      </div>
+      {state.translation && (
+        <div className="story-translation">
+          <SubtitleText text={state.translation} chat={chat} />
+        </div>
+      )}
+    </>
+  )
   return (
     <div className="story-caption">
+      {!state.text && reply}
       {state.text && (
         <section aria-label="当前台词" className="story-line">
-          <div className="story-speaker">{state.name}</div>
-          <div className="story-words" key={state.guideId ?? state.text}>
-            <PlayingSubtitle text={state.text} progress={subtitles} chat={chat} />
+          <div className="story-speaker">
+            {state.name}
+            {reply}
           </div>
-          {state.translation && (
-            <div className="story-translation">
-              <SubtitleText text={state.translation} chat={chat} />
+          {mobile ? (
+            <div className="mobile-story-body" key={state.guideId ?? state.lineKey ?? state.text}>
+              {words}
             </div>
+          ) : (
+            words
           )}
           {manual && state.waiting && (
             <button className="story-next" aria-label="下一句" onClick={advance}>

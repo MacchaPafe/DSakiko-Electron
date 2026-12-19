@@ -2,42 +2,32 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore
 } from 'react'
+import { flushSync } from 'react-dom'
 import {
-  ArrowUp,
-  AudioLines,
+  Clapperboard,
+  PanelLeftClose,
+  PanelLeftOpen,
   ChevronDown,
   ChevronLeft,
-  ChevronRight,
   ChevronUp,
-  Download,
-  Pencil,
   Plus,
   Settings,
-  Square,
   Theater,
-  Trash2,
-  Users,
-  Volume2
+  Users
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { CommandPalette } from '../../components/ui/CommandPalette.jsx'
 import { DialogNavigator } from '../../components/ui/DialogNavigator.jsx'
-import { SelectField } from '../../components/ui/SelectField.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
 import { useDialogNavigation } from '../../components/ui/use-dialog-navigation.js'
 import { isReplayableDialogue, lastDialogueEntry } from '../../../../shared/chat-history.js'
-import logo from '../../assets/welcome/logo.svg'
-import wordmark from '../../assets/welcome/wordmark.svg'
 import { platformHost } from '../../host/platform.js'
-import { CharacterAvatar } from './CharacterAvatar.jsx'
-import { HomeFlow, hasConnection, inputKey, missingModel, selectedModel } from './home-flow.js'
+import { HomeFlow, hasConnection, inputKey, selectedModel } from './home-flow.js'
 import { diagnosticCommands } from '../diagnostics/diagnostic-commands.js'
 import { FakeScenarioSelect } from '../diagnostics/FakeScenarioSelect.jsx'
 import { useHomeStage } from './use-home-stage.js'
@@ -46,37 +36,47 @@ import { TheatreActions, TheatreSetup } from './TheatreSetup.jsx'
 import { TheatrePositions } from './TheatrePositions.jsx'
 import { StageBackdrop, StageBackgroundPreview, StageResources } from './BackgroundGallery.jsx'
 import { StoryCaption, StoryRail, StoryLog } from './StoryStage.jsx'
+import { useMobileLayout, requestStoryDisplay } from '../../mobile/layout.js'
+import { useMobileBack } from '../../mobile/use-mobile-back.js'
+import { useMobileSheet } from '../../mobile/use-mobile-sheet.js'
+import { useMobileCamera } from '../../mobile/camera.js'
+import { StageMuteButton } from './StageMuteButton.jsx'
 import { StageToolbar } from './StageToolbar.jsx'
-import { ToolMenu, ThinkingPicker, ThinkingConflict } from './ToolControls.jsx'
+import { ThinkingConflict } from './ToolControls.jsx'
 import { InteractionCards } from './InteractionCards.jsx'
 import { useActiveInteraction } from './use-active-interaction.js'
 import { useRevealClock } from './use-reveal-clock.js'
-import { AttachmentList, AddAttachments } from './AttachmentList.jsx'
-import { PlayingSubtitle, SubtitleText } from './DialogueMarkdown.jsx'
 import { pendingReminders } from '../../../../shared/reminders.js'
 import { ReminderBell } from './Reminders.jsx'
 import { HistoryPanel } from './HistoryPanel.jsx'
 import { NoticeStack } from './NoticeStack.jsx'
-import { UpdateButton } from './UpdateButton.jsx'
+import { DownloadButton, UpdateButton } from './UpdateButton.jsx'
 import { DownloadCenter } from './DownloadCenter.jsx'
 import { useDownloadJobs } from './download-jobs.js'
 import { DeleteDialog } from './DeleteDialog.jsx'
-import { ClearChatConfirmation } from './ClearChatConfirmation.jsx'
-import { chatCommands, characterChats } from './chat-commands.js'
-import { useComposerCommands } from './use-composer-commands.js'
+import { chatCommands } from './chat-commands.js'
 import { CharacterManager } from '../characters/CharacterManager.jsx'
 import { IdentityButton, PersonaPicker } from '../personas/PersonaPicker.jsx'
 import { OutfitManager } from './OutfitManager.jsx'
-import { VoiceInput, VoiceInstallDialog } from './VoiceInput.jsx'
+import { VoiceInstallDialog } from './VoiceInput.jsx'
 import { SettingsPanel } from '../settings/SettingsPanel.jsx'
 import { useApplicationUpdate } from '../settings/use-application-update.js'
 import { ComposerDiagnosticsMenu, DiagnosticsViewer } from '../diagnostics/DiagnosticsViewer.jsx'
 import { ResourceDownloadConfirmation } from '../settings/Resources.jsx'
 import {
-  characterSidebarGroupVars,
   characterStageThemeVars,
   resolveCharacterThemeColor
 } from '../../styles/character-theme.js'
+import { LaboratoryOverlays } from '../labs/LaboratoryProvider.jsx'
+import { CharacterGroups, ChatItem } from './HomeNavigation.jsx'
+import { resolveActiveChatPhases } from './active-chat-phases.js'
+import { Subtitle } from './StageSubtitle.jsx'
+import { Composer, ModelControl } from './Composer.jsx'
+import { useHomeLayout, useStageTransition } from './use-home-layout.js'
+import logo from '../../assets/welcome/logo.svg'
+import wordmark from '../../assets/welcome/wordmark.svg'
+import { useSceneLight } from './use-scene-light.js'
+import { useHistoryMotion } from './use-history-motion.js'
 import './home.css'
 
 /* global __ENABLE_FAKE_DIAGNOSTICS__ */
@@ -89,449 +89,6 @@ const storyControls =
 
 function downloadPage(category) {
   return { kind: 'downloads', title: '下载中心', layout: 'download-center', category }
-}
-
-/** 侧边栏回复加载提示文案；仅用于首次生成活跃轮次，不含历史回放。 */
-const SIDEBAR_REPLY_LABELS = {
-  sending: '正在发送…',
-  generation: '正在生成回复…',
-  speech: '正在合成语音…',
-  presentation: '正在播放回复…'
-}
-
-/**
- * 合并后端全局活跃对话与当前窗口本地状态，得到每个正在首次生成回复的对话阶段。
- * @param {import('./home-flow.js').HomeState} state 主页状态快照。
- * @returns {Record<string, 'sending' | 'generation' | 'speech' | 'presentation'>} 对话 ID 到当前阶段的映射。
- */
-function resolveActiveChatPhases(state) {
-  const phases = { ...(state.activeChats ?? {}) }
-  for (const chatId of state.pendingChatIds ?? []) {
-    if (!phases[chatId]) phases[chatId] = 'sending'
-  }
-  const snapshot = state.snapshot
-  const snapshotChatId = snapshot?.chat?.id
-  if (snapshotChatId) {
-    const activeExecution = snapshot.activeTurnId
-      ? snapshot.executions.find((item) => item.turnId === snapshot.activeTurnId)
-      : null
-    if (activeExecution?.state === 'running') {
-      let phase = activeExecution.phase ?? 'generation'
-      if (snapshot.activity === 'presenting' && phase === 'generation') phase = 'presentation'
-      phases[snapshotChatId] = phase
-    } else if (
-      snapshot.activeTurnId &&
-      activeExecution &&
-      activeExecution.state !== 'running' &&
-      !(state.pendingChatIds ?? []).includes(snapshotChatId)
-    ) {
-      // 用户点击停止后 snapshot 可能早于全局活动订阅到达，优先立刻撤下加载动画。
-      delete phases[snapshotChatId]
-    }
-  }
-  return phases
-}
-
-function ChatItem({
-  chat,
-  selected,
-  flow,
-  onDelete,
-  roles,
-  client,
-  liveReply,
-  replyPhase = null,
-  preferChinese = true
-}) {
-  function select() {
-    flow.selectChat(chat)
-  }
-  function remove() {
-    onDelete(chat)
-  }
-  const now = useRevealClock(chat.lastReplyRevealAt ? [{ revealAt: chat.lastReplyRevealAt }] : [])
-  const original = liveReply?.line.text ?? chat.lastReply
-  const translation = liveReply ? liveReply.translation : chat.lastReplyTranslation
-  let preview = (preferChinese && translation) || original
-  if (!liveReply && chat.lastReplyRevealAt > now) preview = '正在抽签'
-  const theatre = chat.mode === 'scripted-dialogue'
-  const actors = theatre
-    ? (chat.characterIds ?? []).map(
-        (id) =>
-          roles?.find((item) => item.id === id) ?? {
-            id,
-            displayName: chat.characterNames?.[id] ?? id
-          }
-      )
-    : []
-  const replyLabel = replyPhase ? (SIDEBAR_REPLY_LABELS[replyPhase] ?? '正在回复…') : null
-  const rowClass =
-    'home-chat-row' + (theatre ? ' theatre-chat-row' : '') + (selected ? ' selected' : '')
-  return (
-    <div className={rowClass} data-replying={replyLabel ? 'true' : undefined}>
-      <button
-        onClick={select}
-        aria-current={selected ? 'page' : undefined}
-        aria-description={replyLabel ?? undefined}
-        title={replyLabel ?? undefined}
-      >
-        {theatre ? (
-          <>
-            <span className="theatre-chat-avatars" aria-hidden="true">
-              {actors.slice(0, 2).map((actor) => (
-                <CharacterAvatar
-                  key={actor.id}
-                  role={actor}
-                  client={client}
-                  size={26}
-                  className="theatre-chat-avatar"
-                />
-              ))}
-            </span>
-            <span className="theatre-chat-meta">
-              <span className="theatre-chat-title-row">
-                {replyLabel && <span className="home-reply-spinner" aria-hidden="true" />}
-                <span className="theatre-chat-title">{chat.title}</span>
-              </span>
-              <span className="theatre-chat-preview">{preview || '尚未生成剧本'}</span>
-            </span>
-          </>
-        ) : (
-          <span className="home-chat-content">
-            {replyLabel && <span className="home-reply-spinner" aria-hidden="true" />}
-            <span className="home-chat-preview">{preview || '暂无回复'}</span>
-          </span>
-        )}
-      </button>
-      <Button
-        className="home-chat-delete"
-        size="icon-sm"
-        variant="ghost"
-        onClick={remove}
-        aria-label={'删除对话：' + chat.title}
-      >
-        <Trash2 size={14} />
-      </Button>
-    </div>
-  )
-}
-function CharacterGroup({
-  role,
-  activeFormId,
-  state,
-  activeChatPhases,
-  flow,
-  client,
-  expanded,
-  onToggle,
-  onDelete,
-  onAffiliation
-}) {
-  const active = state.target.characterId === role.id
-  const listId = useId()
-  const unconfirmed = role.bangDreamId === undefined
-  const groupThemeColor = resolveCharacterThemeColor(role, active ? activeFormId : null)
-  const groupThemeStyle = characterSidebarGroupVars(groupThemeColor)
-  const chats = characterChats(state.chats, role.id)
-  const activeChatPhase =
-    chats.map((chat) => activeChatPhases[chat.id]).find(Boolean) ??
-    ((state.pendingCharacterIds ?? []).includes(role.id) ? 'sending' : null)
-  // 展开状态下由具体对话条目承接加载动画，折叠后改由角色卡给出轻量提示，避免上下重复转圈。
-  const collapsedReplyLabel =
-    !expanded && activeChatPhase ? (SIDEBAR_REPLY_LABELS[activeChatPhase] ?? '正在回复…') : null
-  function toggle(event) {
-    onToggle(role.id, event.currentTarget)
-  }
-  function create() {
-    flow.newChat(role.id)
-  }
-  function affiliation() {
-    onAffiliation(role)
-  }
-  return (
-    <section
-      className="home-role-group"
-      style={groupThemeStyle}
-      data-has-role-theme={groupThemeStyle ? 'true' : undefined}
-    >
-      <div className="home-role-header">
-        <button
-          className={'home-role' + (expanded ? ' selected' : '')}
-          aria-current={active ? 'true' : undefined}
-          aria-expanded={expanded}
-          aria-controls={listId}
-          aria-description={collapsedReplyLabel ?? undefined}
-          title={collapsedReplyLabel ?? undefined}
-          data-replying={collapsedReplyLabel ? 'true' : undefined}
-          onClick={toggle}
-        >
-          <CharacterAvatar role={role} client={client} />
-          <span className="home-role-name-wrap">
-            <span className="home-role-name">{role.name ?? role.displayName}</span>
-            {collapsedReplyLabel && (
-              <span className="home-reply-spinner home-role-reply-spinner" aria-hidden="true" />
-            )}
-          </span>
-          <ChevronRight className="home-role-chevron" size={16} aria-hidden="true" />
-        </button>
-        <Button
-          className="home-role-affiliation"
-          variant="ghost"
-          size="icon-xs"
-          data-unconfirmed={unconfirmed || undefined}
-          aria-label={
-            (unconfirmed ? '确认角色归属：' : '编辑角色：') + (role.name ?? role.displayName)
-          }
-          title={unconfirmed ? '确认角色归属' : '编辑角色'}
-          onClick={affiliation}
-        >
-          {unconfirmed ? (
-            <span className="home-role-unconfirmed-badge">待关联</span>
-          ) : (
-            <Pencil size={14} />
-          )}
-        </Button>
-      </div>
-      {/* 收起时保留列表布局供过渡使用，并立即移除内部控件的焦点与交互。 */}
-      <div
-        className="home-role-disclosure"
-        data-expanded={expanded}
-        id={listId}
-        inert={!expanded}
-        aria-hidden={!expanded}
-      >
-        <div className="home-role-disclosure-clip">
-          <div className="home-role-chats">
-            <Button variant="ghost" className="home-new-chat" onClick={create}>
-              <Plus size={14} />
-              新对话
-            </Button>
-            {chats.map((chat) => (
-              <ChatItem
-                key={chat.id}
-                chat={chat}
-                replyPhase={activeChatPhases[chat.id] ?? null}
-                preferChinese={state.settings?.display?.preferChinesePreview}
-                selected={state.target.chatId === chat.id}
-                flow={flow}
-                onDelete={onDelete}
-              />
-            ))}
-          </div>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-/** @typedef {{button: HTMLButtonElement, list: HTMLElement, nav: HTMLElement, offset: number}} RoleScrollAnchor 切换到下方分组时，记录角色卡在滚动区域内的位置。 */
-/** @param {RoleScrollAnchor} anchor 本次折叠的滚动锚点。 @returns {() => void} 中止滚动补偿并清理监听。 */
-function keepRoleInView({ button, list, nav, offset }) {
-  const controller = new AbortController()
-  const firstAction = document
-    .getElementById(button.getAttribute('aria-controls'))
-    ?.querySelector('.home-new-chat')
-  // 浏览器可能选中正在收起的旧内容作为锚点，这次过渡由新角色卡来决定滚动位置。
-  const previousAnchor = nav.style.overflowAnchor
-  nav.style.overflowAnchor = 'none'
-
-  function adjustScroll() {
-    const header = button.getBoundingClientRect()
-    const roomForAction = firstAction
-      ? firstAction.getBoundingClientRect().bottom - header.top
-      : header.height
-    const target = Math.max(0, Math.min(offset, nav.clientHeight - roomForAction))
-    const position = header.top - nav.getBoundingClientRect().top
-    nav.scrollTop += position - target
-  }
-  const observer = new ResizeObserver(adjustScroll)
-  function stop() {
-    if (controller.signal.aborted) return
-    controller.abort()
-    observer.disconnect()
-    nav.style.overflowAnchor = previousAnchor
-  }
-
-  adjustScroll()
-  const transition = list
-    .getAnimations()
-    .find((animation) => animation.transitionProperty === 'grid-template-rows')
-  if (transition) {
-    observer.observe(list)
-    void transition.finished.then(() => {
-      if (!controller.signal.aborted) adjustScroll()
-      stop()
-    }, stop)
-    for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
-      nav.addEventListener(event, stop, { passive: true, signal: controller.signal })
-  } else stop()
-  return stop
-}
-
-function CharacterGroups({
-  state,
-  activeChatPhases,
-  activeFormId,
-  flow,
-  client,
-  expandedRoleId,
-  onExpandChange,
-  onDelete,
-  onAffiliation
-}) {
-  const scrollAnchor = useRef(null)
-  useLayoutEffect(() => {
-    const anchor = scrollAnchor.current
-    scrollAnchor.current = null
-    if (anchor) return keepRoleInView(anchor)
-  }, [expandedRoleId])
-
-  function toggleRole(roleId, button) {
-    const nav = button.closest('.home-navigation')
-    const list = nav?.querySelector('.home-role-disclosure[data-expanded="true"]')
-    const closingAbove = list?.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING
-    scrollAnchor.current = closingAbove
-      ? {
-          button,
-          list,
-          nav,
-          offset: button.getBoundingClientRect().top - nav.getBoundingClientRect().top
-        }
-      : null
-    onExpandChange((current) => {
-      const resolved = current === undefined ? state.target.characterId : current
-      return resolved === roleId ? null : roleId
-    })
-  }
-
-  return state.characters.map((role) => (
-    <CharacterGroup
-      key={role.id}
-      role={role}
-      activeFormId={activeFormId}
-      state={state}
-      activeChatPhases={activeChatPhases}
-      flow={flow}
-      client={client}
-      expanded={expandedRoleId === role.id}
-      onToggle={toggleRole}
-      onDelete={onDelete}
-      onAffiliation={onAffiliation}
-    />
-  ))
-}
-function Subtitle({ state, subtitles, replayingTurn, onToggleReplay, theatre, chat }) {
-  const replaying = state.replayingLine || replayingTurn
-  if (!state.text && !replaying) return <div className="home-subtitle" />
-  let replayLabel = '回放当句对话'
-  if (replayingTurn) replayLabel = theatre ? '停止整场回放' : '停止本轮回放'
-  else if (state.replayingLine) replayLabel = '停止当句回放'
-  return (
-    <section className="home-subtitle" aria-label="当前台词">
-      <div className="subtitle-name">
-        <span>{state.name}</span>
-        {(state.canReplayLine || replaying) && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="subtitle-replay"
-            aria-label={replayLabel}
-            onClick={onToggleReplay}
-          >
-            {replaying ? <Square /> : <Volume2 />}
-          </Button>
-        )}
-      </div>
-      <div className="subtitle-body">
-        <div className="subtitle-text">
-          <PlayingSubtitle text={state.text} progress={subtitles} chat={chat} />
-        </div>
-        {state.text && state.translation && (
-          <div className="subtitle-translation">
-            <SubtitleText text={state.translation} chat={chat} />
-          </div>
-        )}
-        {state.lineReplayError && (
-          <div className="subtitle-replay-error" role="alert">
-            {state.lineReplayError}
-          </div>
-        )}
-      </div>
-    </section>
-  )
-}
-function ModelPicker({ state, flow, onConfigure, fakeConnection = null }) {
-  const hasRealModels = state.connections.some((item) => item.models.length)
-  if (!hasRealModels && !fakeConnection) return null
-  const activeFake = state.snapshot?.diagnosticConnection
-  const selection = activeFake ?? selectedModel(state)
-  const fakeModels =
-    __ENABLE_FAKE_DIAGNOSTICS__ && fakeConnection
-      ? [fakeConnection.modelId, fakeConnection.responsesModelId].filter(Boolean)
-      : []
-  function change(value) {
-    if (!value) return
-    const model = JSON.parse(value)
-    const isFake =
-      model.connectionId === fakeConnection?.connectionId && fakeModels.includes(model.modelId)
-    void flow.chooseModel(model, isFake ? model : null)
-  }
-  const options = state.connections.flatMap((connection) =>
-    connection.models.map((model) => ({
-      value: JSON.stringify({ connectionId: connection.id, modelId: model.id }),
-      label: model.id,
-      group: connection.name
-    }))
-  )
-  options.unshift(
-    ...fakeModels.map((modelId) => ({
-      value: JSON.stringify({ connectionId: fakeConnection.connectionId, modelId }),
-      label: modelId,
-      group: 'Fake 诊断服务（临时）'
-    }))
-  )
-  const hasSelectedValue = Boolean(activeFake || (hasConnection(state) && selection))
-  return (
-    <div className="home-model-picker">
-      <SelectField
-        label="对话模型"
-        options={options}
-        placeholder="选择模型"
-        value={hasSelectedValue && selection ? JSON.stringify(selection) : ''}
-        onChange={change}
-        footer={{ label: '管理模型', onAction: onConfigure }}
-      />
-    </div>
-  )
-}
-
-function buildModelControl(state, flow, onConfigure, fakeConnection = null) {
-  const hasAvailableModels =
-    state.connections.some((item) => item.models.length > 0) || Boolean(fakeConnection)
-  if (hasAvailableModels)
-    return (
-      <ModelPicker
-        state={state}
-        flow={flow}
-        onConfigure={onConfigure}
-        fakeConnection={fakeConnection}
-      />
-    )
-  if (!hasConnection(state)) {
-    return (
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        className="home-model-configure"
-        onClick={onConfigure}
-      >
-        前往配置模型
-      </Button>
-    )
-  }
-  return null
 }
 
 function findReplayTurnId(snapshot) {
@@ -549,286 +106,52 @@ function findReplayTurnId(snapshot) {
   return null
 }
 
-const replyPhaseLabels = {
-  generation: '正在生成回复…',
-  speech: '正在合成语音…',
-  presentation: '正在播放回复…'
-}
-
-function Composer({
-  identityControl,
-  onRecordingChange,
-  state,
-  flow,
-  asrReady,
-  onVoiceInstall,
-  onConfigure,
-  onSend,
-  replyVoice,
-  commandOptions,
-  diagnosticOptions,
-  scenarioProgress,
-  compact,
-  onFocus,
-  diagnosticsControl = null,
-  fakeScenarioControl = null,
-  savingFakeScenario = false,
-  fakeConnection = null
-}) {
-  const textarea = useRef(null)
-  const composer = useRef(null)
-  const configured = hasConnection(state) || Boolean(state.snapshot?.diagnosticConnection)
-  const readonly =
-    state.target.tab === 'scripted-dialogue' ||
-    Boolean(state.snapshot?.participantIssue) ||
-    !state.target.characterId
-  const active = Boolean(state.snapshot?.activeTurnId)
-  const files = flow.input().attachments
-  const conflict = flow.reasoningState().conflict
-  const canSend =
-    configured &&
-    !readonly &&
-    !state.sending &&
-    !savingFakeScenario &&
-    !flow.input().savingReplyVoice &&
-    !active &&
-    !conflict &&
-    (Boolean(state.draft.trim()) || files.items.length > 0) &&
-    files.items.every((f) => f.state === 'ready') &&
-    (!state.target.chatId || state.snapshot?.admission.canGenerate)
-  const commands = useComposerCommands({
-    state,
-    flow,
-    options: commandOptions,
-    diagnosticOptions,
-    input: textarea,
-    available: !readonly && !compact
-  })
-
-  useEffect(() => {
-    if (!textarea.current) return
-    textarea.current.style.height = 'auto'
-    textarea.current.style.height =
-      Math.min(144, Math.max(28, textarea.current.scrollHeight)) + 'px'
-  }, [state.draft, compact, textarea])
-  function change(event) {
-    flow.setDraft(event.target.value)
-    commands.show()
-  }
-  function focus() {
-    commands.show()
-    onFocus?.()
-  }
-  function submit() {
-    if (commands.mode) commands.submit()
-    else if (canSend) void onSend()
-  }
-  function keydown(event) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (commands.palette.handleKeyDown(event)) return
-    if (event.key !== 'Enter' || event.shiftKey) return
-    if (commands.mode && (event.altKey || event.ctrlKey || event.metaKey || event.repeat)) return
-    event.preventDefault()
-    submit()
-  }
-  function preserveCommandFocus(event) {
-    if (commands.mode) event.preventDefault()
-  }
-  function confirmClear() {
-    void commands.run(commands.intent)
-  }
-  function toggleReplyVoice() {
-    void replyVoice.toggle().catch((error) => {
-      if (flow.getSnapshot().target === state.target) flow.update({ problem: error.message })
-    })
-  }
-  let placeholder = '和角色说点什么…'
-  if (readonly) placeholder = '此对话仅供阅读'
-  const snapshot = state.snapshot
-  const saveFailed = snapshot?.persistence.state === 'failed'
-  const latestTurnId = snapshot?.chat.turns.at(-1)?.id
-  const execution = snapshot?.executions.find((item) => item.turnId === latestTurnId)
-  const executionProblem = execution?.problem
-  const turnProblem =
-    !state.sending && executionProblem?.code !== 'cancelled' ? executionProblem?.message : null
-  const problem =
-    state.problem ??
-    snapshot?.persistence.problem?.message ??
-    snapshot?.problem?.message ??
-    turnProblem
-  const replyStatus = execution?.state === 'running' ? replyPhaseLabels[execution.phase] : null
-  const status = state.sending ? '正在发送…' : replyStatus
-  const modelControl = readonly ? null : buildModelControl(state, flow, onConfigure, fakeConnection)
-  const canSelectCommand =
-    !commands.intent &&
-    !commands.pending &&
-    (!commands.palette.open || (commands.palette.active && !commands.palette.active.disabledReason))
-  const submitButton = active ? (
-    <Button size="icon-sm" className="home-composer-send" aria-label="停止生成" onClick={flow.stop}>
-      <Square size={16} />
-    </Button>
-  ) : (
-    <Button
-      size="icon-sm"
-      className="home-composer-send"
-      aria-label={commands.mode ? '执行命令' : '发送消息'}
-      disabled={commands.mode ? !canSelectCommand : !canSend}
-      onMouseDown={preserveCommandFocus}
-      onClick={submit}
-    >
-      <ArrowUp />
-    </Button>
-  )
-  return (
-    <div className="home-composer-group" data-compact={compact || undefined}>
-      {compact && active && (
-        <button className="story-live-status" onClick={flow.stop} title="停止生成">
-          {status ?? '正在回复…'} <Square size={12} /> 停止
-        </button>
-      )}
-      {problem && (
-        <div className="composer-problem" role="alert">
-          {problem}
-          {saveFailed && (
-            <Button size="sm" variant="outline" onClick={flow.retrySave}>
-              重试保存
-            </Button>
-          )}
-        </div>
-      )}
-      {missingModel(state) && (
-        <div className="composer-problem" role="status">
-          原模型已不可用，请重新选择模型。
-        </div>
-      )}
-      {state.recoveredDrafts?.map((item) => (
-        <details key={item.id} className="chat-recovery">
-          <summary>
-            「{item.title}」{item.edit ? '原消息已移除 · 查看编辑草稿' : '已删除 · 查看未发送草稿'}
-          </summary>
-          <p>{item.text}</p>
-          {item.files.length > 0 && <p>附件 {item.files.join('、')}</p>}
-          <Button
-            size="sm"
-            disabled={readonly || state.sending}
-            onClick={() => flow.restoreDraft(item.id)}
-          >
-            追加到当前输入框
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => flow.discardRecovery(item.id)}>
-            丢弃草稿
-          </Button>
-        </details>
-      ))}
-      {flow.input().toolConflict && (
-        <div className="composer-problem" role="alert">
-          {flow.input().toolConflict.message}
-          <Button size="sm" variant="ghost" onClick={() => flow.resolveToolConflict(false)}>
-            取消
-          </Button>
-          <Button size="sm" onClick={() => flow.resolveToolConflict(true)}>
-            确认联动
-          </Button>
-        </div>
-      )}
-      <ThinkingConflict flow={flow} />
-      {!compact && scenarioProgress}
-      {!compact && fakeScenarioControl}
-      <AttachmentList draft={files} disabled={state.sending} />
-      <div className="home-composer" ref={composer}>
-        <textarea
-          ref={textarea}
-          onFocus={focus}
-          onBlur={commands.dismiss}
-          aria-label="消息"
-          {...(commands.mode && commands.palette.inputProps)}
-          data-chat-command-escape={commands.palette.open || undefined}
-          placeholder={placeholder}
-          value={state.draft}
-          onChange={change}
-          onKeyDown={keydown}
-          disabled={readonly}
-          rows={1}
-        />
-        <CommandPalette
-          anchor={composer}
-          label={commands.diagnosticMode ? '开发者命令' : '聊天命令'}
-          palette={commands.palette}
-        />
-        <ClearChatConfirmation
-          anchor={composer}
-          intent={commands.intent}
-          changed={commands.changed}
-          pending={commands.pending}
-          onConfirm={confirmClear}
-          onCancel={commands.cancel}
-          onDismiss={commands.dismissConfirmation}
-        />
-        <div className="home-composer-toolbar">
-          <div className="home-composer-leading">
-            <AddAttachments draft={files} disabled={readonly || state.sending} />
-            <ToolMenu
-              enabled={flow.enabledTools()}
-              onChange={(names, intent) => flow.setTools(names, intent)}
-              active={active}
-              disabled={readonly || state.sending}
-            />
-            {!readonly && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="home-reply-voice"
-                aria-label="语音合成"
-                aria-pressed={replyVoice.enabled}
-                aria-description={replyVoice.hint}
-                title={replyVoice.disabledReason ?? replyVoice.hint}
-                disabled={Boolean(replyVoice.disabledReason)}
-                onClick={toggleReplyVoice}
-              >
-                <AudioLines aria-hidden="true" />
-                <span>语音</span>
-              </Button>
-            )}
-            {diagnosticsControl}
-            {identityControl}
-            {status && (
-              <span className="composer-status" role="status">
-                {status}
-              </span>
-            )}
-          </div>
-          <div className="home-composer-actions">
-            {modelControl}
-            {!readonly && <ThinkingPicker flow={flow} />}
-            {platformHost().media && (
-              <VoiceInput
-                onRecordingChange={onRecordingChange}
-                client={flow.client}
-                flow={flow}
-                disabled={readonly}
-                ready={asrReady}
-                onInstall={onVoiceInstall}
-              />
-            )}
-            {submitButton}
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 /** @param {{client: import('../../backend/client.js').BackendClient, setup: object, setupState: object, startupPending: boolean, onStartupReady: () => void}} props 应用连接、后台任务和启动封面。 @returns {import('react').ReactElement} 正式主页，历史悬浮于稳定舞台之上。 */
 export function HomePage({ client, setup, setupState, startupPending, onStartupReady }) {
   const [flow] = useState(() => new HomeFlow(client))
   const state = useSyncExternalStore(flow.subscribe, flow.getSnapshot)
   const applicationUpdate = useApplicationUpdate()
-  const [story, setStory] = useState(false)
-  const [railOpen, setRailOpen] = useState(false)
-  const [toolsOpen, setToolsOpen] = useState(false)
+  const [toolbarExpanded, setToolbarExpanded] = useState(false)
+  const mobile = useMobileLayout()
+  const [drawer, setDrawer] = useState(false)
+  const [clean, setClean] = useState(false)
+  const [mobileTools, setMobileTools] = useState(false)
+  const storyDisplay = useRef(null)
+  useEffect(() => () => storyDisplay.current?.restore(), [])
+  const [sidebarHidden, setSidebarHidden] = useState(false)
+  const collapse = useRef(null)
+  const restore = useRef(null)
+  function toggleSidebar() {
+    const hidden = mobile ? !drawer : sidebarHidden
+    const next = hidden ? collapse : restore
+    if (mobile) {
+      setMobileTools(false)
+      setDrawer(!drawer)
+    } else setSidebarHidden(!sidebarHidden)
+    requestAnimationFrame(() => next.current?.focus({ preventScroll: true }))
+  }
   const [auto, setAuto] = useState(true)
-  const [writing, setWriting] = useState(false)
+  const {
+    story,
+    railOpen,
+    setRailOpen,
+    toolsOpen,
+    setToolsOpen,
+    writing,
+    setWriting,
+    navigation,
+    rememberScroll,
+    historyTab,
+    setHistoryTab,
+    historyOpen: regularHistory,
+    setHistoryOpen,
+    expandedRoleId,
+    setExpandedRoleId,
+    stageElement,
+    changeStageLayout,
+    reading,
+    previousStageCenterRef
+  } = useHomeLayout(state.target.tab)
   const pendingStoryReply = useRef(null)
   /** @type {ReturnType<typeof useDialogNavigation<HomeDialogPage>>} */
   const { frames, open, push, replace, dismiss } = useDialogNavigation()
@@ -976,19 +299,35 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       if (flow.getSnapshot().target.chatId === activeChatId) throw error
     }
   }
-  const stageElement = useRef(null)
   const messageInput = useCallback(
     () => stageElement.current?.querySelector('.home-composer textarea'),
-    []
+    [stageElement]
   )
-  const previousStageCenter = useRef(null)
   const stagePress = useRef(null)
-  const [toolAnchor, setToolAnchor] = useState(null)
-  const [historyTab, setHistoryTab] = useState('history')
+  const [toolAnchor, setToolAnchor] = useState(() => {
+    try {
+      const point = JSON.parse(platformHost().preferences.device.getItem('toolbarAnchor'))
+      if (
+        Number.isFinite(point?.x) &&
+        Number.isFinite(point?.y) &&
+        ['vertical', 'horizontal'].includes(point.orientation)
+      )
+        return point
+    } catch {
+      /* 位置失效时从默认左下角开始。 */
+    }
+    return null
+  })
+  function rememberToolAnchor(point) {
+    setToolAnchor(point)
+    try {
+      platformHost().preferences.device.setItem('toolbarAnchor', JSON.stringify(point))
+    } catch {
+      /* 禁用本地存储时仍可拖动。 */
+    }
+  }
   const reminderRecords = state.snapshot?.chat.meta.reminders
   const reminders = useMemo(() => pendingReminders(reminderRecords), [reminderRecords])
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const [expandedRoleId, setExpandedRoleId] = useState(undefined)
   const [turnReplay, setTurnReplay] = useState(null)
   const [branchLink, setBranchLink] = useState(null)
   const [deleteTarget, setDeleting] = useState(null)
@@ -1038,7 +377,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     : !state.loading
   const [decodedBackground, setDecodedBackground] = useState(undefined)
   const backgroundId = currentBackground?.id ?? null
-  const stageCovered = Boolean(deleting || voiceInstall || (story && historyOpen))
+  const stageCovered = Boolean(deleting || voiceInstall || (story && regularHistory))
   const backgroundSuspended = Boolean(rootDialog || stageCovered)
   let stagePreview = null
   if (!stageCovered && activeDialog === 'outfits') stagePreview = galleryPreview
@@ -1065,6 +404,22 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     story,
     auto
   })
+  const mobileNormal = mobile && !story
+  const pickerOpen =
+    backgroundTarget === state.target || wardrobeTarget === state.target || !!editor?.panel
+  const sheet = useMobileSheet({
+    active: mobileNormal,
+    stageElement,
+    stage,
+    reading,
+    tab: historyTab,
+    line: stageState.lineKey,
+    chatId: state.target.chatId,
+    suspended: pickerOpen || clean
+  })
+  useMobileCamera(stage, mobile, stageState.speakerId, stageState.actors?.length === 2, story)
+  const historyOpen = mobileNormal ? sheet.snap > 0 && !pickerOpen && !clean : regularHistory
+  const lighting = useSceneLight(stage)
   const theatreStage = isTheatre
     ? resolveTheatreStageState({
         actors: theatreRoles,
@@ -1081,7 +436,6 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     backgrounds: downloadsOpen || frames.some(({ page }) => page.kind === 'outfits'),
     resources: downloadsOpen
   })
-  const downloadCount = downloads.count
   useEffect(() => {
     void flow.mount()
     return () => flow.dispose()
@@ -1174,7 +528,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     void stage.current?.saveFrame(index).catch(report)
   }
   function setPanel(panel) {
-    if (panel) setHistoryOpen(false)
+    if (panel && !mobileNormal) setHistoryOpen(false)
     // 当前服装不支持面对面时不允许停留在「朝向」页签，统一落回站位面板。
     const nextPanel = panel === 'orientation' && !theatreStage?.canFace ? 'position' : panel
     setStageEditor(
@@ -1227,17 +581,20 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function openHistoryPanel(tab) {
     setHistoryTab(tab)
     if (story) {
+      if (mobile) setRailOpen(false)
       setToolsOpen(false)
       closeWardrobe()
       stage.current?.setReadingLog(true)
     }
     setStageEditor(null)
     closeBackground()
-    setHistoryOpen(true)
+    if (mobileNormal) sheet.choose(sheet.snap || 1)
+    else setHistoryOpen(true)
   }
   function hideHistory() {
     if (story) stage.current?.setReadingLog(false)
-    setHistoryOpen(false)
+    if (mobileNormal) sheet.choose(0)
+    else setHistoryOpen(false)
   }
   function playHistoryAudio(audio, signal, onStop) {
     const controller = stage.current
@@ -1274,13 +631,14 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       })
     })
   }
-  function sendMessage() {
+  function sendMessage(onAccepted) {
     return flow.send((chatId) => {
       setScenarioPlan((plan) => {
         if (!plan || plan !== currentPlan) return plan
         return { ...plan, key: 'chat:' + chatId, sent: true }
       })
       stage.current?.stopReplay(chatId)
+      onAccepted?.()
       if (!flow.input().text) setWriting(false)
     }, diagnosticOptions !== null)
   }
@@ -1297,20 +655,20 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     }
     stage.current?.stopReplay(chatId)
   }
-  function changeStageLayout(expanded) {
-    const rect = stageElement.current.getBoundingClientRect()
-    previousStageCenter.current = rect.left + rect.width / 2
-    setStory(expanded)
-  }
-
   function enterStory() {
+    if (mobile) {
+      storyDisplay.current = requestStoryDisplay()
+      setMobileTools(false)
+      messageInput()?.blur()
+    }
     setWriting(
-      Boolean(
-        state.draft ||
-        flow.input().attachments.items.length ||
-        document.activeElement === messageInput() ||
-        document.querySelector('.home-voice-input [aria-label="取消语音输入"]')
-      )
+      !mobile &&
+        Boolean(
+          state.draft ||
+          flow.input().attachments.items.length ||
+          document.activeElement === messageInput() ||
+          document.querySelector('.home-voice-input [aria-label="取消语音输入"]')
+        )
     )
     setHistoryOpen(false)
     closeBackground()
@@ -1321,6 +679,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
 
   function exitStory() {
+    // 小米退出全屏后先恢复竖屏，再恢复地址栏。残留的编辑焦点会把地址栏误判为输入法。
+    if (mobile && document.documentElement.hasAttribute('data-miui')) messageInput()?.blur()
+    storyDisplay.current?.restore()
+    storyDisplay.current = null
+    setClean(false)
     if (!auto) stage.current?.stopReplay()
     stage.current?.player.setReplayAuto(true)
     stage.current?.setReadingLog(false)
@@ -1342,6 +705,16 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     })
   }
 
+  // 系统返回可能直接退出全屏，绕过 CloseWatcher。预先全屏和拒绝请求时仍保留剧情。
+  const handleFullscreenChange = useEffectEvent(() => {
+    if (storyDisplay.current?.acquired && !document.fullscreenElement) exitStory()
+  })
+  useEffect(() => {
+    if (!mobile || !story) return
+    document.addEventListener('fullscreenchange', handleFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  }, [mobile, story])
+
   function toggleRail() {
     setRailOpen(!railOpen)
     setToolsOpen(false)
@@ -1351,8 +724,19 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
 
   function toggleEditor() {
+    if (mobile && !editorVisible) {
+      // 手机浏览器只允许在本次触摸事件内唤起键盘。
+      flushSync(() => {
+        setRailOpen(false)
+        setToolsOpen(false)
+        setWriting(true)
+      })
+      messageInput()?.focus({ preventScroll: true })
+      return
+    }
     setWriting(!editorVisible)
     if (!editorVisible) requestAnimationFrame(() => messageInput()?.focus())
+    else if (mobile) messageInput()?.blur()
   }
 
   function openStageTools() {
@@ -1378,6 +762,12 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
 
   function advanceStory() {
+    // 长台词先在同一句内翻页，留一行衔接。原文、译文和播放时钟始终使用同一条记录。
+    const body = mobile && stageElement.current?.querySelector('.mobile-story-body')
+    if (body && stageState.waiting && body.scrollTop + body.clientHeight < body.scrollHeight - 1) {
+      body.scrollTop += Math.max(1, body.clientHeight - 22)
+      return
+    }
     stage.current?.player.advanceReplay()
   }
 
@@ -1390,7 +780,22 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       document.querySelector(':popover-open')
     )
       return
-    stagePress.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    if (
+      mobile &&
+      event.target.closest('.history-panel,.stage-wardrobe,.stage-toolbar,.mobile-grip')
+    )
+      return
+    if (mobile && stage.current) stage.current.lastModelPress = null
+    stagePress.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      dismiss:
+        mobile &&
+        (pickerOpen ||
+          document.activeElement === messageInput() ||
+          !!stageElement.current.querySelector('[data-mobile-tools]'))
+    }
   }
 
   function trackStagePress(event) {
@@ -1413,8 +818,62 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 4 &&
       !event.target.closest(storyControls) &&
       !window.getSelection()?.toString()
-    )
-      advanceStory()
+    ) {
+      if (!mobile) return advanceStory()
+      if (press.dismiss) {
+        messageInput()?.blur()
+        return
+      }
+      if (clean) return setClean(false)
+      if (story) {
+        if (event.target.closest('.story-caption')) {
+          if (manualStage) advanceStory()
+          return
+        }
+        if (writing) return setWriting(false)
+        if (railOpen) return toggleRail()
+        return setClean(true)
+      }
+      if (stage.current?.lastModelPress === press.id || event.target.closest('.home-subtitle'))
+        return
+      setMobileTools(!mobileTools)
+    }
+  }
+  function mobileReturn(target) {
+    // Android 通常由输入法消费第一次返回。若浏览器同时通知网页，先结束输入，保持当前档位。
+    if (document.documentElement.hasAttribute('data-keyboard')) {
+      const input = document.activeElement
+      if (input?.matches('textarea, input, [contenteditable="true"]')) input.blur()
+      return
+    }
+    if (drawer) return toggleSidebar()
+    if (clean) return setClean(false)
+    if (pickerOpen) {
+      closeWardrobe()
+      closeBackground()
+      setStageEditor(null)
+      return
+    }
+    if (story) {
+      if (toolsOpen) return openStageTools()
+      if (railOpen) return toggleRail()
+      if (writing) return setWriting(false)
+      return exitStory()
+    }
+    if (mobileTools) return setMobileTools(false)
+    sheet.choose(target ?? (sheet.snap === 2 ? 1 : 0))
+    return true
+  }
+  useMobileBack(
+    mobile &&
+      !rootDialog &&
+      !stageCovered &&
+      (story || clean || drawer || pickerOpen || mobileTools || historyOpen),
+    mobileReturn,
+    mobileNormal ? sheet : null
+  )
+  function onNavigationClick(event) {
+    if (event.target.closest('.home-new-chat,.home-chat-row > button:first-child')) setDrawer(false)
   }
 
   function cancelDelete() {
@@ -1605,27 +1064,33 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const activeForm = selection?.formId ?? state.draftOutfit?.formId ?? role?.defaultFormId
   // 仅单人模式随当前角色形态应用主题色；小剧场模式保持应用默认主色，避免双人切换时视觉跳变。
   const activeThemeColor = isTheatre ? null : resolveCharacterThemeColor(role, activeForm)
-  const stageThemeStyle = characterStageThemeVars(activeThemeColor)
+  const renderPortrait = useCallback((...args) => stage.current?.renderPortrait(...args), [stage])
+  const speaker = theatreRoles.find((item) => item.id === stageState.speakerId)
+  const speakerColor = resolveCharacterThemeColor(
+    speaker,
+    theatreChat?.meta.settings.characters[speaker?.id]?.formId
+  )
+  const stageThemeStyle = characterStageThemeVars(activeThemeColor, true)
   const replayingTurn = Boolean(currentReplay && !currentReplay.error)
   const manualStage =
     story && replayingTurn && !auto && !historyOpen && !rootDialog && !voiceInstall && !deleting
   const replaying = replayingTurn || stageState.replayingLine
   const liveAuto = !replaying && Boolean(state.sending || state.snapshot?.activeTurnId)
   const stageLocked = story && replaying
-  const editorVisible = writing || (!stageState.text && !state.snapshot?.activeTurnId)
+  const editorVisible = writing || (!mobile && !stageState.text && !state.snapshot?.activeTurnId)
   const storyWritable = Boolean(
     story && !isTheatre && state.target.characterId && !state.snapshot?.participantIssue
   )
-  // 仅当输入框可在展开与收起间切换时显示底部光条；空白新对话没有台词可退回，不显示收起入口。
+  // 手机在姓名行提供回复，空会话也能输入。桌面空会话直接显示编辑器。
   const storyInputHandleVisible =
     storyWritable &&
     !activeInteraction.item &&
-    (!editorVisible || Boolean(stageState.text || state.snapshot?.activeTurnId))
+    (mobile || !editorVisible || Boolean(stageState.text || state.snapshot?.activeTurnId))
   const finishStoryReply = useEffectEvent((turnId) => {
     const finished = state.snapshot?.executions.some(
       (run) => run.turnId === turnId && run.state === 'finished'
     )
-    if (!finished || replaying) return
+    if (mobile || !finished || replaying) return
     setWriting(true)
     // 展开后允许直接接话，同时保留用户在工具栏、记录或浮层中的键盘焦点。
     const frame = requestAnimationFrame(() => {
@@ -1647,38 +1112,18 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     if (storyWritable && !activeTurnId && previous && previous.chatId === activeChatId)
       return finishStoryReply(previous.turnId)
   }, [storyWritable, activeChatId, activeTurnId])
-  useLayoutEffect(() => {
-    const previous = previousStageCenter.current
-    previousStageCenter.current = null
-    if (previous === null || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const element = stageElement.current
-    const rect = element.getBoundingClientRect()
-    const offset = previous - (rect.left + rect.width / 2)
-    // 画布一次调整到目标尺寸，仅在合成层平移角色，避免每帧重建 WebGL 缓冲。
-    const timing = { duration: 220, easing: 'cubic-bezier(.2,.7,.25,1)' }
-    const movement = canvas.current.animate(
-      [{ translate: offset + 'px 0' }, { translate: '0 0' }],
-      timing
-    )
-    const fade = element.animate([{ opacity: 0.78 }, { opacity: 1 }], timing)
-    const sidebar = !story && element.parentElement.querySelector('.home-sidebar')
-    const slide =
-      sidebar &&
-      sidebar.animate(
-        [
-          { opacity: 0.3, translate: '-12px 0' },
-          { opacity: 1, translate: '0 0' }
-        ],
-        timing
-      )
-    return () => {
-      movement.cancel()
-      fade.cancel()
-      if (slide) slide.cancel()
-    }
-  }, [story, canvas])
+  useStageTransition(story, canvas, stageElement, previousStageCenterRef)
+  const desktopPanel = useHistoryMotion({
+    stageElement,
+    open: !mobile && historyOpen,
+    story: story || mobile,
+    tab: historyTab,
+    reading,
+    line: replaying ? null : stageState.lineKey,
+    chatId: state.target.chatId
+  })
   useEffect(() => {
-    if (!story) return
+    if (!story || mobile) return
     function shortcut(event) {
       if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
@@ -1720,7 +1165,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     role &&
     (!isTheatre || theatreRoles.length === 2) &&
     (!state.target.chatId || (state.snapshot?.chat && !state.snapshot.participantIssue)) &&
-    !historyOpen &&
+    (!historyOpen || mobileNormal) &&
     (!rootDialog || rootDialog === 'outfits') &&
     !voiceInstall &&
     !deleting
@@ -1755,13 +1200,16 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           ? (stageState.actors?.[theatreRoles.indexOf(role)] ?? {})
           : stageState,
         savingDraft: !state.target.chatId && state.sending,
+        previewActor: mobile
+          ? stage.current?.actors[isTheatre ? theatreRoles.indexOf(role) : 0]
+          : null,
         onChoose: chooseStageOutfit,
         onManage: openOutfits,
         onRetryModel: retryStageModel
       }
     : null
   const backgroundAvailable =
-    !historyOpen &&
+    (!historyOpen || mobileNormal) &&
     !state.loading &&
     !state.sending &&
     (!state.target.chatId || Boolean(state.snapshot))
@@ -1870,9 +1318,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     : null
   const replayTurnId = useMemo(() => findReplayTurnId(state.snapshot), [state.snapshot])
   const liveTheatreReply = isTheatre ? lastDialogueEntry(state.snapshot?.chat, now) : null
-  const theatreModelControl = theatreChat
-    ? buildModelControl(state, flow, () => openSettings())
-    : null
+  const theatreModelControl = theatreChat ? (
+    <ModelControl state={state} flow={flow} onConfigure={() => openSettings()} />
+  ) : null
   const missing = state.chats.filter(
     (chat) => chat.mode === state.target.tab && chat.participantIssue
   )
@@ -1935,6 +1383,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             onChat={(characterId) => {
               setExpandedRoleId(characterId)
               flow.newChat(characterId)
+              if (mobile) setDrawer(false)
               onDismiss()
               if (rootDialog === 'persona-picker') dismiss(frames[0].id)
             }}
@@ -1961,6 +1410,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 (currentReplay && !currentReplay.error))
             )}
             close={onDismiss}
+            onCreated={mobile ? () => setDrawer(false) : undefined}
           />
         )
       case 'settings':
@@ -2083,14 +1533,34 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       <main
         className="home-page"
         data-story={story || undefined}
+        data-sidebar-hidden={(mobile ? !drawer : sidebarHidden) || undefined}
+        data-drawer={(mobile && drawer) || undefined}
+        data-clean={(mobile && clean) || undefined}
+        data-picker={(mobile && pickerOpen) || undefined}
+        data-full={sheet.full || undefined}
+        data-writing={(mobile && story && editorVisible) || undefined}
         aria-label="数字小祥主页"
         inert={startupPending}
       >
         <Tabs value={state.target.tab} onValueChange={flow.setTab} activationMode="manual" asChild>
-          <aside className="home-sidebar">
+          <aside
+            className="home-sidebar"
+            inert={mobile && !drawer}
+            onClick={mobile ? onNavigationClick : undefined}
+          >
             <div className="home-brand">
               <img src={logo} alt="" width="40" height="40" />
               <img src={wordmark} alt="数字小祥" width="132" height="38" />
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                ref={collapse}
+                aria-label="收起侧栏"
+                title="收起侧栏"
+                onClick={toggleSidebar}
+              >
+                <PanelLeftClose />
+              </Button>
             </div>
             <TabList className="home-tabs" aria-label="对话类型">
               <Tab
@@ -2112,7 +1582,12 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 {showTheatreTabDot && <span className="home-tab-activity-dot" aria-hidden="true" />}
               </Tab>
             </TabList>
-            <nav className="home-navigation" aria-label="角色与对话">
+            <nav
+              ref={navigation}
+              onScroll={rememberScroll}
+              className="home-navigation"
+              aria-label="角色与对话"
+            >
               {state.loading && (
                 <p className="home-empty" role="status">
                   正在读取对话…
@@ -2124,6 +1599,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                     state={state}
                     activeChatPhases={activeChatPhases}
                     activeFormId={isTheatre ? null : activeForm}
+                    renderPortrait={renderPortrait}
+                    retryPortrait={Boolean(
+                      platformHost().resourceCache && stageState.modelsSettled
+                    )}
                     flow={flow}
                     client={client}
                     expandedRoleId={activeExpandedRoleId}
@@ -2187,6 +1666,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 onDismiss={flow.dismiss}
                 onSettings={openSettings}
               />
+              <div className="home-sidebar-tasks">
+                <DownloadButton downloads={downloads} onClick={showDownloads} />
+                <UpdateButton
+                  update={applicationUpdate.update}
+                  onClick={() => openSettings('application', 'update')}
+                />
+              </div>
               <div className="home-sidebar-actions">
                 <Button
                   variant="ghost"
@@ -2197,57 +1683,77 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   <Users size={16} />
                   角色管理
                 </Button>
-                <div className="home-sidebar-action-row">
-                  <Button
-                    variant="ghost"
-                    className="home-settings"
-                    aria-haspopup="dialog"
-                    onClick={() => openSettings()}
-                  >
-                    <Settings size={16} />
-                    设置
-                  </Button>
-                  <UpdateButton
-                    update={applicationUpdate.update}
-                    onClick={() => openSettings('application', 'update')}
-                  />
-                  {downloadCount > 0 && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="home-downloads"
-                      aria-label="下载中心"
-                      title={'下载中心（' + downloadCount + ' 个待处理任务）'}
-                      aria-haspopup="dialog"
-                      aria-description={downloadCount + ' 个待处理任务'}
-                      onClick={showDownloads}
-                    >
-                      <Download size={16} />
-                      <span className="home-download-count" aria-hidden="true">
-                        {downloadCount}
-                      </span>
-                    </Button>
-                  )}
-                </div>
+                <Button
+                  variant="ghost"
+                  className="home-settings"
+                  aria-haspopup="dialog"
+                  onClick={() => openSettings(mobile ? 'directory' : 'connections')}
+                >
+                  <Settings size={16} />
+                  设置
+                </Button>
               </div>
             </div>
           </aside>
         </Tabs>
+        {mobileNormal && (
+          <button
+            aria-label="关闭对话列表"
+            className="mobile-shade"
+            disabled={!drawer}
+            onClick={toggleSidebar}
+          />
+        )}
         <section
           className="home-stage"
-          onPointerDownCapture={manualStage ? startStagePress : undefined}
-          onPointerMoveCapture={manualStage ? trackStagePress : undefined}
+          inert={mobile && drawer}
+          onPointerDownCapture={manualStage || mobile ? startStagePress : undefined}
+          onPointerMoveCapture={manualStage || mobile ? trackStagePress : undefined}
           onPointerCancelCapture={() => {
             stagePress.current = null
           }}
-          onClick={manualStage ? clickStoryStage : undefined}
+          onClick={manualStage || mobile ? clickStoryStage : undefined}
           aria-label="角色舞台"
           ref={stageElement}
           tabIndex={-1}
           style={story ? undefined : stageThemeStyle}
           data-has-role-theme={!story && stageThemeStyle ? 'true' : undefined}
         >
+          {mobileNormal && (
+            <>
+              <div className="mobile-actions">
+                {sheet.full && <StageMuteButton sound={sound} />}
+                <button className="mobile-story" onClick={enterStory}>
+                  <Clapperboard size={17} />
+                  剧情
+                </button>
+              </div>
+              <button type="button" className="mobile-grip" {...sheet.handle}>
+                <span />
+              </button>
+            </>
+          )}
+          {mobile && story && (
+            <div className="mobile-rotate">
+              横屏观看剧情<button onClick={exitStory}>退出</button>
+            </div>
+          )}
+          {!story && (mobile ? !drawer : sidebarHidden) && (
+            <Button
+              variant="ghost"
+              size="icon"
+              ref={restore}
+              className="sidebar-restore"
+              aria-label="展开侧栏"
+              title="展开侧栏"
+              onClick={toggleSidebar}
+            >
+              <PanelLeftOpen />
+            </Button>
+          )}
+          <LaboratoryOverlays stage={stage} />
           <StageBackdrop
+            onLight={lighting.setScene}
             story={story}
             client={client}
             asset={backgroundKnown ? (currentBackground ?? null) : undefined}
@@ -2255,6 +1761,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           />
           {stagePreview !== null && (
             <StageBackgroundPreview
+              onLight={lighting.setPreview}
               key={frames.at(-1)?.id ?? 'picker'}
               story={story}
               client={client}
@@ -2266,7 +1773,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             ref={canvas}
             data-stage-state={stageState.loading ? 'loading' : 'ready'}
           />
-          <div className={stageState.text ? 'stage-scrim active' : 'stage-scrim'} />
+          <div
+            style={{ '--dim-opacity': lighting.dim }}
+            className={stageState.text ? 'stage-scrim active' : 'stage-scrim'}
+          />
           {stageState.loading && !stageState.hasModel && (
             <div className="home-stage-status" role="status">
               正在加载…
@@ -2339,13 +1849,20 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               }
             />
           )}
-          {(!story || toolsOpen) && (
+          {(story ? toolsOpen : !mobile || pickerOpen || (mobileTools && !sheet.full)) && (
             <StageToolbar
               sound={sound}
               key={story ? 'story' : 'normal'}
               story={story}
+              mobile={mobile}
+              onHide={() => {
+                setMobileTools(false)
+                setClean(true)
+              }}
+              expanded={mobile || toolbarExpanded}
+              setExpanded={mobile ? setMobileTools : setToolbarExpanded}
               initialAnchor={story ? null : toolAnchor}
-              onPlace={setToolAnchor}
+              onPlace={rememberToolAnchor}
               locked={stageLocked}
               onExpand={enterStory}
               onRestorePickerFocus={restorePickerFocus}
@@ -2376,9 +1893,16 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 chat={subtitleChat}
                 manual={replayingTurn && !auto}
                 advance={advanceStory}
+                mobile={mobile}
+                mobileReply={mobile && storyInputHandleVisible ? toggleEditor : undefined}
+                writing={mobile && editorVisible}
+                draft={Boolean(state.draft)}
               />
             ) : (
               <Subtitle
+                docked={historyOpen}
+                pending={state.snapshot?.synthesizingLines?.includes(stageState.lineId)}
+                speakerColor={speakerColor}
                 subtitles={subtitles}
                 state={stageState}
                 chat={subtitleChat}
@@ -2406,14 +1930,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 canGenerate={
                   hasConnection(state) &&
                   state.snapshot.admission.canGenerate &&
+                  !flow.input().savingModel &&
                   !flow.reasoningState().conflict
                 }
-                modelControl={
-                  <>
-                    {theatreModelControl}
-                    <ThinkingPicker flow={flow} />
-                  </>
-                }
+                modelControl={theatreModelControl}
                 cancel={() => setReplaceTarget(null)}
                 configure={() => setupTheatre(theatreChat)}
                 replay={() => playHistoryTurn(replayTurnId)}
@@ -2426,7 +1946,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 <InteractionCards active={activeInteraction} client={client} now={now} />
               ) : (
                 <Composer
+                  mobile={mobile}
+                  keepKeyboard={sheet.full}
                   onRecordingChange={onRecordingChange}
+                  story={story}
                   compact={story && !editorVisible}
                   onFocus={story ? () => setWriting(true) : undefined}
                   identityControl={
@@ -2504,7 +2027,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 />
               ))}
           </div>
-          {storyInputHandleVisible && (
+          {!mobile && storyInputHandleVisible && (
             <button
               type="button"
               className="story-input-handle"
@@ -2532,52 +2055,58 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               onReplayTurn={replayFromStoryLog}
             />
           )}
-          {!story &&
-            (historyOpen ? (
-              <HistoryPanel
-                sound={sound}
-                tab={historyTab}
-                setTab={setHistoryTab}
-                reminders={reminders}
-                showModelThinking={
-                  !!state.settings?.display && state.settings.display.showModelThinking !== false
-                }
-                key={state.target.chatId ?? 'blank'}
-                onConflict={flow.acceptConflict}
-                trackEdit={flow.trackEdit}
-                snapshot={state.snapshot}
-                characters={state.characters}
-                now={now}
-                client={client}
-                onBranch={openBranch}
-                returnFromBranch={branchLink?.id === state.target.chatId ? returnFromBranch : null}
-                onClose={hideHistory}
-                onPlayAudio={playHistoryAudio}
-                onPlayTurn={playHistoryTurn}
-                turnReplay={currentReplay}
-                diagnostics={
-                  diagState?.enabled
-                    ? {
-                        showSummary: Boolean(diagState.showUsageSummary),
-                        runs: chatDiag.runs,
-                        onInspect: openDiagnosticsViewer
-                      }
-                    : null
-                }
-              />
-            ) : (
-              <>
-                {reminders.length > 0 && (
-                  <Button
-                    variant="ghost"
-                    className="history-handle reminder-handle"
-                    aria-label={`查看提醒（${reminders.length}）`}
-                    title="查看提醒"
-                    onClick={showReminders}
-                  >
-                    <ReminderBell count={reminders.length} />
-                  </Button>
-                )}
+          {(mobile ? sheet.present : desktopPanel) && (
+            <HistoryPanel
+              mobile={mobile}
+              closing={!historyOpen}
+              playingKey={stageState.lineKey}
+              signal={subtitles.signal}
+              reading={reading}
+              sound={sound}
+              tab={historyTab}
+              setTab={setHistoryTab}
+              reminders={reminders}
+              showModelThinking={
+                !!state.settings?.display && state.settings.display.showModelThinking !== false
+              }
+              key={state.target.chatId ?? 'blank'}
+              onConflict={flow.acceptConflict}
+              trackEdit={flow.trackEdit}
+              snapshot={state.snapshot}
+              characters={state.characters}
+              now={now}
+              client={client}
+              onBranch={openBranch}
+              returnFromBranch={branchLink?.id === state.target.chatId ? returnFromBranch : null}
+              onClose={hideHistory}
+              onPlayAudio={playHistoryAudio}
+              onPlayTurn={playHistoryTurn}
+              turnReplay={currentReplay}
+              diagnostics={
+                diagState?.enabled
+                  ? {
+                      showSummary: Boolean(diagState.showUsageSummary),
+                      runs: chatDiag.runs,
+                      onInspect: openDiagnosticsViewer
+                    }
+                  : null
+              }
+            />
+          )}
+          {!story && !historyOpen && (
+            <>
+              {reminders.length > 0 && (
+                <Button
+                  variant="ghost"
+                  className="history-handle reminder-handle"
+                  aria-label={`查看提醒（${reminders.length}）`}
+                  title="查看提醒"
+                  onClick={showReminders}
+                >
+                  <ReminderBell count={reminders.length} />
+                </Button>
+              )}
+              {!mobile && (
                 <Button
                   className="history-handle"
                   variant="ghost"
@@ -2586,8 +2115,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 >
                   <ChevronLeft />
                 </Button>
-              </>
-            ))}
+              )}
+            </>
+          )}
         </section>
         {deleting && (
           <DeleteDialog

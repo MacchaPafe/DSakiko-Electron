@@ -1,3 +1,4 @@
+import { sampleBackdrop } from './scene-light.js'
 import { describeDownload } from './download-presentation.js'
 import { withTemporaryDraft } from '@/backend/temporary-draft.js'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -145,7 +146,13 @@ function BackdropLayer({ client, assetId, story, preview, pending, onReady }) {
     const stillCurrent = () => image.isConnected && image.src === src
     void image.decode().then(
       () => {
-        if (stillCurrent()) onReady(assetId)
+        if (stillCurrent()) {
+          const light = sampleBackdrop(
+            image,
+            url === defaultBackgroundUrl ? defaultBackgroundUrl : assetId
+          )
+          onReady(assetId, light)
+        }
       },
       () => {
         if (stillCurrent()) imageFailed()
@@ -164,6 +171,7 @@ function BackdropLayer({ client, assetId, story, preview, pending, onReady }) {
       ) : (
         <img
           className="stage-backdrop"
+          crossOrigin={/^https?:/i.test(url) ? 'anonymous' : undefined}
           data-builtin-background={url === defaultBackgroundUrl || undefined}
           src={url}
           onError={imageFailed}
@@ -176,12 +184,17 @@ function BackdropLayer({ client, assetId, story, preview, pending, onReady }) {
 }
 
 /**
- * @param {{client: import('../../backend/client.js').BackendClient, asset?: AssetRef|null, story: boolean, preview?: boolean, onStartupReady?: (id: string|null) => void}} props 等待对话时背景为 undefined，内置背景为 null。
+ * @param {{client: import('../../backend/client.js').BackendClient, asset?: AssetRef|null, story: boolean, preview?: boolean, onLight?: Function, onStartupReady?: (id: string|null) => void}} props 等待对话时背景为 undefined，内置背景为 null。
  * @returns {import('react').ReactElement} 位于透明角色画布下方的背景层。
  */
-export function StageBackdrop({ client, asset, story, preview = false, onStartupReady }) {
+export function StageBackdrop({ client, asset, story, preview = false, onStartupReady, onLight }) {
   const assetId = asset === undefined ? undefined : (asset?.id ?? null)
   const [shownId, setShownId] = useState(undefined)
+  function ready(id, light) {
+    setShownId(id)
+    onLight?.(light)
+  }
+  useEffect(() => () => onLight?.(null), [onLight])
   const layers = shownId === undefined ? [] : [shownId]
   if (assetId !== undefined && assetId !== shownId) layers.push(assetId)
   useEffect(() => {
@@ -198,7 +211,7 @@ export function StageBackdrop({ client, asset, story, preview = false, onStartup
         story={story}
         preview={preview}
         pending={id !== shownId}
-        onReady={setShownId}
+        onReady={ready}
       />
     )
   }
@@ -230,6 +243,7 @@ function StoryBackdrop({ url, onError }) {
       {framed && <img className="story-fill" src={url} alt="" draggable={false} />}
       <img
         className="story-picture"
+        crossOrigin={/^https?:/i.test(url) ? 'anonymous' : undefined}
         ref={image}
         src={url}
         onLoad={measure}
@@ -245,8 +259,16 @@ function StoryBackdrop({ url, onError }) {
  * @param {{client: import('../../backend/client.js').BackendClient, candidate?: BackgroundOption, story: boolean}} props 待预览的背景。经过缩略图间隙时不传候选，保留已显示的图。
  * @returns {import('react').ReactElement} 覆盖在对话背景上的临时预览。
  */
-export function StageBackgroundPreview({ client, candidate, story }) {
-  return <StageBackdrop client={client} asset={candidate?.asset} story={story} preview />
+export function StageBackgroundPreview({ client, candidate, story, onLight }) {
+  return (
+    <StageBackdrop
+      client={client}
+      onLight={onLight}
+      asset={candidate?.asset}
+      story={story}
+      preview
+    />
+  )
 }
 
 function GalleryPicture({ client, item }) {
@@ -367,6 +389,7 @@ function navigateGrid(event) {
 
 /** @param {object} props 当前舞台、图库和浮窗操作。 @returns {import('react').ReactElement} 已下载背景的快捷面板。 */
 export function BackgroundPicker({
+  mobile,
   client,
   current,
   panelRef,
@@ -380,7 +403,15 @@ export function BackgroundPicker({
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
-  const preview = useBackgroundPreview(onPreview, !suspended && !saving, current, query)
+  const preview = useBackgroundPreview(onPreview, !mobile && !suspended && !saving, current, query)
+  const [choice, setChoice] = useState(null)
+  const candidate =
+    mobile && !suspended && choice && choice.asset?.id !== current?.id ? choice : null
+  useLayoutEffect(() => {
+    if (!candidate) return
+    onPreview(candidate)
+    return () => onPreview(null)
+  }, [candidate, onPreview])
   const manageButton = useRef(null)
   const wasSuspended = useRef(false)
   const initialFocusDone = useRef(false)
@@ -424,7 +455,7 @@ export function BackgroundPicker({
     onManage()
   }
   function tile(item) {
-    const active = current?.id === item.asset?.id
+    const active = candidate ? candidate === item : current?.id === item.asset?.id
     return (
       <button
         key={item.asset?.id ?? item.key}
@@ -437,7 +468,7 @@ export function BackgroundPicker({
         onPointerLeave={() => preview.leave(item, 'pointer')}
         onFocus={() => preview.start(item, 'focus')}
         onBlur={() => preview.leave(item, 'focus')}
-        onClick={(event) => void apply(item.asset, event.detail === 0)}
+        onClick={(event) => (mobile ? setChoice(item) : void apply(item.asset, event.detail === 0))}
       >
         <Thumbnail client={client} item={item} />
         <span className="background-caption">
@@ -492,6 +523,16 @@ export function BackgroundPicker({
           管理背景
           <ChevronRight size={14} />
         </Button>
+        {candidate && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={saving}
+            onClick={() => void apply(candidate.asset, false)}
+          >
+            应用背景
+          </Button>
+        )}
       </footer>
     </section>
   )

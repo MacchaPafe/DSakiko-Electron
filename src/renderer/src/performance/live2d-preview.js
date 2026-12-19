@@ -1,9 +1,12 @@
 import { modelSource } from './model-source.js'
 import { optionalPlatform } from '../host/platform.js'
-import { Application, RenderTexture } from 'pixi.js'
+import { Application, RenderTexture, Filter } from 'pixi.js'
 import { displayRuntime } from './cubism/runtime.js'
 import { createRuntimeAdapter } from './live2d-adapter.js'
 import { defaultStageLayout } from './stage-layout.js'
+import { qualityValues, stageQuality } from './stage-quality.js'
+import { stageLightShader } from './stage-light-shader.js'
+import { portraitVersion, selectPortraitExpression } from './portrait-expression.js'
 
 /** @typedef {import('../../../shared/contracts/presentation.js').ModelBounds} ModelBounds */
 class BoundsError extends Error {}
@@ -99,6 +102,56 @@ function measureModel(app, adapter, fullMeasurement) {
   }
 }
 
+// 只保留头肩区域。V3 全身和 V2 半身使用相同的归一化脸部比例，两个横幅共用透明图。
+function portraitFrame(app, model, bounds, version) {
+  const unit = bounds.height / (version === 'v3' ? 2.1 : 1)
+  const size = Math.ceil(400 * Math.min(2, window.devicePixelRatio || 1))
+  const scale = size / unit
+  const texture = RenderTexture.create({
+    width: size,
+    height: Math.round(size * 0.66),
+    resolution: 1
+  })
+  try {
+    model.scale.set(scale)
+    model.position.set(size / 2 - (bounds.left + bounds.width / 2) * scale, -bounds.top * scale)
+    model.update(1000 / 60)
+    app.renderer.render(model, { renderTexture: texture })
+    const frame = app.renderer.extract.canvas(texture)
+    // 自定义模型的预存边界可能失准。避免将完全透明的裁切缓存为有效肖像。
+    const pixels = frame.getContext('2d').getImageData(0, 0, frame.width, frame.height).data
+    // 身体中心会被伸出的手臂和裙摆拉偏。只用头部高度内的可见像素估算横轴。
+    let sum = 0
+    let weight = 0
+    for (let y = Math.floor(size * 0.09); y < size * 0.28; y += 2) {
+      for (let x = 0; x < size; x += 2) {
+        const alpha = pixels[(y * size + x) * 4 + 3]
+        sum += x * alpha
+        weight += alpha
+      }
+    }
+    if (!weight) throw new BoundsError('肖像没有可见内容')
+    const offset = Math.round(size / 2 - sum / weight)
+    if (Math.abs(offset) > 1) {
+      const context = frame.getContext('2d')
+      context.globalCompositeOperation = 'copy'
+      context.drawImage(frame, offset, 0)
+    }
+    return new Promise((resolve, reject) =>
+      frame.toBlob(
+        (blob) => {
+          if (blob) resolve(blob)
+          else reject(new Error('肖像编码失败'))
+        },
+        'image/webp',
+        0.94
+      )
+    )
+  } finally {
+    texture.destroy(true)
+  }
+}
+
 /** 引导流程共用的真实模型画布；不创建聊天、不调度语音。 */
 export class Live2DPreview {
   /**
@@ -126,25 +179,34 @@ export class Live2DPreview {
     this.zoom = 1
     this.stageLayout = null
     this.ownsApp = !sharedApp
+    const quality = stageQuality()
+    this.quality = qualityValues(quality.getSnapshot())
     this.app =
       sharedApp ??
       new Application({
         backgroundAlpha: 0,
-        antialias: true,
+        antialias: quality.startupAntialias,
         // 正式舞台由 CSS 铺满，避免 Pixi 的行内尺寸滞后于舞台布局。
         autoDensity: !stage,
-        resolution: Math.min(window.devicePixelRatio || 1, 2),
+        resolution: this.renderResolution(),
         autoStart: false
       })
     if (this.ownsApp) {
-      this.app.ticker.maxFPS = 60
+      this.app.ticker.maxFPS = this.quality.fps
+      this.stopQuality = quality.subscribe(() => {
+        this.quality = qualityValues(quality.getSnapshot())
+        this.applyFrameRate()
+        this.fit()
+      })
+      window.addEventListener('resize', this.onDisplayChange)
       this.app.view.setAttribute('aria-label', 'Live2D 角色预览')
       element.appendChild(this.app.view)
     }
     this.resize = new ResizeObserver(() => this.fit())
     this.resize.observe(element)
     if (framingElement !== element) this.resize.observe(framingElement)
-    this.updateModel = () => this.model?.update(Math.min(this.app.ticker.deltaMS, 50))
+    // Pixi 的 deltaMS 默认已截断至 100 ms。再次限制为 50 ms 会让 15 FPS 待机慢放。
+    this.updateModel = () => this.model?.update(this.app.ticker.deltaMS)
     this.app.ticker.add(this.updateModel)
     this.pointer = (event) => this.lookAt(event.clientX, event.clientY)
     this.leave = (event) => {
@@ -162,19 +224,21 @@ export class Live2DPreview {
    * @param {string} url 受控模型 URL。
    * @param {() => boolean} current 是否仍属于当前选择。
    * @param {AbortSignal} signal 页面取消信号。
-   * @param {{cacheKey?: string, bounds?: ModelBounds, manifest?: import("../../../shared/contracts/assets.js").ModelManifest, stageDirection?:string, getLayout?: (version: string) => object}} [options] 已测构图与新实例的舞台视角。
+   * @param {{portrait?:(image:Promise<Blob>)=>void,cacheKey?: string, bounds?: ModelBounds, manifest?: import("../../../shared/contracts/assets.js").ModelManifest, stageDirection?:string, getLayout?: (version: string) => object}} [options] 已测构图与新实例的舞台视角。
    * @returns {Promise<boolean>} 候选首帧绘制成功并接管画布时返回 true。
    */
   async show(url, current, signal, options = {}) {
     const { manifest } = options
     const cache = optionalPlatform()?.resourceCache
-    const source = await modelSource(cache, manifest, url, signal)
+    const cacheOnly = Boolean(options.portrait && cache)
+    const source = await modelSource(cache, manifest, url, signal, cacheOnly)
+    if (cacheOnly && !source) return false
     let attached = false
     try {
       attached = await this.loadModel(url, current, signal, options, source)
       return attached
     } catch (error) {
-      if (signal.aborted || !current() || this.destroyed) throw error
+      if (cacheOnly || signal.aborted || !current() || this.destroyed) throw error
       if (error instanceof BoundsError) {
         // 更新过程已改变动作和物理状态，须在全新实例上退回原来的完整绘制。
         source?.close()
@@ -191,6 +255,21 @@ export class Live2DPreview {
     }
   }
 
+  /** @param {string} url 本次肖像专用的租约。 @param {AbortSignal} signal 可见行的生命周期。
+   * @param {object} options 候选模型定位信息。 @returns {Promise<{image:Blob, version:string}|undefined>} 离屏透明肖像及生成版本。
+   */
+  async renderPortrait(url, signal, options) {
+    // Cubism 的着色器依赖 WebGL 上下文。共用绘制器，但单独创建模型和离屏纹理，不切换舞台实例。
+    let frame
+    const capture = (image) => {
+      frame = image
+    }
+    await this.show(url, () => !signal.aborted && !this.destroyed, signal, {
+      ...options,
+      portrait: capture
+    })
+    if (frame) return { image: await frame, version: portraitVersion }
+  }
   async loadModel(url, current, signal, options, source, fullMeasurement = false) {
     const { cacheKey, bounds, manifest, stageDirection, getLayout = defaultStageLayout } = options
     let json
@@ -208,9 +287,10 @@ export class Live2DPreview {
       .find((motion) => /idle.*_C\.(motion3\.json|mtn)$/i.test(motion.File ?? motion.file ?? ''))
     // 原始包把所有表情动作放在 Default 中；预览只能循环正面待机，不能随机抽到生气或说话动作。
     const idleGroup = 'WelcomeIdle'
-    const available = this.stage ? { ...motions } : {}
+    const onStage = this.stage && !options.portrait
+    const available = onStage ? { ...motions } : {}
     available[idleGroup] = idle ? [idle] : []
-    if (this.stage) {
+    if (onStage) {
       // 部分 Python 模型只在完整索引中声明动作；SDK 仍需通过组和下标播放。
       const indexed = json.DSakiko?.MotionAssets
       if (Array.isArray(indexed)) available.StageIndexed = indexed
@@ -275,26 +355,17 @@ export class Live2DPreview {
         if (!model.destroyed) model.destroy({ texture: true, baseTexture: true })
         return false
       }
-      adapter = createRuntimeAdapter(
-        model,
-        version,
-        this.stage ? () => !this.holdDialoguePose : null
-      )
+      adapter = createRuntimeAdapter(model, version, onStage ? () => !this.holdDialoguePose : null)
       adapter.setSpeechActive(false)
       // 待机动作可选；动作文件损坏时仍应能显示模型的默认姿态。
-      if (!this.holdDialoguePose && available[initialIdle]?.length)
+      const held = Boolean(onStage && this.holdDialoguePose)
+      if (!held && available[initialIdle]?.length)
         await Promise.race([model.motion(initialIdle, 0, 1).catch(() => false), interrupted])
       if (!current() || this.destroyed) {
         adapter.destroy()
         return false
       }
-      const key =
-        cacheKey &&
-        JSON.stringify([
-          manifest?.revision ?? cacheKey,
-          initialIdle,
-          Boolean(this.holdDialoguePose)
-        ])
+      const key = cacheKey && JSON.stringify([manifest?.revision ?? cacheKey, initialIdle, held])
       const cached = boundsCache().get(key)
       let measured = validBounds(bounds) ? bounds : cached
       if (!validBounds(measured)) {
@@ -305,6 +376,24 @@ export class Live2DPreview {
           throw new BoundsError(error.message, { cause: error })
         }
         if (key) rememberBounds(key, measured)
+      }
+      if (options.portrait) {
+        // 独立候选实例从未加入舞台，构图和表情不会回写到正在播放的角色。
+        const portraitExpression = selectPortraitExpression(json)
+        if (portraitExpression) {
+          await Promise.race([
+            adapter.applyInstantExpression(portraitExpression, current).catch(() => false),
+            interrupted
+          ])
+          if (!current() || this.destroyed) {
+            adapter.destroy()
+            return false
+          }
+        }
+        adapter.preparePortraitPose(portraitExpression)
+        options.portrait(portraitFrame(this.app, model, measured, version))
+        adapter.destroy()
+        return true
       }
       this.replaceModel({
         model,
@@ -325,6 +414,54 @@ export class Live2DPreview {
     }
   }
 
+  applyTint() {
+    const internal = this.model?.internalModel
+    if (!internal || !this.tint) return
+    if (internal.renderer?.setModelColor) internal.renderer.setModelColor(...this.tint, 1)
+    else internal.coreModel?.drawParamWebGL?.setBaseColor?.(...this.tint, 1)
+  }
+
+  // 两名演员共用同一个输出画布，方向光只合成一次。肖像在独立纹理中绘制。
+  setDirection(value) {
+    if (!this.ownsApp || !this.stage) return
+    const { renderer, stage } = this.app
+    if (Math.abs(value) < 0.001 || renderer.width * renderer.height > 6000000 || !this.model) {
+      if (this.lightFilter) {
+        stage.filters = null
+        stage.filterArea = null
+        this.lightFilter.destroy()
+        this.lightFilter = null
+        renderer.filter.emptyPool()
+      }
+      return
+    }
+    if (!this.lightFilter) {
+      this.lightFilter = new Filter(undefined, stageLightShader, { side: value })
+      this.lightFilter.resolution = renderer.resolution
+      stage.filterArea = this.app.screen
+      stage.filters = [this.lightFilter]
+    }
+    this.lightFilter.uniforms.side = value
+  }
+
+  setSceneLight(light) {
+    cancelAnimationFrame(this.lightFrame)
+    const from = this.tint ?? [1, 1, 1]
+    const startDirection = this.direction ?? 0
+    const target = light.tint
+    const started = performance.now()
+    const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320
+    const step = (now) => {
+      const t = duration ? Math.min(1, Math.max(0, (now - started) / duration)) : 1
+      this.tint = target.map((value, i) => from[i] + (value - from[i]) * t)
+      this.direction = startDirection + (light.direction - startDirection) * t
+      this.setDirection(this.direction)
+      this.applyTint()
+      if (t < 1) this.lightFrame = requestAnimationFrame(step)
+    }
+    step(started)
+  }
+
   replaceModel(next) {
     const previous = {
       model: this.model,
@@ -338,6 +475,7 @@ export class Live2DPreview {
     Object.assign(this, next)
     try {
       this.app.stage.addChild(next.model)
+      this.applyTint()
       this.fit()
       next.model.update(1000 / 60)
       this.app.render()
@@ -377,18 +515,70 @@ export class Live2DPreview {
     manager.groups.idle = entry ? group : 'StageSilentIdle'
   }
 
+  // 只有画布所有者改共享的 ticker 和缓冲区。浏览器缩放、跨显示器移动也可能改变像素比。
+  onDisplayChange = () => this.fit()
+
+  renderResolution() {
+    return Math.min(window.devicePixelRatio || 1, this.quality.resolution)
+  }
+
+  setIdle(idle) {
+    if (this.idle === idle) return
+    this.idle = idle
+    this.applyFrameRate()
+  }
+
+  applyFrameRate() {
+    const { fps, idleFps } = this.quality
+    this.app.ticker.maxFPS = this.idle && idleFps ? Math.min(fps, idleFps) : fps
+  }
+
   fit() {
     if (this.destroyed) return
     const bufferWidth = Math.max(1, this.element.clientWidth)
     const bufferHeight = Math.max(1, this.element.clientHeight)
     // 引导分栏变宽时沿用已分配的画布，避免逐帧重设高分屏的渲染缓冲区。
-    if (this.app.screen.width !== bufferWidth || this.app.screen.height !== bufferHeight)
-      this.app.renderer.resize(bufferWidth, bufferHeight)
+    if (this.ownsApp) {
+      const renderer = this.app.renderer
+      const resolution = this.renderResolution()
+      const changed = renderer.resolution !== resolution
+      if (changed) {
+        this.setDirection(0)
+        renderer.resolution = resolution
+      }
+      // 1.5 倍下奇数宽度会取整到物理像素，比较逻辑尺寸会导致反复分配缓冲区。
+      if (
+        changed ||
+        renderer.width !== Math.round(bufferWidth * resolution) ||
+        renderer.height !== Math.round(bufferHeight * resolution)
+      ) {
+        renderer.resize(bufferWidth, bufferHeight)
+      }
+    }
+    if (this.direction) this.setDirection(this.direction)
     if (!this.model || !this.bounds) return
     const width =
       this.framingElement === this.element
         ? bufferWidth
         : this.framingElement.getBoundingClientRect().width
+    if (this.stage && this.mobileFrame) {
+      const frame = this.mobileFrame({
+        width,
+        height: bufferHeight,
+        bounds: this.bounds,
+        layout: this.stageLayout ?? defaultStageLayout(this.adapter?.version),
+        slot: this.stageSlot ?? 0,
+        version: this.adapter?.version,
+        zoom: this.zoom
+      })
+      this.layoutScale = frame.scale
+      this.model.scale.set(frame.modelScale)
+      this.model.position.set(
+        frame.x - (this.bounds.left + this.bounds.width / 2) * frame.modelScale,
+        frame.y - this.bounds.top * frame.modelScale
+      )
+      return
+    }
     const layoutScale = Math.min(Math.max(1, width) / this.getReferenceWidth(), bufferHeight / 1024)
     this.layoutScale = layoutScale
     const modelHeight = this.stage ? 1024 * (this.stageLayout?.scale ?? 1) : 1472
@@ -412,7 +602,9 @@ export class Live2DPreview {
     if (!this.tracking || !this.model || !this.visible) return
     const rect = this.framingElement.getBoundingClientRect()
     const eyeX = rect.left + rect.width / 2
-    const eyeY = rect.top + 300 * this.layoutScale
+    const eyeY =
+      rect.top +
+      (300 * this.layoutScale * rect.height) / Math.max(1, this.framingElement.clientHeight)
     const horizontal = Math.max(-0.55, Math.min(0.55, (x - eyeX) / (rect.width * 0.9)))
     const vertical = Math.max(-0.4, Math.min(0.4, (eyeY - y) / (rect.height * 0.8)))
     // model.focus 会把小位移归一化成满幅转头；直接给 FocusController 保留距离感。
@@ -441,6 +633,7 @@ export class Live2DPreview {
 
   /** @returns {void} 释放当前角色独占纹理；切换不累积后台模型。 */
   clear() {
+    this.setDirection(0)
     this.adapter?.destroy()
     this.adapter = null
     this.model = null
@@ -451,6 +644,9 @@ export class Live2DPreview {
   /** @returns {void} 销毁画布和全部窗口监听。 */
   destroy() {
     this.destroyed = true
+    cancelAnimationFrame(this.lightFrame)
+    this.stopQuality?.()
+    window.removeEventListener('resize', this.onDisplayChange)
     this.resize.disconnect()
     window.removeEventListener('pointermove', this.pointer)
     window.removeEventListener('pointerout', this.leave)

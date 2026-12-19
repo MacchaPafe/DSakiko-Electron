@@ -1,6 +1,49 @@
 /** @typedef {{left: number, top: number, width: number, height: number}} StageRect 舞台局部坐标中的矩形。 */
 const gap = 8
 /** @typedef {{width: number, height: number, gripX: number, gripY: number}} ToolbarSize 工具栏尺寸及手柄中心相对工具栏的位置。 */
+/**
+ * @typedef {{x:number,y:number,orientation:'vertical'|'horizontal',reverse:boolean}} ToolAnchor 舞台内开关中心的相对坐标及展开方向。
+ * @param {ToolAnchor|null} saved 上次松手位置。
+ * @param {StageRect} stage 舞台可用范围，顶部预留原生按钮。
+ * @param {Record<'horizontal'|'vertical',ToolbarSize>} sizes 横竖实测大小。
+ * @returns {object} 尽量保持开关中心不动，空间不足时向另一侧展开。
+ */
+export function placeFromToggle(saved, stage, sizes) {
+  const x = saved ? saved.x * stage.width : 48
+  const y = saved ? saved.y * stage.height : stage.height - 54
+  const orientation = saved?.orientation ?? 'vertical'
+  const reverse = saved?.reverse ?? false
+  const directions = [orientation, orientation === 'vertical' ? 'horizontal' : 'vertical']
+  let best
+  for (const axis of directions) {
+    const { width, height } = sizes[axis]
+    for (const flip of [reverse, !reverse]) {
+      const horizontal = axis === 'horizontal'
+      const dx = horizontal && !flip ? width - 24 : 24
+      const dy = !horizontal && !flip ? height - 24 : 24
+      const left = clamp(x - dx, gap, stage.width - width - gap)
+      const top = clamp(y - dy, stage.top + gap, stage.height - height - gap)
+      const distance = Math.hypot(left + dx - x, top + dy - y)
+      if (!best || distance < best.distance)
+        best = { left, top, orientation: axis, reverse: flip, distance }
+      if (distance < 0.5) return best
+    }
+  }
+  return best
+}
+
+/** @param {StageRect} toggle 相对于舞台的开关矩形。 @param {StageRect} stage 舞台尺寸。
+ * @param {'vertical'|'horizontal'} orientation 当前排列。 @param {boolean} reverse 是否反向展开。
+ * @returns {ToolAnchor} 跨窗口尺寸保存的定位信息。 */
+export function relativeAnchor(toggle, stage, orientation, reverse) {
+  return {
+    x: clamp((toggle.left + toggle.width / 2) / stage.width, 0, 1),
+    y: clamp((toggle.top + toggle.height / 2) / stage.height, 0, 1),
+    orientation,
+    reverse
+  }
+}
+
 const turnDistance = 100
 const rightClearance = 100
 

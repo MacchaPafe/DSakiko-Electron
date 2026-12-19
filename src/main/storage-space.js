@@ -110,7 +110,7 @@ function appDataName(top, asset) {
   if (['setup', 'outfit-jobs.json', 'remote-files'].includes(top)) return '任务与远端文件记录'
   if (
     top === 'assets' ||
-    /^(settings|ui-preferences|backgrounds|onboarding|notices|chatgpt-accounts|reasoning-models)\.json$/.test(
+    /^(settings|ui-preferences(?:\.device)?|backgrounds|onboarding|notices|chatgpt-accounts|reasoning-models)\.json$/.test(
       top
     )
   )

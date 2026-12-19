@@ -199,8 +199,10 @@ export const API_METHODS = {
  * @property {()=>Promise<void>} openFeedbackFolder 打开通用日志目录。
  * @property {(input:{operation:string,name:string,stack:string,cause?:object})=>Promise<string>} reportFrontendError 记录前端故障并返回编号。
  * @property {(listener:()=>void)=>()=>void} onFeedbackChange 订阅故障卡片变化。
- * @property {() => Promise<Record<string, object | string>>} getUiPreferences 读取本机界面偏好。
- * @property {(key: string, value: object | string) => Promise<void>} setUiPreference 原子保存一项界面偏好。
+ * @property {() => Promise<void>} reloadPage 由主进程刷新当前页面。
+ * @property {() => Promise<void>} restartApplication 正常退出后重新启动。
+ * @property {() => Promise<Record<string, object | string | boolean>>} getUiPreferences 读取本机界面偏好。
+ * @property {(key: string, value: object | string | boolean) => Promise<void>} setUiPreference 原子保存一项界面偏好。
  * @property {() => Promise<object[]>} getStorageOverview 查询应用数据、资源和缓存占用。
  * @property {() => Promise<Record<string, object>>} getCharacterStorageUsage 查询各角色关联的空间占用与摘要。
  * @property {() => Promise<object[]>} previewStorageCleanup 预览宿主管理的清理项目。

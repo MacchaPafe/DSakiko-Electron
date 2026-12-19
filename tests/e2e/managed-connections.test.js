@@ -84,6 +84,8 @@ test('在设置表单导入 Vertex 后删除源文件，并从订阅账号目录
       await panel.getByRole('option', { name: label, exact: true }).click()
     }
     await provider('Google Cloud Vertex AI')
+    const loginHint = panel.getByText(/OpenAI 为第三方应用提供的 OAuth 授权方式/)
+    expect(await loginHint.count()).toBe(0)
     await panel.getByRole('button', { name: '如何获取服务账号 JSON' }).click()
     await expect
       .poll(() => app.evaluate(() => globalThis.vertexGuideUrl))
@@ -103,6 +105,8 @@ test('在设置表单导入 Vertex 后删除源文件，并从订阅账号目录
     expect(await panel.getByLabel('项目 ID').inputValue()).toBe('project-test')
     await panel.getByRole('button', { name: '大模型连接', exact: true }).last().click()
     await provider('ChatGPT 订阅')
+    await loginHint.waitFor()
+    expect(await loginHint.textContent()).toContain('不经过第三方反向代理')
     const account = panel.getByRole('combobox', { name: 'ChatGPT 账号' })
     const discover = panel.getByRole('button', { name: '查找之前的账号' })
     expect(await account.inputValue()).toBe('new')

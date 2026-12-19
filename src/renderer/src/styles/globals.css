@@ -26,49 +26,71 @@
   --radius-xl: calc(var(--radius) + 4px);
 }
 
-/* Figma 的 color/* 语义映射为 shadcn 变量；首版固定使用已确认的浅色。 */
+/* 页面与挂到 body 的浮层共享本机配色，剧情舞台可独立声明 color-scheme。 */
 :root {
-  --background: #fffdfa;
-  --foreground: #403b36;
-  --primary: #8b5f6e;
-  --primary-foreground: #fffdfa;
-  --secondary: #efe2df;
-  --secondary-foreground: #8b5f6e;
-  --muted: #f4f1eb;
-  --muted-foreground: #756f67;
-  --accent: #efe2df;
-  --accent-foreground: #8b5f6e;
-  --destructive: #bb394b;
-  --border: #e5dfd6;
-  --input: #e5dfd6;
-  --ring: #8b5f6e;
-  --card: #f4f1eb;
-  --resource-inset: #faf8f4;
-  --selected-border: #d1b4bd;
-  --success: #4a7859;
-  --success-background: #e7efe8;
-  --warning: #9a6732;
-  --warning-background: #f5ece0;
-  --warning-border: #dec4a4;
-  --popover: #fffdfa;
-  --glass-toolbar: #fffdfadb;
-  --glass-highlight: #fffdfaa6;
-  --shadow-ink: #241c192e;
-  --role-surface: #eae4dc;
-  --subtitle: #fff9f1;
-  --speaker: #f3cfd5;
+  --background: light-dark(#faf9f6, #22242d);
+  --foreground: light-dark(#303443, #f3f0ed);
+  --primary: light-dark(#995367, #f0a3b2);
+  --primary-foreground: light-dark(#fffefc, #22242d);
+  --secondary: light-dark(#f3e6e8, #493640);
+  --muted: light-dark(#f1efeb, #292c36);
+  --muted-foreground: light-dark(#606774, #b7becd);
+  --destructive: light-dark(#b32c43, #ff99a3);
+  --destructive-muted: light-dark(#995367, #dfa3ab);
+  --border: light-dark(#e5e3e3, #414553);
+  --resource-inset: light-dark(#f7f6f4, #232630);
+  --selected-border: light-dark(#cba5b2, #865e71);
+  --success: light-dark(#396946, #94dbb2);
+  --success-background: light-dark(#e7efe8, #243d37);
+  --warning: light-dark(#86541e, #f2c38d);
+  --warning-background: light-dark(#f5ece0, #463829);
+  --warning-border: light-dark(#dec4a4, #886741);
+  --popover: light-dark(#fffefc, #30333f);
+  --glass-toolbar: light-dark(#fffefce8, #30333fef);
+  --glass-highlight: light-dark(#ffffffbb, #ffffff20);
+  --shadow-ink: light-dark(#24213229, #090b154f);
+  --role-surface: light-dark(#eae8e5, #373b48);
+  --shadow-card: light-dark(#30344314, #07091942);
+  --glass-composer: light-dark(#fffefce8, #292c36ef);
+  --glass-history: light-dark(#faf9f6f5, #292c36f7);
+  --secondary-foreground: var(--primary);
+  --accent: var(--secondary);
+  --accent-foreground: var(--primary);
+  --input: var(--border);
+  --ring: var(--primary);
+  --card: var(--muted);
+  --subtitle: #fffaf7;
+  --speaker: #ffd4dd;
   --subtitle-rule: #fff9f13d;
   --shadow-text: #100d0c8c;
-  --shadow-card: #403b3614;
-  --glass-composer: #fffdfae5;
-  --glass-history: #f4f1ebf5;
+  --stage-dim: light-dark(transparent, #111521);
   --window-titlebar-height: env(titlebar-area-height, 0px);
   --radius: 0.75rem;
-  color-scheme: light;
+  color-scheme: light dark;
+  background: var(--background);
   font-family: 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* 字标是透明 SVG，暗色保留原有蓝红标点。 */
+img[alt='数字小祥'] {
+  filter: var(--wordmark-filter, none);
+}
+:root[data-theme='dark'] {
+  --wordmark-filter: invert(0.94) hue-rotate(180deg);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --wordmark-filter: invert(0.94) hue-rotate(180deg);
+  }
+}
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -172,7 +194,7 @@ body,
   box-shadow:
     inset 0 -1px var(--glass-highlight),
     0 2px 8px var(--shadow-ink);
-  /* 原生符号的深色由主进程设置，底板需在系统强制配色时继续维持对比度。 */
+  /* 原生符号的颜色由主进程设置，底板需在系统强制配色时继续维持对比度。 */
   forced-color-adjust: none;
   pointer-events: none;
 }
@@ -1028,4 +1050,10 @@ body,
 }
 .legacy-card[data-status='partial'] .legacy-row > svg {
   color: var(--warning);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-page :is(.home-role, .role-portrait > *, .home-composer) {
+    transition: none !important;
+  }
 }

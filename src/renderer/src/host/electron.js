@@ -86,6 +86,10 @@ export function createElectronPlatform(view, createClient, createTransport) {
       page: view.document,
       view
     }),
+    // 开发时退出会连带结束 Vite，fresh-temp 还会清理临时档案。当前实验都只需重建渲染端。
+    restart: import.meta.env?.DEV
+      ? { kind: 'page', run: bridge.reloadPage }
+      : { kind: 'application', run: bridge.restartApplication },
     preferences: createUiPreferences({
       read: bridge.getUiPreferences,
       write: bridge.setUiPreference

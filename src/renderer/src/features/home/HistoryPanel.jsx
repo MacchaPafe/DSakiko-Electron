@@ -1,6 +1,7 @@
+import { SpeechSignalView } from './SpeechSignal.jsx'
 import { useHistoryPreview } from './use-history-preview.js'
 import { MutedPreviewNotice } from './MutedPreviewNotice.jsx'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   Check,
@@ -19,7 +20,7 @@ import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs
 import { ReminderList } from './Reminders.jsx'
 import { HistoryTurn } from './HistoryTurn.jsx'
 import { formatFirstStepSummary } from '../diagnostics/format-usage.js'
-import { historyGroups } from './history.js'
+import { dialogueKey, historyGroups } from './history.js'
 import { fitHistorySize, HISTORY_SIZE_KEY, readHistorySize } from './history-size.js'
 import { optionalPlatform } from '../../host/platform.js'
 
@@ -174,6 +175,8 @@ function HistoryMessage({
   editor,
   preview,
   turnReplay,
+  liveSignal,
+  muted,
   onReplayTurn
 }) {
   if (row.kind === 'reasoning') return <ReasoningDetails text={row.text} chat={chat} />
@@ -216,7 +219,11 @@ function HistoryMessage({
     onReplayTurn(row.replayTurnId)
   }
   return (
-    <article className={'history-message history-' + row.kind}>
+    <article
+      className={'history-message history-' + row.kind}
+      data-row-id={row.id}
+      data-line-key={dialogueKey(chat?.id, row.line)}
+    >
       <div className="history-message-header">
         {row.persona &&
           (row.persona.avatar ? (
@@ -225,6 +232,11 @@ function HistoryMessage({
             <UserRound size={16} aria-hidden="true" />
           ))}
         <span className="history-speaker">{row.name}</span>
+        {liveSignal && (
+          <span className="history-signal">
+            <SpeechSignalView signal={liveSignal} muted={muted} />
+          </span>
+        )}
         {audio && (
           <Button
             variant="ghost"
@@ -281,11 +293,39 @@ function HistoryMessage({
   )
 }
 
+// 记录首条可见消息及其行内偏移。旋转、重排或重开面板时，按消息身份恢复。
+function readingAnchor(list) {
+  const rows = list.querySelectorAll('[data-row-id]')
+  const top = list.getBoundingClientRect().top
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (rows[mid].getBoundingClientRect().bottom <= top) low = mid + 1
+    else high = mid
+  }
+  const row = rows[low]
+  if (row) return { id: row.dataset.rowId, offset: row.getBoundingClientRect().top - top }
+}
+
+function restoreAnchor(list, saved) {
+  const row = saved.id && list.querySelector('[data-row-id="' + CSS.escape(saved.id) + '"]')
+  if (row)
+    list.scrollTop +=
+      row.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset
+  else list.scrollTop = saved.top
+}
+
 /**
- * @param {{sound: {muted: boolean, toggle: () => void}, showModelThinking: boolean, snapshot: object|null, characters: object[], onClose: () => void, onPlayAudio: (audio: import('./history.js').AudioMaterial, signal: AbortSignal, onStop: (error?: Error) => void) => void, onPlayTurn: (turnId: string) => void, turnReplay: {id: string, error: string|null}|null}} props 对话观察、单句试听与由舞台管理的整轮回放。
+ * @param {{reading?:import('react').RefObject<{chatId:string,top:number}|null>, sound: {muted: boolean, toggle: () => void}, showModelThinking: boolean, snapshot: object|null, characters: object[], onClose: () => void, onPlayAudio: (audio: import('./history.js').AudioMaterial, signal: AbortSignal, onStop: (error?: Error) => void) => void, onPlayTurn: (turnId: string) => void, turnReplay: {id: string, error: string|null}|null}} props 对话观察、单句试听与由舞台管理的整轮回放。
  * @returns {import('react').ReactElement} 独立滚动的悬浮历史，离开底部时不抢占阅读位置。
  */
 export function HistoryPanel({
+  mobile = false,
+  closing,
+  reading,
+  playingKey,
+  signal,
   sound,
   tab,
   setTab,
@@ -308,10 +348,15 @@ export function HistoryPanel({
   const panel = useRef(null)
   const scroll = useRef(null)
   const following = useRef(true)
+  const [away, setAway] = useState(false)
   const [unread, setUnread] = useState(false)
   const [preferred, setPreferred] = useState(readHistorySize)
   const [available, setAvailable] = useState({ width: 360, height: 671 })
   const preview = useHistoryPreview(onPlayAudio, sound)
+  const stopPreview = useEffectEvent(preview.stop)
+  useEffect(() => {
+    if (closing) stopPreview()
+  }, [closing])
   const drag = useRef(null)
   const currentSize = useRef(preferred)
   const size = fitHistorySize(preferred, available)
@@ -319,20 +364,27 @@ export function HistoryPanel({
     preview.stop()
     onPlayTurn(turnId)
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (mobile) return
     const element = panel.current
+    const stage = element.parentElement
+    const bottom = stage.querySelector('.home-bottom')
     function measure() {
       const style = getComputedStyle(element)
-      setAvailable({
-        width: element.parentElement.clientWidth - parseFloat(style.right) - 24,
-        height: element.parentElement.clientHeight - parseFloat(style.top) - 182
-      })
+      const controls = bottom.querySelector('.home-subtitle')?.nextElementSibling
+      const editorTop = bottom.offsetTop + (controls?.offsetTop ?? bottom.offsetHeight)
+      const width = stage.clientWidth - parseFloat(style.right) - 24
+      const height = editorTop - parseFloat(style.top) - 16
+      setAvailable((old) =>
+        old.width === width && old.height === height ? old : { width, height }
+      )
     }
     const observer = new ResizeObserver(measure)
-    observer.observe(element.parentElement)
+    observer.observe(stage)
+    observer.observe(bottom)
     measure()
     return () => observer.disconnect()
-  }, [])
+  }, [mobile])
   const groups = historyGroups(snapshot, now, showModelThinking, characters)
   const warnings = snapshot?.chat.meta.extensions?.pythonImport?.normalizationWarnings ?? []
   // 语音和回放按钮可以在轮次结束后出现，记录内容没有变化时不提示新消息。
@@ -345,13 +397,35 @@ export function HistoryPanel({
         ...(row.kind === 'assistant' ? { audio: null } : {})
       }))
   )
+  const chatId = snapshot?.chat.id
+  const lastContent = useRef(contentKey)
   useEffect(() => {
-    if (!following.current) setUnread(true)
+    if (lastContent.current !== contentKey && !following.current) setUnread(true)
+    lastContent.current = contentKey
   }, [contentKey])
+  useLayoutEffect(() => {
+    if (tab !== 'history' || !scroll.current) return
+    const saved = reading?.current
+    following.current = !(saved && saved.chatId === chatId)
+    if (!following.current) {
+      if (mobile) restoreAnchor(scroll.current, saved)
+      else scroll.current.scrollTop = saved.top
+    }
+  }, [reading, chatId, tab, mobile])
   useLayoutEffect(() => {
     if (tab === 'history' && following.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight
   }, [contentKey, tab])
+  useLayoutEffect(() => {
+    if (tab !== 'history') return
+    const list = scroll.current
+    const observer = new ResizeObserver(() => {
+      if (following.current) list.scrollTop = list.scrollHeight
+      else if (mobile && reading?.current?.chatId === chatId) restoreAnchor(list, reading.current)
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [tab, mobile, reading, chatId])
   function saveSize(value) {
     currentSize.current = value
     setPreferred(value)
@@ -420,10 +494,17 @@ export function HistoryPanel({
     if (tab !== 'history') return
     const element = scroll.current
     following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 36
+    if (mobile) setAway(!following.current)
+    if (reading)
+      reading.current = following.current
+        ? null
+        : { chatId, top: element.scrollTop, ...(mobile && readingAnchor(element)) }
     if (following.current) setUnread(false)
   }
   function latest() {
+    if (reading) reading.current = null
     following.current = true
+    setAway(false)
     scroll.current.scrollTop = scroll.current.scrollHeight
     setUnread(false)
   }
@@ -443,7 +524,8 @@ export function HistoryPanel({
         className="history-panel"
         aria-label={activeTab === 'history' ? historyTitle : '本对话的提醒'}
         ref={panel}
-        style={size}
+        inert={closing}
+        style={mobile ? undefined : size}
       >
         <header data-has-tabs={hasReminders ? 'true' : undefined}>
           {hasReminders ? (
@@ -535,6 +617,12 @@ export function HistoryPanel({
                     chat={snapshot?.chat}
                     theatre={theatre}
                     row={row}
+                    muted={sound.muted}
+                    liveSignal={
+                      playingKey && dialogueKey(snapshot?.chat.id, row.line) === playingKey
+                        ? signal
+                        : null
+                    }
                     actions={actions}
                     editor={editor}
                     preview={preview}
@@ -552,10 +640,10 @@ export function HistoryPanel({
             <ReminderList items={reminders} chatId={snapshot?.chat.id} client={client} />
           </TabPanel>
         )}
-        {activeTab === 'history' && unread && (
+        {activeTab === 'history' && (unread || (mobile && away)) && (
           <Button className="history-latest" size="sm" onClick={latest}>
             <ArrowDown />
-            新消息
+            {unread ? '新消息' : '回到最新'}
           </Button>
         )}
         {['width', 'height', 'both'].map((axis) => (

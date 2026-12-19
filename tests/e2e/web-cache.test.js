@@ -41,6 +41,7 @@ async function prepareGallery(backend, page) {
     await image.evaluate((img) => img.decode())
   }
   return async function openGallery(calls) {
+    await button('展开舞台工具').click()
     await button('切换背景').click()
     await decoded(picker)
     await button('管理背景').click()

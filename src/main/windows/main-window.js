@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen } from 'electron'
+import { app, BrowserWindow, nativeTheme, screen } from 'electron'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url'
  */
 export function createMainWindow() {
   const resourceRoot = app.isPackaged ? process.resourcesPath : app.getAppPath()
+  const background = () => (nativeTheme.shouldUseDarkColors ? '#22242D' : '#FAF9F6')
+  const overlay = () => ({
+    color: '#00000000',
+    symbolColor: nativeTheme.shouldUseDarkColors ? '#F3F0ED' : '#303443'
+  })
   const workArea = screen.getPrimaryDisplay().workAreaSize
   /** @type {import('electron').BrowserWindowConstructorOptions} */
   const windowOptions = {
@@ -20,7 +25,7 @@ export function createMainWindow() {
     minHeight: Math.min(680, workArea.height),
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: '#f4f1eb',
+    backgroundColor: background(),
     webPreferences: {
       // 构建后窗口代码与入口合并到 out/main/index.js。
       preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
@@ -41,11 +46,17 @@ export function createMainWindow() {
   } else if (process.platform === 'win32') {
     windowOptions.titleBarStyle = 'hidden'
     // 由页面统一绘制底板，避免 Electron 给每个按钮分别叠加背景色。
-    windowOptions.titleBarOverlay = { color: '#00000000', symbolColor: '#403b36' }
+    windowOptions.titleBarOverlay = overlay()
   }
 
   const window = new BrowserWindow(windowOptions)
 
+  function updateTheme() {
+    if (process.platform === 'win32') window.setTitleBarOverlay(overlay())
+    if (process.platform !== 'darwin') window.setBackgroundColor(background())
+  }
+  nativeTheme.on('updated', updateTheme)
+  window.once('closed', () => nativeTheme.off('updated', updateTheme))
   window.once('ready-to-show', function showWindow() {
     window.show()
   })

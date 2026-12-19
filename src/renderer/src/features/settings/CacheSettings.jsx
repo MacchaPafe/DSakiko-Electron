@@ -72,7 +72,7 @@ export function CacheSettings({ cache }) {
       confirm: '确认清空',
       success: '已清空资源缓存。',
       description:
-        '清空此浏览器中 ' + formatBytes(state.usedBytes) + ' 的资源缓存？当前舞台会继续显示。'
+        '清空此浏览器中 ' + formatBytes(state.usedBytes) + ' 的资源缓存？当前显示的角色不会受到影响。'
     })
   }
   function confirm() {
@@ -149,7 +149,7 @@ export function CacheSettings({ cache }) {
             <div className="settings-switch-row">
               <div className="settings-switch-copy">
                 <h4>清空资源缓存</h4>
-                <p>保留设备配对和聊天记录，不影响电脑上的模型和背景。</p>
+                <p>清理当前浏览器上的缓存，不会影响你的数据。</p>
               </div>
               <Button
                 variant="outline"

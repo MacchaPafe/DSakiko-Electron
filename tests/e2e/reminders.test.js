@@ -96,6 +96,7 @@ test('普通侧栏和剧情浮窗管理同一份提醒，删空后面板仍然�
     await umbrella.waitFor({ state: 'detached' })
     await button('收起提醒').click()
     await button('查看提醒（1）').waitFor()
+    await button('展开舞台工具').click()
     await button('全窗口舞台').click()
     await button('展开工具栏').click()
     await button('查看提醒（1）').click()

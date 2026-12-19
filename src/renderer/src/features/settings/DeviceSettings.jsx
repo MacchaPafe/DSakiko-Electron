@@ -122,10 +122,12 @@ function ApprovalCard({ code, busy, change }) {
 
 function AccessCard({ state, busy, change }) {
   const { network, code } = state
-  const { link, used } = code
+  const { link } = code
   const local = network.address === '127.0.0.1'
   const [details, setDetails] = useState(false)
-  const [feedback, setFeedback] = useState(null)
+  const [feedback, setFeedback] = useState(() =>
+    state.approved ? { link, status: 'approved' } : null
+  )
   const status = feedback?.link === link ? feedback.status : null
   const input = useRef(null)
   const help = useRef(null)
@@ -139,7 +141,7 @@ function AccessCard({ state, busy, change }) {
     target.focus({ preventScroll: true })
   }, [details])
   useEffect(() => {
-    if (status !== 'copied') return
+    if (status !== 'copied' && status !== 'approved') return
     const timer = setTimeout(() => setFeedback(null), 2200)
     return () => clearTimeout(timer)
   }, [feedback, status])
@@ -172,40 +174,21 @@ function AccessCard({ state, busy, change }) {
     )
   const helpLabel = local ? '更改连接地址' : '遇到问题？'
   let instruction = local ? '此链接仅限这台电脑使用' : ''
-  if (used) instruction = '连接其他设备前，请点击二维码刷新'
+  if (status === 'approved') instruction = '已允许连接，二维码已刷新'
   return (
     <div className="device-access" data-details={details}>
       <div className="settings-card device-scan" inert={details} aria-hidden={details}>
-        <div className="device-qr" data-covered={Boolean(used)}>
+        <div className="device-qr">
           <AccessImage link={link} />
-          {used && (
-            <Button
-              className="device-cover"
-              variant="ghost"
-              disabled={busy}
-              aria-label="刷新二维码"
-              onClick={() => change('invite', network.address)}
-            >
-              <RefreshCw />
-              <strong>设备已连接</strong>
-              <span>点击刷新</span>
-            </Button>
-          )}
         </div>
         <Countdown key={code.id} expiresAt={code.expiresAt} />
         {status === 'failed' && !details ? (
           <p role="alert">复制失败，请重试或点击「{helpLabel}」手动复制。</p>
         ) : (
-          <h4>{instruction}</h4>
+          <h4 aria-live="polite">{instruction}</h4>
         )}
         <div className="device-actions">
-          <Button
-            size="sm"
-            variant="link"
-            onClick={copy}
-            disabled={busy || used}
-            aria-live="polite"
-          >
+          <Button size="sm" variant="link" onClick={copy} disabled={busy} aria-live="polite">
             {copyLabel}
           </Button>
           <span aria-hidden="true">·</span>
@@ -237,14 +220,13 @@ function AccessCard({ state, busy, change }) {
               onFocus={(event) => event.target.select()}
               onClick={(event) => event.target.select()}
             />
-            <Button size="sm" onClick={copy} disabled={busy || used} aria-live="polite">
+            <Button size="sm" onClick={copy} disabled={busy} aria-live="polite">
               {copyLabel}
             </Button>
           </div>
           {details && status === 'failed' && (
             <p role="alert">自动复制失败，已选中链接，请手动复制。</p>
           )}
-          {used && <p>此链接已使用。请返回扫码，点击二维码刷新。</p>}
         </div>
       </div>
     </div>
@@ -425,29 +407,23 @@ function DeviceName({ device, busy, change }) {
 }
 
 // 连接码只在用户查看这里时按需生成。离开设置不会让刚复制的链接立即失效。
-async function readDevices(manage, previous, action, id) {
+async function readDevices(manage, action, id) {
   let next = await manage(action, id)
   // 地址在查看期间消失时，重新检查监听状态并直接显示可选地址。
   if (action === 'list' && next.network?.running && !next.network.webOrigin)
     next = await manage('refresh')
   const { network } = next
   if (!network?.webOrigin) return next
-  const prior = previous?.code
-  const sameAddress = network.webOrigin === previous?.network.webOrigin
-  // 批准后后端已销毁一次性凭据。界面保留已使用的图样，用户可立即点按刷新。
-  if (
-    !next.invitation &&
-    sameAddress &&
-    prior &&
-    prior.expiresAt > Date.now() &&
-    (action === 'approve' || (prior.used && action !== 'configure'))
-  ) {
-    return { ...next, code: { ...prior, pending: null, used: true } }
+  if (!next.invitation) {
+    try {
+      next = await manage('invite', network.address)
+    } catch (error) {
+      // 审批已经生效，即使换码失败也要展示最新设备列表，避免重复批准。
+      if (action === 'approve') return { ...next, inviteFailed: true }
+      throw error
+    }
   }
-  if (!next.invitation) next = await manage('invite', network.address)
-  const current = next.invitation
-  const link = current.link ?? (prior?.id === current.id ? prior.link : network.webOrigin)
-  return { ...next, code: { ...current, link } }
+  return { ...next, code: next.invitation, approved: action === 'approve' }
 }
 
 /** @returns {import('react').ReactElement} 只有桌面主窗口可以允许设备连接。 */
@@ -466,16 +442,14 @@ export function DeviceSettings() {
     const version = sequence.current
     async function refresh() {
       try {
-        const next = await readDevices(manage, state, state ? 'list' : 'refresh')
+        const next = await readDevices(manage, state ? 'list' : 'refresh')
         if (!disposed && version === sequence.current) setState(next)
       } catch {
         if (!disposed && version === sequence.current) setError('暂时无法读取连接状态，请重试。')
       }
     }
-    // 等待设备申请时正常轮询。已使用的码只需等到倒计时归零，不再每秒访问后端。
     const remaining = state ? Math.max(0, state.code.expiresAt - Date.now()) : 0
-    const delay = state?.code.used ? remaining : Math.min(remaining, 800)
-    const timer = setTimeout(refresh, delay)
+    const timer = setTimeout(refresh, Math.min(remaining, 800))
     return () => {
       disposed = true
       clearTimeout(timer)
@@ -487,9 +461,10 @@ export function DeviceSettings() {
     setBusy(true)
     setError('')
     try {
-      const next = await readDevices(manage, state, action, id)
+      const next = await readDevices(manage, action, id)
       if (version === sequence.current) {
         setState(next)
+        if (next.inviteFailed) setError('已允许连接，但未能生成新二维码。请刷新后重试。')
         setRemoving(null)
       }
     } catch {

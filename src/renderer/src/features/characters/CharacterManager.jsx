@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Plus, Search, Shirt, X } from 'lucide-react'
+import { useMobileLayout } from '../../mobile/layout.js'
+import { ChevronLeft, Plus, Search, Shirt, X } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { Input, Textarea } from '../../components/ui/fields.jsx'
@@ -30,7 +31,9 @@ function keepNameInput(saved, submitted) {
     const typed = submitted.forms.find((item) => item.id === form.id)?.displayName
     return typed?.trim() === form.displayName ? { ...form, displayName: typed } : form
   })
-  return { ...saved, name, forms }
+  const subtitle =
+    submitted.subtitle?.trim() === saved.subtitle ? submitted.subtitle : saved.subtitle
+  return { ...saved, name, subtitle, forms }
 }
 
 /** @param {object} props 角色目录、主页导航和资源服务。 @returns {import('react').ReactElement} 单层浮窗中的角色管理页面。 */
@@ -54,11 +57,14 @@ export function CharacterManager({
   completedJob
 }) {
   const nameInputId = useId()
+  const subtitleInputId = useId()
   const selfNameSwitchId = useId()
   const formNameInputId = useId()
   const promptInputId = useId()
   const themeInputId = useId()
   const keepPersonasId = useId()
+  const mobile = useMobileLayout()
+  const [showRole, setShowRole] = useState(Boolean(initialId))
   const [tab, setTab] = useState(initialTab)
   const [personaInitial, setPersonaInitial] = useState(initialPersonaId ?? null)
   const [personaLocked, setPersonaLocked] = useState(false)
@@ -100,7 +106,7 @@ export function CharacterManager({
   const canCreate =
     dirty && !busy && edited.name.trim() && (!isNew || edited.forms[0]?.description.trim())
   const form = edited?.forms.find((item) => item.id === formId)
-  const formThemeStyle = characterPreviewVars(form?.themeColor)
+  const formThemeStyle = characterPreviewVars(form?.themeColor, true)
   const packageOption = packages?.find((item) => item.characterId === id)
 
   useEffect(() => {
@@ -250,6 +256,7 @@ export function CharacterManager({
     const normalized = {
       ...submitted,
       name: submitted.name.trim(),
+      subtitle: submitted.subtitle?.trim() || undefined,
       forms: submitted.forms.map((item) => ({ ...item, displayName: item.displayName.trim() }))
     }
     const next = mergeCharacterEdit(previous, normalized, latest)
@@ -412,8 +419,9 @@ export function CharacterManager({
   }
 
   function handleNewRole() {
-    if (isNew && !id) return
+    if (isNew && !id) return setShowRole(true)
     return navigate(() => {
+      setShowRole(true)
       setSearch('')
       selectId(null)
     })
@@ -429,7 +437,11 @@ export function CharacterManager({
 
   function selectRole(event) {
     const next = event.currentTarget.value
-    if (next !== id) return navigate(() => selectId(next))
+    if (next === id) return setShowRole(true)
+    return navigate(() => {
+      selectId(next)
+      setShowRole(true)
+    })
   }
 
   function selectForm(value) {
@@ -496,6 +508,13 @@ export function CharacterManager({
     const name = event.target.value
     change((role) => {
       role.name = name
+    }, catalogTextSaveDelay)
+  }
+
+  function updateSubtitle(event) {
+    const subtitle = event.target.value
+    change((role) => {
+      role.subtitle = subtitle
     }, catalogTextSaveDelay)
   }
 
@@ -615,6 +634,7 @@ export function CharacterManager({
   }
 
   function handleClose() {
+    if (mobile && tab === 'roles' && showRole) return navigate(() => setShowRole(false))
     return navigate(onClose)
   }
 
@@ -720,6 +740,7 @@ export function CharacterManager({
   return (
     <Tabs
       className="role-manager"
+      data-role-detail={(mobile && showRole) || undefined}
       ref={root}
       value={tab}
       onValueChange={switchTab}
@@ -744,9 +765,9 @@ export function CharacterManager({
           size="icon"
           disabled={busy || personaLocked}
           onClick={handleClose}
-          aria-label="关闭角色管理"
+          aria-label={mobile && showRole && tab === 'roles' ? '返回角色列表' : '关闭角色管理'}
         >
-          <X />
+          {mobile && showRole && tab === 'roles' ? <ChevronLeft /> : <X />}
         </Button>
       </header>
       <TabPanel value="personas" className="persona-management-panel">
@@ -798,7 +819,7 @@ export function CharacterManager({
                 />
               )}
               {matches.map((item) => {
-                const style = characterSidebarGroupVars(item.themeColor)
+                const style = characterSidebarGroupVars(item.themeColor, true)
                 return (
                   <button
                     type="button"
@@ -868,17 +889,38 @@ export function CharacterManager({
 
                 <section className="role-card">
                   <div className="role-card-header">
-                    <h3>{showSelfNameSwitch ? '角色信息' : '角色名称'}</h3>
+                    <h3>角色信息</h3>
                   </div>
                   <div className="role-field">
+                    <label className="role-field-label" htmlFor={nameInputId}>
+                      角色名称
+                    </label>
                     <Input
                       id={nameInputId}
-                      aria-label="角色名称"
                       placeholder="请输入角色名称，例如：丰川祥子"
                       value={edited.name}
                       onChange={updateName}
                     />
                   </div>
+
+                  {!edited.bangDreamId && (
+                    <div className="role-field">
+                      <div className="role-field-header">
+                        <label className="role-field-label" htmlFor={subtitleInputId}>
+                          副标题
+                        </label>
+                        {hasMultipleForms && (
+                          <span className="role-section-desc">多个人格时优先显示当前人格名</span>
+                        )}
+                      </div>
+                      <Input
+                        id={subtitleInputId}
+                        placeholder="可选，显示在侧栏角色名称下方"
+                        value={edited.subtitle ?? ''}
+                        onChange={updateSubtitle}
+                      />
+                    </div>
+                  )}
 
                   {showSelfNameSwitch && (
                     <div className="role-switch-row">

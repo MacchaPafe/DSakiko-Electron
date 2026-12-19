@@ -168,7 +168,11 @@ test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换�
     expect(await panel.count()).toBe(0)
     expect(await page.getByRole('button', { name: '复制链接' }).count()).toBe(0)
     await click('允许连接')
-    await page.getByRole('button', { name: '刷新二维码' }).waitFor()
+    await page.getByText('已允许连接，二维码已刷新').waitFor()
+    const nextLink = await field.inputValue()
+    expect(parseDeviceLink(nextLink).invitation === invite.invitation).toBe(false)
+    expect((await list()).invitation.link === nextLink).toBe(true)
+    expect(await page.getByRole('button', { name: '复制链接' }).isEnabled()).toBe(true)
     const device = page.locator('.settings-card').filter({ hasText: '配对测试手机' })
     await device.getByRole('button', { name: '撤销', exact: true }).waitFor()
     const session = () =>
@@ -179,15 +183,15 @@ test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换�
     await device.waitFor({ state: 'detached' })
     await expect(session().getToken()).rejects.toMatchObject({ code: 'unauthorized' })
 
-    await click('刷新二维码')
-    await expect.poll(async () => (await field.inputValue()) !== link).toBe(true)
+    expect((await field.inputValue()) === nextLink).toBe(true)
     const child = spawn(process.execPath, [join(root, 'scripts/manual/connect-device.mjs')])
     try {
       const finished = once(child, 'close')
-      child.stdin.end((await field.inputValue()) + '\n')
+      child.stdin.end(nextLink + '\n')
       await page.getByText('本机连接测试', { exact: true }).waitFor()
       await click('允许连接')
       expect((await finished)[0]).toBe(0)
+      await expect.poll(async () => (await field.inputValue()) !== nextLink).toBe(true)
     } finally {
       child.kill()
     }
@@ -219,9 +223,6 @@ async function verifyBrowser(page, click, field) {
     })
   })
   try {
-    const prior = await field.inputValue()
-    await click('刷新二维码')
-    await expect.poll(async () => (await field.inputValue()) !== prior).toBe(true)
     const url = await field.inputValue()
     // 故意拖慢首次申请，使两个标签页在第一个响应返回前同时打开同一条链接。
     const other = await context.newPage()
@@ -277,7 +278,6 @@ async function verifyBrowser(page, click, field) {
     expect(applications).toBe(1)
     expect(await web.evaluate(() => typeof window.dsakikoHost)).toBe('undefined')
     // 已登录的浏览器打开新的访问链接时，既不提交申请，也不消耗本次凭据。
-    await click('刷新二维码')
     await expect.poll(async () => (await field.inputValue()) !== url).toBe(true)
     const active = await field.inputValue()
     await web.goto(active)
@@ -299,6 +299,37 @@ async function verifyBrowser(page, click, field) {
     for (const surface of [web, page])
       await surface.locator(selector).waitFor({ state: 'attached' })
     await web.getByRole('button', { name: '知道了', exact: true }).click()
+    if (process.env.DSAKIKO_LAB_UI === '1') {
+      await settings.click()
+      await web.getByRole('button', { name: '实验室', exact: true }).click()
+      await web.getByRole('button', { name: '详细设置' }).click()
+      await web.getByRole('button', { name: '右上', exact: true }).click()
+      await web.getByRole('button', { name: '返回实验室' }).click()
+      await web.getByRole('switch', { name: '舞台帧率' }).click()
+      await web.locator('.lab-overlays span').waitFor()
+      await web.getByRole('switch', { name: '启动计时' }).click()
+      await web.getByRole('button', { name: '立即刷新' }).click()
+      await web.getByRole('button', { name: '确认刷新' }).click()
+      await web.locator('.lab-overlays span').filter({ hasText: '启动' }).waitFor()
+      await web.locator('.lab-overlays span').filter({ hasText: 'FPS' }).waitFor()
+      expect(
+        await web
+          .locator('.lab-overlays span')
+          .filter({ hasText: 'FPS' })
+          .getAttribute('data-position')
+      ).toBe('right')
+      expect(await page.locator('.lab-overlays').count()).toBe(0)
+      expect(
+        await page.evaluate(
+          async () => (await window.dsakikoHost.getUiPreferences())['labOptions.frame-meter']
+        )
+      ).toBeUndefined()
+      expect(
+        await page.evaluate(
+          async () => (await window.dsakikoHost.getUiPreferences())['lab.frame-meter']
+        )
+      ).toBeUndefined()
+    }
     const toggle = page.getByRole('switch', { name: '开启远程连接' })
     await toggle.click()
     await page.locator('.device-access').waitFor({ state: 'detached' })

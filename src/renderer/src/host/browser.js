@@ -33,6 +33,7 @@ function scoped(storage, prefix) {
   return {
     getItem: (key) => storage.getItem(prefix + key),
     setItem: (key, value) => storage.setItem(prefix + key, value),
+    saveItem: async (key, value) => storage.setItem(prefix + key, value),
     removeItem: (key) => storage.removeItem(prefix + key)
   }
 }
@@ -78,6 +79,7 @@ export function createBrowserPlatform({ serverId, deviceId, session }) {
       readVisible: async () => true,
       watchVisible: () => () => {}
     }),
+    restart: { kind: 'page', run: async () => window.location.reload() },
     preferences: {
       load: async () => {},
       device: scoped(local, 'dsakiko.ui.'),

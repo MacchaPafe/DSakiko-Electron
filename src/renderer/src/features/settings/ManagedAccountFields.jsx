@@ -225,6 +225,10 @@ export function ChatGPTAccountFields({ boundId, account, onAccount }) {
           ]}
         />
       )}
+      <p>
+        「使用 ChatGPT 登录」是 OpenAI 为第三方应用提供的 OAuth 授权方式。数字小祥直连
+        OpenAI，不经过第三方反向代理。你可以随时退出登录或撤销授权。
+      </p>
       <div className="settings-row-actions">
         {account?.connected ? (
           <Button

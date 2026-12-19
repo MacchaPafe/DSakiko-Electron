@@ -288,7 +288,7 @@ export function PersonaManager({
   const personaById = new Map(personas.map((item) => [item.id, item]))
   const profileThemeStyle =
     source?.kind === 'character'
-      ? characterPreviewVars(form?.themeColor ?? role?.themeColor)
+      ? characterPreviewVars(form?.themeColor ?? role?.themeColor, true)
       : undefined
   const profileName = preview?.displayName?.trim() || '未命名身份'
   let sourceSummary = ''

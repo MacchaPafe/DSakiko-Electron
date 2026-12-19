@@ -316,3 +316,11 @@ export function storyHistoryRows(snapshot, now, characters) {
     })
   })
 }
+
+/** @param {string|null} chatId 当前会话。 @param {import('../../../../shared/contracts/conversation.js').LineRef|null} ref 来源位置。 @returns {string|undefined} 仅在台词身份完整时允许对应舞台和记录。 */
+export function dialogueKey(chatId, ref) {
+  const parts = [chatId, ref?.turnId, ref?.messageId, ref?.partId, ref?.lineId]
+  return parts.every((id) => typeof id === 'string' && id.length > 0)
+    ? JSON.stringify(parts)
+    : undefined
+}

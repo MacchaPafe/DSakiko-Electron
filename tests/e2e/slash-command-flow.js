@@ -18,6 +18,7 @@ export async function verifySlashCommands(page, backend, chatId) {
     .poll(async () => (await snapshot()).admission, { timeout: 15000 })
     .toMatchObject({ canEditHistory: true, reasons: [] })
 
+  await input.click()
   const voice = page.getByRole('button', { name: '语音合成', exact: true })
   const wasEnabled = (await voice.getAttribute('aria-pressed')) === 'true'
   const originalTurns = (await snapshot()).chat.turns

@@ -6,6 +6,13 @@ const out = join(__dirname, '../../out')
 const preferences = {}
 app.whenReady().then(async () => {
   ipcMain.handle('host:backend-connection', () => connection)
+  ipcMain.handle('host:runtime-info', () => ({
+    platform: process.platform,
+    appVersion: app.getVersion()
+  }))
+  ipcMain.handle('host:app-update', () => ({
+    result: { status: 'current', currentVersion: app.getVersion() }
+  }))
   ipcMain.handle('host:get-window-visibility', () => true)
   ipcMain.handle('host:get-ui-preferences', () => preferences)
   ipcMain.handle('host:set-ui-preference', (_event, key, value) => {

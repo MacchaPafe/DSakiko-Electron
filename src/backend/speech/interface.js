@@ -205,7 +205,9 @@ export class Speech {
     requireValue(Number.isInteger(request.priority) && request.priority >= 0)
     requireValue(!this.closed, 'backend_closed')
     const script = request.textFormat === 'spoken' ? request.text : spokenText(request.text)
-    const text = applyPronunciation(script, request.pronunciationOverrides)
+    const languages = { Japanese: 'ja', Chinese: 'zh' }
+    const language = languages[request.language] ?? request.language
+    const text = applyPronunciation(script, request.pronunciationOverrides, language)
     requireValue(text, 'empty_speech_text', '台词没有可朗读的内容。')
     const inputOwner = await this.assets.createTemporaryOwner(
       'speech-input',
@@ -220,13 +222,12 @@ export class Speech {
       await this.assets.releaseWhenPossible(inputOwner)
       throw error
     }
-    const languages = { Japanese: 'ja', Chinese: 'zh' }
     try {
       const taskId = await this.transport.submit(
         {
           ...request,
           text,
-          language: languages[request.language] ?? request.language,
+          language,
           voice: {
             ...request.voice,
             referenceLanguage:

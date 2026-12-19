@@ -6,6 +6,7 @@ import { SetupFlow } from '../features/setup/setup-flow.js'
 import { SetupPage, SetupLoading } from '../features/setup/SetupPage.jsx'
 import { CharacterPreview } from '../features/onboarding/CharacterPreview.jsx'
 import { LegacyPage } from '../features/setup/LegacyPage.jsx'
+import { LaboratoryProvider } from '../features/labs/LaboratoryProvider.jsx'
 import { HomePage } from '../features/home/HomePage.jsx'
 
 const stageStartupLimitMs = 600
@@ -73,13 +74,15 @@ function AppContent() {
     return (
       <>
         {home && (
-          <HomePage
-            client={flow.client}
-            setup={flow}
-            setupState={state}
-            startupPending={startupPending}
-            onStartupReady={revealStage}
-          />
+          <LaboratoryProvider>
+            <HomePage
+              client={flow.client}
+              setup={flow}
+              setupState={state}
+              startupPending={startupPending}
+              onStartupReady={revealStage}
+            />
+          </LaboratoryProvider>
         )}
         {(!home || startupPending) && (
           <SetupLoading

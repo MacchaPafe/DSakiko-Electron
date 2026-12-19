@@ -4,7 +4,7 @@ import { Button } from './button.jsx'
 import './select-field.css'
 
 /** @typedef {{value: string, label: string, group?: string, keywords?: string[], disabled?: boolean}} SelectOption 可按分组和别名检索的选项。 */
-/** @typedef {{label: string, onAction: () => void}} SelectFooterAction 下拉弹层底部固定操作入口。 */
+/** @typedef {{label: string, onAction: () => void, controls?: import("react").ReactNode, description?: string, onReturn?: () => void}} SelectFooterAction 下拉弹层底部固定操作入口。 */
 /** @typedef {{options: SelectOption[], value: string, onChange: (value: string) => void, placeholder?: string, label?: string, disabled?: boolean, footer?: SelectFooterAction, customPopover?: boolean, formatSelected?: (option: SelectOption) => string}} SelectFieldProps 选项和已确认的值。 */
 
 function normalize(text) {
@@ -59,6 +59,7 @@ function SearchSelect({
   }
   const activeId = active ? optionId(active) : undefined
 
+  const combined = Boolean(footer?.controls)
   useLayoutEffect(() => {
     if (!open) return
     const popover = list.current
@@ -69,13 +70,13 @@ function SearchSelect({
       const below = window.innerHeight - rect.bottom - 12
       const above = rect.top - 12
       const top = below >= 230 || below >= above
-      const width = Math.min(window.innerWidth - 24, Math.max(rect.width, 208))
+      const width = Math.min(window.innerWidth - 24, Math.max(rect.width, combined ? 320 : 208))
       Object.assign(popover.style, {
-        left: Math.min(rect.left, window.innerWidth - width - 12) + 'px',
+        left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)) + 'px',
         width: width + 'px',
         top: top ? rect.bottom + 5 + 'px' : 'auto',
         bottom: top ? 'auto' : window.innerHeight - rect.top + 5 + 'px',
-        maxHeight: Math.max(0, Math.min(256, top ? below : above)) + 'px'
+        maxHeight: Math.max(0, Math.min(combined ? 380 : 256, top ? below : above)) + 'px'
       })
     }
     position()
@@ -87,7 +88,7 @@ function SearchSelect({
       window.removeEventListener('scroll', position, true)
       window.removeEventListener('resize', position)
     }
-  }, [open])
+  }, [open, combined])
 
   useLayoutEffect(() => {
     if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' })
@@ -108,11 +109,23 @@ function SearchSelect({
     if (!option || option.disabled) return
     setOpen(false)
     onChange(option.value)
+    footer?.onReturn?.()
   }
   function triggerFooter() {
     setOpen(false)
     input.current?.blur()
     footer?.onAction()
+  }
+  function leave(event) {
+    if (!combined || !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+  }
+  function dismissFooter(event) {
+    if (event.key !== 'Escape') return
+    event.stopPropagation()
+    event.preventDefault()
+    input.current?.focus()
+    setOpen(false)
+    footer?.onReturn?.()
   }
   function handleKey(event) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -120,6 +133,13 @@ function SearchSelect({
       event.preventDefault()
       event.stopPropagation()
       setOpen(false)
+      footer?.onReturn?.()
+    } else if (event.key === 'Tab' && open && !event.shiftKey && combined) {
+      const first = list.current?.querySelector('button:not(:disabled)')
+      if (first) {
+        event.preventDefault()
+        first.focus({ preventScroll: true })
+      }
     } else if (event.key === 'Enter' && open) {
       event.preventDefault()
       choose(active)
@@ -170,7 +190,12 @@ function SearchSelect({
   }
 
   return (
-    <span className="search-select" data-selected-label={selectedLabel || placeholder}>
+    <span
+      className="search-select"
+      onBlur={leave}
+      title={footer?.description}
+      data-selected-label={selectedLabel || placeholder}
+    >
       <input
         className="field-input"
         type="text"
@@ -187,13 +212,19 @@ function SearchSelect({
         disabled={disabled}
         onFocus={show}
         onClick={open ? undefined : show}
-        onBlur={() => setOpen(false)}
+        aria-description={footer?.description}
         onChange={change}
         onKeyDown={handleKey}
         ref={input}
       />
       <ChevronsUpDown className="search-select-icon" size={15} aria-hidden="true" />
-      <div className="search-select-popover" popover="manual" ref={list} onMouseDown={keepFocus}>
+      <div
+        className="search-select-popover"
+        data-combined={combined || undefined}
+        popover="manual"
+        ref={list}
+        onMouseDown={keepFocus}
+      >
         <div id={id} role="listbox" aria-label={label ?? '选项'}>
           {groups.map(([group, items]) =>
             group ? (
@@ -208,7 +239,8 @@ function SearchSelect({
         </div>
         {!matches.length && <p role="status">没有匹配的选项</p>}
         {footer && (
-          <div className="search-select-footer">
+          <div className="search-select-footer" onKeyDown={dismissFooter}>
+            {footer.controls}
             <Button
               type="button"
               variant="ghost"

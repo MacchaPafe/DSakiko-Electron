@@ -49,6 +49,7 @@
  * @typedef {object} CharacterDefinition
  * @property {string} id 稳定角色身份，不随显示名变化。
  * @property {string} name 唯一角色名，所有人格共用；旧调用省略时从默认人格初始化。
+ * @property {string} [subtitle] 自定义卡片副标题，关联目录后保留但不展示。
  * @property {string|null} [bangDreamId] 邦角色目录身份；缺省待确认，null 表示其他角色。
  * @property {number} revision 本次基于的版本，0 为新建。
  * @property {'character'|'form'} [selfNameMode] 自我介绍和模型台词署名使用的名称。

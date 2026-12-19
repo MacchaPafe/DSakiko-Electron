@@ -37,6 +37,8 @@ export class StageActor {
 
   reset() {
     this.epoch++
+    this.preview = null
+    this.presentation = null
     this.clearThinkingMotion()
     this.clearTimedMotion()
     this.cancelModelLoad()
@@ -66,7 +68,22 @@ export class StageActor {
     this.pendingModel = null
   }
 
-  async showModel(presentation, restored = null) {
+  showModel(presentation) {
+    this.presentation = presentation
+    return this.loadModel(this.preview ?? presentation)
+  }
+
+  // 试穿期间继续接收会话的真实选择，取消时回到最新服装，避免覆盖另一台设备的变更。
+  previewOutfit(candidate) {
+    if (this.closed || this.preview === candidate) return
+    this.preview = candidate
+    this.planKey = null
+    void this.loadModel(candidate ?? this.presentation).then((shown) => {
+      if (shown && !this.closed) this.refresh?.()
+    })
+  }
+
+  async loadModel(presentation, restored = null) {
     const asset = presentation?.model ?? null
     const key = stageModelKey(presentation)
     if (!key && !this.surface?.model && !this.pendingModel && !this.state.failedOutfitKey) {
@@ -135,7 +152,7 @@ export class StageActor {
               )
                 return
               this.planKey = null
-              void this.showModel(presentation, next).then((shown) => {
+              void this.loadModel(presentation, next).then((shown) => {
                 if (shown) this.refresh?.()
               })
             },
@@ -198,7 +215,7 @@ export class StageActor {
     this.failedModel = null
     this.update({ failedOutfitKey: null, shownOutfitKey: null })
     this.planKey = null
-    void this.showModel(failed).then((shown) => {
+    void this.loadModel(failed).then((shown) => {
       if (shown) this.refresh?.()
     })
   }

@@ -12,7 +12,7 @@ import { diagnosticCommandQuery, unescapeDiagnosticMessage } from '../chat/diagn
 /** @typedef {{characterId: string|null, chatId: string|null, tab: 'single-character'|'scripted-dialogue'}} HomeTarget 稳定导航身份，与尚未创建的聊天草稿分离。 */
 /** @typedef {{connectionId: string, modelId: string}} ModelSelection 连接与模型的配对标识。 */
 /** @typedef {{formId: string, model: import('../../../../shared/contracts/characters.js').CharacterModel | null}} DraftOutfit 尚未建立对话时选中的舞台服装。 */
-/** @typedef {{text: string, pending: boolean, intent: object|null, chatId?: string, model?: ModelSelection|null, outfit?: DraftOutfit|null, userPersonaId?: string|null, speechEnabled?: boolean, savingReplyVoice?: boolean}} InputSession 单次应用内的草稿和可重试发送意图。 */
+/** @typedef {{text: string, pending: boolean, intent: object|null, chatId?: string, model?: ModelSelection|null, outfit?: DraftOutfit|null, userPersonaId?: string|null, speechEnabled?: boolean, savingModel?: boolean, savingReplyVoice?: boolean}} InputSession 单次应用内的草稿和可重试发送意图。 */
 /**
  * @typedef {object} HomeState 页面只读快照；草稿不写入导航存储。
  * @property {boolean} loading 初次读取尚未完成。
@@ -61,7 +61,8 @@ export class HomeFlow {
     Object.assign(this, { client, storage, draftStorage, randomId })
     this.listeners = new Set()
     this.inputs = new Map()
-    this.tabChats = new Map()
+    /** @type {Map<string, HomeTarget>} 空会话同样有确定的角色身份。 */
+    this.tabTargets = new Map()
     this.recoveries = new Map()
     this.activeEdits = new Map()
     this.epoch = 0
@@ -124,6 +125,17 @@ export class HomeFlow {
         target = JSON.parse(this.storage?.getItem(NAVIGATION_KEY) ?? 'null')
       } catch {
         /* 损坏的导航不影响正式数据。 */
+      }
+      try {
+        const other = JSON.parse(this.storage?.getItem('otherNavigation') ?? 'null')
+        if (
+          other &&
+          other.tab !== target?.tab &&
+          ['single-character', 'scripted-dialogue'].includes(other.tab)
+        )
+          this.tabTargets.set(other.tab, other)
+      } catch {
+        /* 另一个页签失效不影响当前会话。 */
       }
       // 存档舞台、完整对话和主页目录并行恢复。
       if (
@@ -313,9 +325,9 @@ export class HomeFlow {
   }
   select(target, { restoreStage = false } = {}) {
     this.stopChat?.()
-    if (target?.tab) {
-      this.tabChats.set(target.tab, target.chatId ?? null)
-    }
+    const previous = this.tabTargets.get(this.state.target.tab)
+    if (previous && previous.tab !== target.tab) this.rememberOther(previous)
+    this.tabTargets.set(target.tab, target)
     const epoch = ++this.epoch
     const input = this.input(target)
     this.update({
@@ -365,15 +377,26 @@ export class HomeFlow {
     }
     this.select(target)
   }
+  /** @param {HomeTarget} target 另一个页签最后停留的会话或新对话。 */
+  rememberOther(target) {
+    this.tabTargets.set(target.tab, target)
+    try {
+      this.storage?.setItem('otherNavigation', JSON.stringify(target))
+    } catch {
+      /* 本次运行仍然保留选择。 */
+    }
+  }
   setTab = (tab) => {
-    const rememberedId = this.tabChats.get(tab) ?? null
-    const chat = rememberedId
-      ? this.state.chats.find((item) => item.id === rememberedId && item.mode === tab)
-      : null
-    const characterId = chat
-      ? (chat.characterIds[0] ?? this.state.target.characterId)
-      : this.state.target.characterId
-    this.select({ ...this.state.target, characterId, chatId: chat?.id ?? null, tab })
+    if (tab === this.state.target.tab) return
+    const remembered = this.tabTargets.get(tab)
+    const chat = this.state.chats.find(
+      (item) => item.id === remembered?.chatId && item.mode === tab
+    )
+    let characterId = remembered?.characterId ?? this.state.target.characterId
+    if (chat) characterId = chat.characterIds[0] ?? characterId
+    else if (!this.state.characters.some((item) => item.id === characterId))
+      characterId = this.state.characters[0]?.id ?? null
+    this.select({ tab, characterId, chatId: chat?.id ?? null })
   }
   async createTheatre(characterIds, settings, title) {
     const draft = this.input({ tab: 'scripted-dialogue', chatId: null })
@@ -408,7 +431,13 @@ export class HomeFlow {
   async generateTheatre(expectedScript) {
     const { target, snapshot } = this.state
     const input = this.input()
-    if (!snapshot?.admission.canGenerate || input.pending || this.reasoningState().conflict) return
+    if (
+      !snapshot?.admission.canGenerate ||
+      input.savingModel ||
+      input.pending ||
+      this.reasoningState().conflict
+    )
+      return
     input.pending = true
     this.liveTheatre = target
     this.update({ sending: true, problem: null, ...this.pendingState() })
@@ -503,8 +532,10 @@ export class HomeFlow {
     try {
       await task
       await this.refreshSnapshot(id)
+      return true
     } catch (error) {
       if (this.state.target.chatId === id) this.update({ problem: error.message })
+      return false
     } finally {
       if (input.savingPreferences === task) delete input.savingPreferences
       finish()
@@ -575,15 +606,15 @@ export class HomeFlow {
     const id = this.state.target.chatId
     input.reasoningProfiles = { ...input.reasoningProfiles, [key]: value }
     this.update({})
-    if (id)
-      await this.saveToolPreference(
-        input,
-        id,
-        () => this.client.conversations.patchSettings(id, { reasoningProfiles: { [key]: value } }),
-        () => {
-          if (input.reasoningProfiles?.[key] === value) delete input.reasoningProfiles[key]
-        }
-      )
+    if (!id) return true
+    return this.saveToolPreference(
+      input,
+      id,
+      () => this.client.conversations.patchSettings(id, { reasoningProfiles: { [key]: value } }),
+      () => {
+        if (input.reasoningProfiles?.[key] === value) delete input.reasoningProfiles[key]
+      }
+    )
   }
   setDraft = (text) => {
     this.input().text = text
@@ -625,10 +656,16 @@ export class HomeFlow {
     } else if (!modelExists(connections, model)) {
       return
     }
+    const input = this.input()
+    if (input.savingModel || input.pending) return
+    input.savingModel = true
+    this.update({ problem: null })
     try {
-      if (target.chatId)
+      if (target.chatId) {
         await this.client.conversations.patchSettings(target.chatId, { generation: model })
-      else {
+        // 本机选择先于跨端订阅通知返回，发送前必须拿到切换后的设置。
+        await this.refreshSnapshot(target.chatId)
+      } else {
         const draft = this.input(target)
         draft.model = model
         if (this.state.target === target) this.update({ draftModel: model })
@@ -641,6 +678,9 @@ export class HomeFlow {
       }
     } catch (error) {
       if (this.state.target === target) this.update({ problem: error.message })
+    } finally {
+      delete input.savingModel
+      if (this.input() === input) this.update({})
     }
   }
 
@@ -761,7 +801,7 @@ export class HomeFlow {
   }
   /** @param {(chatId: string) => void} [onAccepted] 确认受理后通知舞台。 @param {boolean} [diagnosticCommands] 当前是否使用美元命令。 @returns {Promise<void>} 失败重试复用业务身份，迟到响应仅修改原会话。 */
   send = async (onAccepted, diagnosticCommands = false) => {
-    const target = { ...this.state.target }
+    const target = this.state.target
     const input = this.input(target)
     const draft = input.text
     // 草稿不限历史。点击发送后即使还需等待偏好设置，也不能悄悄换成新历史。
@@ -769,6 +809,7 @@ export class HomeFlow {
     if (missingModel(this.state)) return
     if (
       input.pending ||
+      input.savingModel ||
       input.savingReplyVoice ||
       slashCommandQuery(draft) !== null ||
       (diagnosticCommands && diagnosticCommandQuery(draft) !== null) ||
@@ -893,6 +934,8 @@ export class HomeFlow {
       onAccepted?.(chatId)
       // 已打开的对话会收到本轮更新，重新选择会丢掉订阅基线和已加载的舞台。
       if (!target.chatId && inputKey(this.state.target) === key) this.select({ ...target, chatId })
+      else if (!target.chatId && this.tabTargets.get(target.tab) === target)
+        this.rememberOther({ ...target, chatId })
       await this.refreshChats()
     } catch (error) {
       if (error.code === 'history_changed') {
@@ -955,7 +998,10 @@ export class HomeFlow {
         })
       }
     }
-    for (const [mode, id] of this.tabChats) if (deleted.has(id)) this.tabChats.set(mode, null)
+    for (const saved of this.tabTargets.values()) {
+      if (saved.tab !== target.tab && deleted.has(saved.chatId))
+        this.rememberOther({ ...saved, chatId: null })
+    }
     if (deleted.has(target.chatId)) {
       const index = chats.findIndex((c) => c.id === target.chatId)
       const old = chats[index]

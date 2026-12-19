@@ -1727,7 +1727,7 @@ export class Conversations {
         run.preview.lineId = ref.lineId
       else this.discardFirstLine(run)
     }
-    const guide = this.guide(line, !voiced, run.guides.length > 0)
+    const guide = this.guide(line, ref, !voiced, run.guides.length > 0)
     if (!run.guides.length) {
       const lottery = state.chat.meta.lotteries?.find((item) => item.deliveredTurnId === run.turnId)
       if (lottery?.revealAt) guide.revealAt = lottery.revealAt
@@ -1741,12 +1741,19 @@ export class Conversations {
   /**
    * 将对话台词对象转换为供演出模块使用的演出计划项（Guide）。
    * @param {import('../../shared/contracts/conversation.js').DialogueLine} line 对话台词对象。
+   * @param {LineRef} ref 台词在本次对话中的存档位置。
    * @param {boolean} [ready] 该台词是否已无需等待语音合成即可直接播放，默认 true。
    * @param {boolean} [pauseBefore] 本轮后续台词是否需要在舞台上留出换句停顿。
    * @returns {import('../../shared/contracts/presentation.js').Guide} 演出计划项对象。
    */
-  guide(line, ready = true, pauseBefore = false) {
+  guide(line, ref, ready = true, pauseBefore = false) {
     return {
+      lineRef: {
+        turnId: ref.turnId,
+        messageId: ref.messageId,
+        partId: ref.partId,
+        lineId: ref.lineId
+      },
       slotId: line.speakerId,
       text: line.text,
       translation: line.translation,
@@ -2662,14 +2669,25 @@ export class Conversations {
       if (target.kind === 'line') {
         const line = this.locate(chat, target.line)
         requireValue(line, 'line_missing')
-        lines = [line]
+        lines = [{ line, ref: target.line }]
       } else {
-        lines = turn.messages
-          .flatMap((message) => message.parts ?? [])
-          .filter((part) => part.kind === 'dialogue')
-          .flatMap((part) => part.lines)
+        lines = []
+        for (const message of turn.messages) {
+          for (const part of message.parts ?? []) {
+            if (part.kind !== 'dialogue') continue
+            for (const line of part.lines) {
+              const ref = {
+                turnId: turn.id,
+                messageId: message.id,
+                partId: part.id,
+                lineId: line.id
+              }
+              lines.push({ line, ref })
+            }
+          }
+        }
       }
-      const playable = lines.filter(isReplayableDialogue)
+      const playable = lines.filter(({ line }) => isReplayableDialogue(line))
       if (!playable.length) continue
       // 回放只还原演员与表演，背景使用该对话当前的舞台设置。
       const saved = turn.meta?.replayScene ?? (fallback ??= await this.scene(chat, false))
@@ -2690,7 +2708,9 @@ export class Conversations {
       }
       const materials = await this.performance.resolveReplay(
         scene,
-        playable.map((line, index) => this.guide(line, true, guides.length + index > 0)),
+        playable.map(({ line, ref }, index) =>
+          this.guide(line, ref, true, guides.length + index > 0)
+        ),
         chat.mode === 'single-character'
       )
       first ??= materials

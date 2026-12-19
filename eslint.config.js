@@ -11,6 +11,7 @@ export default [
     ignores: [
       'node_modules/**',
       '.local/**',
+      '.scratch/**',
       '.runtime-build/**',
       'out/**',
       'dist/**',

@@ -21,29 +21,28 @@ export class Live2DRuntimeAdapter {
   }
 
   /**
-   * 仅用于离屏构图。Cubism 4 在动作、物理和姿势都推进后才用参数重算顶点。
-   * 前 29 步没有人读取顶点，临时跳过当前实例的网格重算，最后一步恢复正常绘制。
-   * @param {()=>void} renderFrame 推进一步并绘制。
-   * @param {number} dt 每步的毫秒数。
+   * 在跳过顶点网格重算的前提下快进模拟步数，供离屏构图与肖像物理落定复用。
+   * @param {number} steps 推进的帧数。
+   * @param {number} dt 每步毫秒数。
+   * @returns {boolean} 是否成功完成快进；不支持时由调用方退回完整绘制。
    */
-  prepareBounds(renderFrame, dt) {
-    if (this.version === 'v2') return renderFrame()
+  advanceSimulation(steps, dt) {
+    // V2 的 update 会直接使用 WebGL。命中构图缓存时尚未由 Pixi 绑定上下文，
+    // 只能在真正的渲染帧内更新，不能像 V3 一样在首帧前单独推进物理。
+    if (this.version !== 'v3') return false
     const model = this.model
     const internal = model.internalModel
     const core = internal?.coreModel
     const original = core?.update
     const descriptor = core && Object.getOwnPropertyDescriptor(core, 'update')
-    const supported =
+    const canSkipMesh =
       typeof original === 'function' &&
       typeof internal.update === 'function' &&
       Number.isFinite(model.deltaTime) &&
       Number.isFinite(model.elapsedTime) &&
       (descriptor ? descriptor.configurable : Object.isExtensible(core))
-    if (!supported) {
-      for (let frame = 0; frame < 30; frame++) renderFrame()
-      return
-    }
-    let remaining = 29
+    if (!canSkipMesh) return false
+    let remaining = steps
     try {
       Object.defineProperty(core, 'update', { configurable: true, value: () => {} })
       while (remaining > 0) {
@@ -55,6 +54,21 @@ export class Live2DRuntimeAdapter {
     } finally {
       if (descriptor) Object.defineProperty(core, 'update', descriptor)
       else delete core.update
+    }
+    return true
+  }
+
+  /**
+   * 仅用于离屏构图。Cubism 4 在动作、物理和姿势都推进后才用参数重算顶点。
+   * 前 29 步没有人读取顶点，临时跳过当前实例的网格重算，最后一步恢复正常绘制。
+   * @param {()=>void} renderFrame 推进一步并绘制。
+   * @param {number} dt 每步的毫秒数。
+   */
+  prepareBounds(renderFrame, dt) {
+    if (this.version === 'v2') return renderFrame()
+    if (!this.advanceSimulation(29, dt)) {
+      for (let frame = 0; frame < 30; frame++) renderFrame()
+      return
     }
     renderFrame()
   }
@@ -189,6 +203,70 @@ export class Live2DRuntimeAdapter {
     }
     if (!isCurrent()) return false
     return this.model.expression(expressionId)
+  }
+
+  /**
+   * 离屏肖像专用：加载表情并取消淡入时长，使单帧渲染即可完整呈现表情。
+   * @param {string | null | undefined} expressionId 表情名称。
+   * @param {() => boolean} [isCurrent] 任务是否仍有效。
+   * @returns {Promise<boolean>} 表情是否已应用。
+   */
+  async applyInstantExpression(expressionId, isCurrent = () => true) {
+    if (!expressionId) return false
+    const manager = this.model.internalModel?.motionManager?.expressionManager
+    const index = manager?.getExpressionIndex?.(expressionId)
+    if (!Number.isInteger(index) || index < 0) return false
+    const expression = await manager.loadExpression(index)
+    if (!expression || !isCurrent()) return false
+    // 离屏截帧不等待实时时钟推进，将淡入时长归零使表情在首帧即满权重生效。
+    if (this.version === 'v3') expression.setFadeInTime?.(0)
+    else expression.setFadeIn?.(0)
+    return this.model.expression(expressionId)
+  }
+
+  /**
+   * 离屏肖像沿用模型的正面待机姿态，禁用随机眨眼并让头发与衣饰稳定。
+   * @param {string|null} expressionId 模型为侧栏提供的表情。
+   * @returns {void}
+   */
+  preparePortraitPose(expressionId) {
+    const internal = this.model.internalModel
+    if (!internal) return
+    // 离屏实例截帧后即销毁，移除自动眨眼以避免碰巧截到闭眼帧。
+    internal.eyeBlink = null
+    this.advanceSimulation(12, 1000 / 60)
+    // 在动作、表情和口型全部结算后，只对最终截图这一帧调整笑意。
+    internal.once('beforeModelUpdate', () => this.applyPortraitSmile(expressionId))
+  }
+
+  applyPortraitSmile(expressionId) {
+    const core = this.model.internalModel.coreModel
+    if (this.version === 'v2') {
+      // 部分旧模型只登记了 idle 和 serious。仅在有对应嘴型参数时直接摆出浅笑。
+      const mouth = core.getParamIndex('PARAM_MOUTH_FORM_01')
+      // 缺少参数时 V2 也会分配索引，并给出极大的默认上限。旧版嘴型的实际上限随模型变化。
+      const maximum = core.getModelContext().getParamMax(mouth)
+      if (!(maximum >= 0.5 && maximum <= 1.5)) return
+      core.setParamFloat(mouth, maximum * 0.35)
+      core.setParamFloat('PARAM_MOUTH_OPEN_Y', 0)
+      this.applyEyeOpen(1, 1)
+      return
+    }
+    if (!/^exp_smile0[12]$/i.test(expressionId)) return
+    // 同名浅笑的眉形、笑眼和嘴型因角色而异。保留各自的眉形比例，收敛笑意并闭口。
+    const strength = 0.35
+    for (const side of ['L', 'R']) {
+      for (const suffix of ['X', 'Y', 'Angle', 'Form']) {
+        const id = 'ParamBrow' + side + suffix
+        core.setParameterValueById(id, core.getParameterValueById(id) * strength)
+      }
+      core.setParameterValueById('ParamEye' + side + 'Smile', 0)
+    }
+    core.setParameterValueById('Paramfun', strength)
+    core.setParameterValueById('ParamEmo1', strength)
+    core.setParameterValueById('ParamMouthForm', strength)
+    core.setParameterValueById('ParamMouthOpenY', 0)
+    this.applyEyeOpen(1, 1)
   }
 
   setWaitingFace(waiting) {

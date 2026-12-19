@@ -124,6 +124,7 @@
 
 /**
  * @typedef {object} Guide
+ * @property {import('./conversation.js').LineRef} [lineRef] 本句的原始历史位置。非对话演出或旧版服务可省略。
  * @property {string} slotId 目标演员位置，必须存在于 sequence 的场景中。
  * @property {string | null} text 演出文本；null 表示没有文本。
  * @property {string | null} translation 可选翻译，不自动作为语音合成文本。

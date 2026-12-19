@@ -1,0 +1,363 @@
+html[data-mobile]
+  :is(input, textarea, select):not([type='checkbox'], [type='radio'], [type='range']) {
+  font-size: 16px;
+}
+html[data-mobile]
+  :is(
+    .home-delete,
+    .command-confirmation,
+    .search-select-popover,
+    .history-action-menu,
+    .diag-popover
+  ) {
+  max-width: calc(100vw - 24px);
+  max-height: calc(var(--mobile-height) - 30px);
+  overflow: auto;
+}
+html[data-mobile] dialog.floating-dialog {
+  inset: var(--mobile-offset) 0 auto;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  max-height: var(--mobile-height);
+  height: var(--mobile-height);
+  border: 0;
+  border-radius: 0;
+  padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+}
+html[data-mobile] .floating-dialog-page {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+html[data-mobile] .floating-dialog-page > * {
+  min-width: 0;
+  max-width: 100%;
+}
+html[data-mobile] .settings-layout {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+html[data-mobile] .settings-layout > [hidden] {
+  display: none;
+}
+html[data-mobile] .settings-sidebar {
+  padding: 12px 14px;
+  border: 0;
+  background: var(--background);
+}
+html[data-mobile] .settings-sidebar h1 {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  margin: 0 8px 14px;
+}
+html[data-mobile] .settings-sidebar .mobile-directory-close {
+  float: right;
+  height: 44px;
+  width: 44px;
+}
+html[data-mobile] .settings-sidebar nav button {
+  font-size: 16px;
+  min-height: 50px;
+  gap: 14px;
+  background: var(--card);
+  color: var(--foreground);
+}
+html[data-mobile] .settings-sidebar nav button::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  margin-left: auto;
+  color: var(--muted-foreground);
+}
+html[data-mobile] .settings-topbar,
+html[data-mobile] .role-manager > header {
+  padding: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+html[data-mobile] :is(.settings-topbar, .role-manager > header) h2 {
+  font-size: 18px;
+}
+html[data-mobile]
+  :is(
+    .settings-topbar,
+    .role-manager > header,
+    .role-columns aside,
+    .settings-form-footer,
+    .stage-wardrobe
+  )
+  button {
+  min-height: 44px;
+}
+html[data-mobile] :is(.mobile-settings-back, .settings-dismiss) {
+  min-width: 44px;
+}
+html[data-mobile] .settings-content {
+  padding: 6px 14px 32px;
+  scrollbar-gutter: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] .settings-card {
+  padding: 14px;
+  min-width: 0;
+}
+html[data-mobile]
+  .settings-content
+  :is(
+    .settings-row-actions,
+    .settings-model-row,
+    .settings-card-title,
+    .settings-form-footer,
+    .settings-group-title,
+    .settings-reply-language-row,
+    .settings-inline-check,
+    .model-reasoning-modes,
+    .settings-confirm,
+    .settings-form,
+    .settings-switch-row:has(.settings-segment)
+  ) {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-mobile]
+  .settings-content
+  :is(
+    .settings-form fieldset,
+    .settings-model-row > *,
+    .settings-switch-copy,
+    .settings-form label,
+    .settings-segment,
+    .settings-connection-summary
+  ) {
+  min-width: 0;
+  max-width: 100%;
+}
+html[data-mobile] .settings-content .settings-segment {
+  flex-wrap: wrap;
+  --tab-height: 44px;
+  --tab-padding: 7px;
+}
+html[data-mobile] .settings-content .quality-choice {
+  flex-wrap: nowrap;
+}
+html[data-mobile] .settings-content .quality-choice .settings-segment {
+  --tab-padding: 2px;
+  --tab-font-size: 12px;
+}
+html[data-mobile]
+  .role-manager[data-role-detail]
+  > header:has([aria-label='返回角色列表'])
+  > button {
+  order: -1;
+}
+html[data-mobile] .quality-settings .quality-rows {
+  padding: 0 12px;
+}
+html[data-mobile] .quality-settings .quality-device-note {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+html[data-mobile] .role-columns {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+html[data-mobile] .role-manager[data-role-detail] .role-columns:not(.persona-columns) > aside,
+html[data-mobile]
+  .role-manager:not([data-role-detail])
+  .role-columns:not(.persona-columns)
+  > .role-detail {
+  display: none;
+}
+html[data-mobile] .role-columns.persona-columns {
+  grid-template-rows: minmax(116px, 32%) minmax(0, 1fr);
+}
+html[data-mobile] .persona-columns aside {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 6px 12px;
+  gap: 4px;
+}
+html[data-mobile] .persona-columns aside nav {
+  grid-column: 1/-1;
+}
+html[data-mobile]
+  :is(
+    .role-scroll,
+    .role-content,
+    .role-detail,
+    .role-card,
+    .role-profile-meta,
+    .persona-management-panel
+  ) {
+  min-width: 0;
+  max-width: 100%;
+}
+html[data-mobile] .role-content {
+  padding: 12px;
+}
+html[data-mobile]
+  :is(
+    .role-persona-toolbar,
+    .role-actions,
+    .role-row,
+    .role-mode-choices,
+    .role-profile,
+    .role-field-header,
+    .role-persona-header,
+    .role-check,
+    .theatre-reference-tools,
+    .download-center-header,
+    .outfit-nav-bar,
+    .stage-resource-actions
+  ) {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-mobile]
+  :is(
+    .theatre-cast-grid,
+    .theatre-detail-grid,
+    .theatre-details-grid,
+    .voice-update-items,
+    .diag-viewer-body
+  ) {
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-mobile]
+  :is(
+    .theatre-form-body,
+    .theatre-form-header,
+    .theatre-form-footer,
+    .download-center-content,
+    .download-center-header,
+    .outfit-page-heading,
+    .outfit-panel-content
+  ) {
+  padding: 12px;
+}
+html[data-mobile] .diag-viewer-body {
+  grid-template-rows: minmax(96px, 30%) minmax(0, 1fr);
+}
+html[data-mobile] .diag-run-list {
+  width: 100%;
+}
+html[data-mobile] .story-log {
+  inset: var(--mobile-offset) 0 auto;
+  width: 100%;
+  height: var(--mobile-height);
+  max-width: none;
+  max-height: none;
+}
+/* 关闭键独占右侧留白，列表上下滚动时不会经过其触控区域。 */
+html[data-mobile] .story-log-list {
+  inset-block: var(--safe-t) var(--safe-b);
+  width: min(64%, 100% - 2 * (max(var(--edge-l), var(--edge-r)) + 52px));
+  padding: 8px;
+}
+html[data-mobile] .story-log-close {
+  right: max(var(--edge-r), 9% - 22px);
+  top: var(--safe-t);
+  z-index: 1;
+}
+html[data-mobile] .story-log-close svg {
+  width: 26px;
+  height: 26px;
+}
+html[data-mobile] .story-entry {
+  padding: 9px 54px 11px 14px;
+  margin-bottom: 7px;
+  line-height: 1.4;
+}
+html[data-mobile] .story-entry .story-speaker {
+  margin-bottom: 5px;
+  font-size: 15px;
+  padding: 0 0 2px 5px;
+}
+html[data-mobile] .story-entry .message-text {
+  font-size: 14px;
+  padding-left: 5px;
+}
+html[data-mobile] .story-entry .story-translation {
+  padding: 0;
+  margin-top: 3px;
+}
+html[data-mobile] .story-entry .story-translation .message-text {
+  font-size: 13px;
+}
+html[data-mobile] .story-entry-action {
+  width: 32px;
+  right: 12px;
+}
+html[data-mobile] .story-entry-action::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+html[data-mobile] .story-entry-action svg {
+  width: 18px;
+}
+html[data-mobile] .onboarding-shell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: var(--mobile-height);
+  padding-top: var(--safe-t);
+}
+html[data-mobile] .welcome-entry {
+  max-height: 58dvh;
+  overflow: auto;
+  padding: 8px var(--edge-r) var(--base-b) var(--edge-l);
+}
+html[data-mobile] .welcome-card {
+  width: 100%;
+  max-width: 420px;
+  gap: 16px;
+  padding: 18px;
+}
+html[data-mobile] .welcome-characters {
+  bottom: 8px;
+  max-width: 96%;
+  overflow: auto;
+}
+html[data-mobile] .onboarding-shell.setup-page {
+  grid-template-rows: minmax(0, 1fr);
+}
+html[data-mobile] .setup-page .welcome-stage {
+  display: none;
+}
+html[data-mobile] .setup-panel {
+  min-width: 0;
+  gap: 12px;
+  padding: 14px var(--edge-r) var(--base-b) var(--edge-l);
+}
+html[data-mobile]
+  :is(.setup-steps, .setup-brand, .setup-footer-actions, .setup-footer, .resource-task-row) {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-mobile] .setup-steps li {
+  font-size: 12px;
+}
+html[data-mobile] .setup-heading h1 {
+  font-size: 22px;
+}
+html[data-mobile] .setup-footer-actions button {
+  flex: 1;
+  min-width: 0;
+}
+@media (orientation: landscape) {
+  html[data-mobile] .onboarding-shell:not(.setup-page) {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 48%);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  html[data-mobile] .welcome-entry {
+    max-height: 100%;
+  }
+}

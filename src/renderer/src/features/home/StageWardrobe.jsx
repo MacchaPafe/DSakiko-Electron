@@ -72,6 +72,7 @@ export function StageWardrobe({
   participants,
   onActor,
   onChoose,
+  previewActor,
   onManage,
   onRetryModel,
   onClose
@@ -133,7 +134,7 @@ export function StageWardrobe({
     return () => clearTimeout(timer)
   }, [open, formError])
 
-  if (!open) return null
+  const [preview, setPreview] = useState(null)
   const definition = result?.definition
   const forms = definition?.forms ?? role?.forms ?? []
   const hasMultipleForms = Boolean(!participants && forms.length > 1)
@@ -144,9 +145,18 @@ export function StageWardrobe({
   const selectedId =
     chatSelection?.modelOverrides?.[formId] ?? draftOutfit?.model?.id ?? form?.defaultModelId
   const selected = models.find((item) => item.id === selectedId)
+  const candidate =
+    open && previewActor && models.includes(preview) && preview !== selected ? preview : null
+  useEffect(() => {
+    if (!previewActor || !candidate) return
+    previewActor.previewOutfit(candidate.presentation)
+    return () => previewActor.previewOutfit(null)
+  }, [previewActor, candidate])
+  if (!open) return null
+  const chosen = candidate ?? selected
   const shown = stageState.shownOutfitKey
   const current = shown
-    ? (models.find((item) => item === selected && stageModelKey(item.presentation) === shown) ??
+    ? (models.find((item) => item === chosen && stageModelKey(item.presentation) === shown) ??
       models.find((item) => stageModelKey(item.presentation) === shown))
     : null
 
@@ -174,6 +184,7 @@ export function StageWardrobe({
     setSavingId(model.id)
     try {
       await onChoose(form.id, model)
+      if (previewActor) onClose()
     } catch (error) {
       setSaveError({
         id: model.id,
@@ -205,11 +216,18 @@ export function StageWardrobe({
     onManage(formId ?? role.defaultFormId)
   }
 
+  function selectOutfit(model, failed) {
+    if (savingDraft || savingId !== null) return
+    if (!previewActor) return void choose(model)
+    if (failed) return onRetryModel()
+    setPreview(model)
+  }
+
   function renderModel(model) {
     const active = current?.id === model.id
     const failed =
-      model === selected && stageState.failedOutfitKey === stageModelKey(model.presentation)
-    const changing = savingId === model.id || (model === selected && !active && !failed)
+      model === chosen && stageState.failedOutfitKey === stageModelKey(model.presentation)
+    const changing = savingId === model.id || (model === chosen && !active && !failed)
     const error = saveError?.id === model.id ? saveError.message : null
     return (
       <div className="stage-outfit" key={model.id}>
@@ -217,10 +235,10 @@ export function StageWardrobe({
           variant="ghost"
           className="stage-outfit-option"
           data-outfit-option
-          data-selected={model === selected || undefined}
+          data-selected={model === chosen || undefined}
           aria-pressed={active}
-          aria-disabled={savingDraft || savingId !== null || (!failed && model === selected)}
-          onClick={() => void choose(model)}
+          aria-disabled={savingDraft || savingId !== null || (!failed && model === chosen)}
+          onClick={() => selectOutfit(model, failed)}
         >
           <span className="stage-outfit-name">
             <span>{model.name || model.id}</span>
@@ -231,7 +249,7 @@ export function StageWardrobe({
           {active && (
             <span className="stage-outfit-current">
               <Check size={14} />
-              当前
+              {model === candidate ? '预览' : '当前'}
             </span>
           )}
           {changing && (
@@ -345,6 +363,16 @@ export function StageWardrobe({
           管理服装
           <ChevronRight size={14} aria-hidden="true" />
         </Button>
+        {candidate && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={savingDraft || !!savingId || current !== candidate}
+            onClick={() => void choose(candidate)}
+          >
+            确认换装
+          </Button>
+        )}
       </footer>
     </section>
   )

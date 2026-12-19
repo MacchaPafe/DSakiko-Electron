@@ -103,7 +103,7 @@
   cursor: default;
 }
 
-.search-select-popover:has(.search-select-footer) {
+.search-select-popover:not([data-combined]):has(.search-select-footer) {
   scroll-padding-bottom: 42px;
 }
 
@@ -120,4 +120,41 @@
   justify-content: space-between;
   width: 100%;
   color: var(--muted-foreground);
+}
+
+/* 模型列表独立滚动，让强度和管理入口按实际高度占位。 */
+.search-select-popover[data-combined]:popover-open {
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+}
+.search-select-popover[data-combined] > [role='listbox'] {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.search-select-popover[data-combined] > .search-select-footer {
+  position: static;
+  flex: none;
+}
+.model-effort {
+  padding: 0 6px 9px;
+}
+.model-effort .segmented-tabs {
+  flex-wrap: wrap;
+}
+.model-effort .segmented-tabs button {
+  flex: 1;
+  padding: 0 7px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.model-reset-note {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  font-size: 12px;
+  width: 210px;
+  background: var(--popover);
+  padding: 8px;
+  border-radius: 8px;
 }

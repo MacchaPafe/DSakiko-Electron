@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest'
 import {
   placeToolbar,
+  placeFromToggle,
+  relativeAnchor,
   placeWardrobe
 } from '../../src/renderer/src/features/home/stage-toolbar-layout.js'
 
@@ -53,4 +55,35 @@ test('服装面板随右侧工具栏向左，随底部工具栏向上，定位�
   const above = placeWardrobe(stage, bottomBar, trigger, size, true)
   expect(above.left).toBe(bottomBar.left)
   expect(above.top + size.height).toBeLessThan(bottomBar.top)
+})
+
+test('开关向四边展开，收起中心在窗口缩放后保持相对位置', () => {
+  const sizes = {
+    vertical: { width: 48, height: 420 },
+    horizontal: { width: 432, height: 48 }
+  }
+  for (const [x, y, orientation, reverse] of [
+    [56, 74, 'vertical', true],
+    [70, 620, 'vertical', false],
+    [80, 310, 'horizontal', true],
+    [680, 310, 'horizontal', false]
+  ]) {
+    const saved = relativeAnchor(
+      { left: x - 20, top: y - 20, width: 40, height: 40 },
+      stage,
+      orientation,
+      !reverse
+    )
+    const position = placeFromToggle(saved, stage, sizes)
+    expect(position).toMatchObject({ orientation, reverse })
+    expect(position.distance).toBeCloseTo(0)
+    const larger = placeFromToggle(saved, { ...stage, width: 1488, height: 1360 }, sizes)
+    expect(larger.distance).toBeCloseTo(0)
+  }
+  const edge = placeFromToggle(
+    { x: 0, y: 0, orientation: 'vertical', reverse: false },
+    stage,
+    sizes
+  )
+  expect(edge).toMatchObject({ left: 8, top: 40, reverse: true })
 })

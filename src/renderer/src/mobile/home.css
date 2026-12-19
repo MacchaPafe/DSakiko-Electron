@@ -1,0 +1,783 @@
+/* 本文件只进入 Web 构建。根标记同时约束后来加载的主题与挂载到 body 的浮层。 */
+html[data-mobile] {
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --edge-l: max(12px, var(--safe-l));
+  --edge-r: max(12px, var(--safe-r));
+  --base-b: max(10px, var(--safe-b));
+  --bar-t: calc(var(--safe-t) + 8px);
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+html[data-mobile][data-keyboard] {
+  --safe-b: 0px;
+}
+/* Edge 用根节点的配色绘制键盘上方的系统导航区。让两侧背景与其连续。 */
+html[data-mobile][data-edge-overlay]:fullscreen:has(.home-page[data-story]) {
+  color-scheme: dark;
+  background-color: #121212;
+}
+html[data-mobile][data-edge-overlay]:fullscreen:has(.home-page[data-story]) body {
+  background-color: #121212;
+}
+html[data-mobile] .home-page {
+  position: fixed;
+  top: var(--mobile-offset);
+  left: 0;
+  height: var(--mobile-height);
+}
+html[data-mobile] .home-stage {
+  isolation: isolate;
+  --sheet-footer: 72px;
+  --sheet-height: calc(var(--sheet-footer) + 44px);
+}
+html[data-mobile] .home-sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 15;
+  width: min(85%, 380px);
+  gap: 9px;
+  padding: var(--bar-t) 12px var(--base-b) var(--edge-l);
+  box-shadow: 5px 0 30px var(--shadow-ink);
+}
+html[data-mobile] .mobile-shade {
+  position: absolute;
+  inset: 0;
+  background: #13192963;
+  z-index: 14;
+}
+/* 留在原位的舞台不参加抽屉过渡，收起时立即停用焦点和点击。 */
+html[data-mobile] .home-page:not([data-story]) .home-sidebar {
+  display: flex;
+}
+html[data-mobile] .home-page[data-sidebar-hidden] .home-sidebar {
+  transform: translateX(-100%);
+  visibility: hidden;
+}
+html[data-mobile] .mobile-shade:disabled {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile] .home-sidebar,
+  html[data-mobile] .mobile-shade {
+    transition:
+      transform 220ms cubic-bezier(0.2, 0.75, 0.25, 1),
+      opacity 180ms,
+      visibility 220ms;
+  }
+}
+html[data-mobile] .home-sidebar :is(button, .home-role) {
+  min-height: 44px;
+}
+html[data-mobile] .home-sidebar .home-role-affiliation {
+  min-height: 32px;
+  min-width: 32px;
+  pointer-events: auto;
+}
+html[data-mobile] .home-sidebar .home-role-affiliation::before {
+  inset: -6px;
+}
+html[data-mobile] .home-navigation {
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1;
+}
+html[data-mobile] .home-brand {
+  padding: 0;
+}
+html[data-mobile] .home-sidebar :is(.home-chat-delete, .home-role-affiliation) {
+  opacity: 1;
+  visibility: visible;
+}
+html[data-mobile] .home-stage :is(.mobile-actions, .sidebar-restore) {
+  position: absolute;
+  top: var(--bar-t);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+html[data-mobile] .home-stage .sidebar-restore {
+  left: var(--edge-l);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  justify-content: center;
+}
+html[data-mobile] .mobile-actions {
+  right: var(--edge-r);
+}
+html[data-mobile] .home-stage :is(.mobile-actions button, .sidebar-restore, .reminder-handle) {
+  min-width: 44px;
+  min-height: 44px;
+  background: var(--glass-toolbar);
+  color: var(--foreground);
+  border-radius: 24px;
+  box-shadow: 0 2px 12px var(--shadow-card);
+  backdrop-filter: blur(12px);
+}
+html[data-mobile] .mobile-story {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+html[data-mobile] .history-handle.reminder-handle {
+  right: auto;
+  left: calc(var(--edge-l) + 50px);
+  top: var(--bar-t);
+  height: 44px;
+  transform: none;
+}
+html[data-mobile] .home-page:not([data-story]) .home-canvas {
+  transform-origin: 50% 0;
+  transform: scale(var(--camera-scale, 1));
+  touch-action: none;
+}
+html[data-mobile] .home-page:not([data-story]) .home-bottom {
+  left: var(--edge-l);
+  right: var(--edge-r);
+  bottom: var(--base-b);
+  width: auto;
+  max-width: none;
+  transform: none;
+  gap: 44px;
+  z-index: 4;
+  pointer-events: none;
+  isolation: isolate;
+}
+html[data-mobile] .home-bottom > * {
+  pointer-events: auto;
+}
+html[data-mobile] .home-page:not([data-story]) .home-bottom:has(section.home-subtitle)::before {
+  inset: -62px calc(-1 * var(--edge-r)) calc(-1 * var(--base-b)) calc(-1 * var(--edge-l));
+  background: linear-gradient(transparent, #10162755 70px, #10162763 74%, #10162759);
+}
+html[data-mobile] .home-page .home-subtitle {
+  padding: 4px 7px;
+  max-height: calc(var(--mobile-height) * 0.31);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+html[data-mobile] .home-subtitle .subtitle-name {
+  margin-bottom: 3px;
+  font-size: 15px;
+}
+html[data-mobile] .home-subtitle .subtitle-text {
+  font-size: 17px;
+  line-height: 1.5;
+}
+html[data-mobile] .home-subtitle .subtitle-translation {
+  font-size: 14px;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+html[data-mobile] .home-stage[data-history-progress] .home-bottom .home-subtitle {
+  pointer-events: none;
+}
+html[data-mobile] .home-stage[data-history-progress='1.000'] .home-bottom .home-subtitle {
+  visibility: hidden;
+}
+html[data-mobile] .mobile-grip {
+  position: absolute;
+  height: 44px;
+  width: clamp(48px, calc(100% - 274px), 176px);
+  left: 50%;
+  transform: translateX(-50%);
+  top: max(var(--bar-t), calc(100% - var(--sheet-height)));
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: ns-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+html[data-mobile] .mobile-grip span {
+  width: 42px;
+  height: 5px;
+  border-radius: 4px;
+  background: white;
+  box-shadow:
+    0 0 0 1px #121a3459,
+    0 1px 6px #11152c99;
+}
+html[data-mobile] .home-stage:has(.history-panel) .mobile-grip span {
+  background: var(--muted-foreground);
+  box-shadow: none;
+  opacity: 0.74;
+}
+html[data-mobile] .home-stage .history-panel {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  max-height: 100%;
+  max-width: none;
+  padding: calc(44px + var(--sheet-full) * (var(--safe-t) + 12px)) var(--safe-r) var(--sheet-footer)
+    var(--safe-l);
+  background: var(--background);
+  border-radius: 0;
+  border: 0;
+  backdrop-filter: none;
+  z-index: 2;
+  box-shadow: none;
+}
+html[data-mobile] .history-panel > header {
+  position: absolute;
+  inset: 0 var(--edge-r) auto var(--edge-l);
+  padding: 0;
+  border: 0;
+  height: 44px;
+  justify-content: flex-end;
+}
+html[data-mobile] .history-panel > header[data-has-tabs] {
+  position: static;
+  display: flex;
+  justify-content: center;
+  height: auto;
+  padding: 0 8px 5px;
+}
+html[data-mobile] .history-panel .history-panel-close {
+  position: absolute;
+  top: 0;
+  right: var(--edge-r);
+  width: 44px;
+  height: 44px;
+  transform: rotate(90deg);
+}
+html[data-mobile] :is(.history-panel-title, .history-resize),
+html[data-mobile] [data-full] .history-panel-close {
+  display: none;
+}
+html[data-mobile] .history-scroll {
+  padding: 6px 14px 12px;
+  gap: 12px;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] .history-panel .history-latest {
+  bottom: calc(var(--sheet-footer) + 6px);
+  right: var(--edge-r);
+  left: auto;
+  transform: none;
+}
+html[data-mobile]
+  .history-panel
+  :is(.history-action-trigger, .history-turn-footer, .history-play-audio) {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+html[data-mobile] .history-panel :is(.history-message, .history-turn) {
+  flex-shrink: 0;
+  min-width: 0;
+}
+html[data-mobile] .history-panel .history-bubble {
+  max-width: 100%;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] .history-panel .history-message-header button {
+  min-width: 36px;
+  min-height: 36px;
+}
+html[data-mobile] .history-action-menu [role='menuitem'] {
+  min-height: 44px;
+}
+
+/* 工具条展开时仍使用原来的输入节点、语音录制和发送按钮。 */
+html[data-mobile] .home-page .home-bottom .home-composer {
+  display: grid;
+  position: relative;
+  grid-template-columns: 44px minmax(0, 1fr) auto auto;
+  align-items: end;
+  gap: 0;
+  padding: 3px 4px;
+  transition: none;
+  border-radius: 20px;
+}
+html[data-mobile] .home-composer-group[data-compact] .home-composer {
+  display: none !important;
+}
+html[data-mobile] .home-page .home-composer textarea {
+  padding: 10px 2px;
+  min-height: 44px;
+  max-height: 116px;
+  font-size: 16px;
+  grid-column: 2;
+  grid-row: 1;
+}
+html[data-mobile] .home-page .home-bottom :is(.home-composer-toolbar, .home-composer-actions) {
+  display: contents;
+  container-type: normal;
+  pointer-events: auto;
+}
+html[data-mobile] .home-composer .mobile-plus {
+  grid-column: 1;
+  grid-row: 1;
+}
+html[data-mobile] .home-composer .home-voice-input {
+  grid-column: 3;
+  grid-row: 1;
+}
+html[data-mobile] .home-composer .home-composer-send {
+  grid-column: 4;
+  grid-row: 1;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 15px;
+}
+html[data-mobile]
+  .home-composer
+  :is(
+    .mobile-plus,
+    .home-voice-input button,
+    .home-composer-send,
+    .home-composer-leading > button,
+    .home-reply-voice
+  ) {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+/* 两行共用网格。工具行的前两列随附件、工具和身份按钮数量自适应。 */
+html[data-mobile] .home-page .home-bottom .home-composer[data-mobile-tools] {
+  grid-template-columns: 44px max-content minmax(0, 1fr) auto 44px;
+}
+html[data-mobile] .home-page .home-composer[data-mobile-tools] textarea {
+  grid-column: 2/4;
+  min-width: 0;
+}
+html[data-mobile] .home-composer[data-mobile-tools] .home-voice-input {
+  grid-column: 4;
+}
+html[data-mobile] .home-composer[data-mobile-tools] .home-composer-send {
+  grid-column: 5;
+}
+html[data-mobile] .home-composer[data-mobile-tools] .home-composer-leading {
+  grid-column: 1/3;
+  grid-row: 2;
+  gap: 2px;
+}
+html[data-mobile] .home-composer[data-mobile-tools] :is(.home-model-picker, .home-model-configure) {
+  grid-column: 3/5;
+  grid-row: 2;
+  min-width: 0;
+  max-width: 210px;
+  width: 100%;
+  justify-self: end;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-mobile] .home-composer[data-mobile-tools] .home-model-picker .search-select {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+html[data-mobile] .home-composer[data-mobile-tools] .home-model-picker .field-input {
+  min-height: 44px;
+  width: 100%;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+html[data-mobile] .home-composer[data-mobile-tools] .home-reply-voice {
+  grid-column: 5;
+  grid-row: 2;
+}
+html[data-mobile] .home-composer .home-reply-voice span {
+  display: none;
+}
+html[data-mobile] .home-composer .composer-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+html[data-mobile] .home-composer-group {
+  max-height: calc(var(--mobile-height) - 94px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+}
+html[data-mobile] .draft-attachments {
+  max-height: 88px;
+  overflow: auto;
+}
+html[data-mobile] .home-stage .stage-toolbar {
+  position: absolute;
+  left: auto;
+  top: calc(var(--bar-t) + 54px);
+  right: var(--edge-r);
+  bottom: auto;
+  max-height: calc(100% - var(--bar-t) - var(--sheet-height, 0px) - 60px);
+  z-index: 7;
+  gap: 1px;
+  overflow: auto;
+  width: 50px;
+  padding: 3px;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+html[data-mobile] .home-stage .stage-toolbar > button {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+html[data-mobile] .stage-toolbar :is(.toolbar-grip, .toolbar-toggle, hr) {
+  display: none;
+}
+html[data-mobile] .home-stage .stage-wardrobe {
+  left: 0;
+  right: 0;
+  top: auto;
+  bottom: 0;
+  width: 100%;
+  max-width: none;
+  height: min(60%, 440px);
+  max-height: calc(100% - var(--bar-t) - 48px);
+  padding: 14px var(--edge-r) var(--base-b) var(--edge-l);
+  border-radius: 22px 22px 0 0;
+  z-index: 9;
+  overflow: auto;
+}
+html[data-mobile] .home-page[data-picker] .stage-toolbar {
+  display: none;
+}
+html[data-mobile] .stage-wardrobe footer {
+  display: flex;
+  gap: 8px;
+}
+html[data-mobile] .stage-wardrobe footer button {
+  width: auto;
+  min-height: 44px;
+}
+html[data-mobile] .stage-wardrobe footer button + button {
+  margin-left: auto;
+  color: var(--foreground);
+}
+html[data-mobile] [data-picker] :is(.home-bottom, .mobile-grip) {
+  visibility: hidden;
+  pointer-events: none;
+}
+html[data-mobile]
+  [data-clean]
+  :is(
+    .home-bottom,
+    .mobile-grip,
+    .mobile-actions,
+    .stage-toolbar,
+    .sidebar-restore,
+    .history-handle,
+    .story-rail,
+    .stage-scrim,
+    .mobile-rotate
+  ) {
+  display: none;
+}
+html[data-mobile] .theatre-actions :is(button, .field-input) {
+  min-height: 42px;
+}
+html[data-mobile] .theatre-actions {
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 32dvh;
+  overflow: auto;
+}
+html[data-mobile] .theatre-empty-card {
+  max-width: calc(100% - 32px);
+  max-height: 65%;
+  overflow: auto;
+}
+/* 底色铺满画面，台词围绕舞台中线排版。两侧都为开孔和右侧工具栏留出空间。 */
+html[data-mobile] .home-page[data-story] .home-stage {
+  --story-edge: max(var(--edge-l), var(--edge-r));
+  --story-rail-top: var(--bar-t);
+  --story-rail-right: max(3%, var(--edge-r));
+  --story-rail-width: 46px;
+  --story-width: 62%;
+}
+@media (max-width: 720px) {
+  html[data-mobile] .home-page[data-story] .home-stage {
+    --story-width: 74%;
+  }
+}
+html[data-mobile] .home-page[data-story] .stage-scrim {
+  min-height: 0;
+  height: 44%;
+  background: linear-gradient(transparent, #211e344d 33%, #191629a6 74%, #171426b8);
+}
+html[data-mobile] .home-page[data-story] .home-bottom {
+  width: min(var(--story-width), 100% - 2 * var(--story-edge));
+  bottom: max(5%, var(--base-b));
+  max-height: calc(100% - var(--bar-t) - var(--base-b) - 20px);
+  gap: 0;
+  z-index: 3;
+}
+html[data-mobile] .story-caption {
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+html[data-mobile] .story-line {
+  padding: 0 0 4px;
+}
+html[data-mobile] .mobile-story-body {
+  max-height: clamp(66px, var(--mobile-height) * 0.24, 155px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+html[data-mobile] .story-line .story-speaker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 34px;
+  margin-bottom: 6px;
+  text-shadow:
+    0 1px 3px #11152c,
+    0 0 3px #11152c;
+  padding: 0 0 2px 4px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+html[data-mobile] .story-speaker::after {
+  height: 1px;
+  pointer-events: none;
+}
+html[data-mobile] .story-line :is(.story-words, .story-translation) {
+  padding: 0 4px;
+  line-height: 1.38;
+  text-shadow:
+    0 1px 3px #121323,
+    0 0 2px #121323;
+}
+html[data-mobile] .story-line:has(.story-next) :is(.story-words, .story-translation) {
+  padding-right: 44px;
+}
+html[data-mobile] .story-line .story-words {
+  font-size: 15px;
+}
+html[data-mobile] .story-line .story-translation {
+  font-size: 13px;
+  margin-top: 3px;
+}
+html[data-mobile] .story-reply {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  justify-content: center;
+  gap: 5px;
+  height: 44px;
+  margin-bottom: -5px;
+  padding-inline: 12px;
+  color: #e6faff;
+  text-shadow: 0 1px 2px #20253d;
+  font-size: 13px;
+}
+html[data-mobile] .story-reply::before {
+  content: '';
+  position: absolute;
+  inset: 8px 0;
+  border-radius: 16px;
+  border: 1px solid #e0f6ff57;
+  background: #262a4759;
+  z-index: -1;
+}
+html[data-mobile] .story-reply[data-draft]::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  background: var(--ice);
+  box-shadow: 0 0 6px #82edff;
+  border-radius: 50%;
+}
+html[data-mobile] .story-reply svg {
+  filter: drop-shadow(0 0 4px #72e6ff);
+}
+html[data-mobile] .home-page[data-story][data-writing] .home-bottom {
+  width: min(86%, 100% - 2 * var(--story-edge));
+  bottom: var(--base-b);
+}
+html[data-mobile] .story-summary {
+  display: flex;
+  align-items: center;
+  flex: none;
+  font-size: 14px;
+  text-shadow:
+    0 1px 3px #11152c,
+    0 0 3px #11152c;
+}
+html[data-mobile] .story-summary > div {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-mobile] .story-summary strong {
+  margin-right: 12px;
+}
+html[data-mobile] .story-summary button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+html[data-mobile][data-keyboard] .home-page[data-story][data-writing] .home-bottom {
+  bottom: 4px;
+  max-height: calc(100% - 8px);
+  width: calc(100% - 2 * var(--story-edge));
+}
+html[data-mobile][data-keyboard] [data-writing] .home-composer-group {
+  flex: none;
+  max-height: none;
+}
+html[data-mobile][data-keyboard] [data-writing] .home-composer textarea {
+  max-height: clamp(44px, var(--mobile-height) - 64px, 96px);
+}
+html[data-mobile][data-keyboard] [data-writing] .home-composer[data-mobile-tools] textarea {
+  max-height: clamp(44px, var(--mobile-height) - 108px, 96px);
+}
+html[data-mobile][data-keyboard] [data-writing] .story-rail,
+html[data-mobile][data-keyboard]
+  [data-writing]
+  .home-bottom:has([data-mobile-tools])
+  .story-summary {
+  display: none;
+}
+/* 小米浏览器全屏时可能完全不报告键盘遮挡。只在无法测量的回复状态靠上排版，
+   避免猜测输入法高度。若浏览器能报告高度，继续使用常规的底部布局。 */
+html[data-miui]:fullscreen:not([data-keyboard]) .home-page[data-story][data-writing] {
+  .home-bottom {
+    top: max(6px, var(--safe-t));
+    bottom: auto;
+    max-height: calc(100% - 12px);
+  }
+  .story-rail,
+  .home-bottom:has([data-mobile-tools]) .story-summary {
+    display: none;
+  }
+  .home-composer textarea {
+    max-height: 68px;
+  }
+  .home-composer[data-mobile-tools] textarea {
+    max-height: 44px;
+  }
+  .story-summary {
+    background: #18172c80;
+    padding-inline: 12px;
+    border-radius: 18px;
+    margin-bottom: 4px;
+  }
+}
+html[data-mobile] .home-page[data-story] .story-rail {
+  background: none;
+  max-height: calc(100% - var(--story-rail-top) - var(--base-b));
+}
+html[data-mobile] .story-rail .story-strip button {
+  min-height: 44px;
+  padding: 3px 1px;
+}
+html[data-mobile]
+  .story-rail
+  .story-strip
+  button:is([aria-pressed='true'], [aria-expanded='true']) {
+  background: #384766;
+  color: #e3faff;
+  text-shadow: 0 0 5px #6fedff;
+}
+html[data-mobile] .story-rail .story-rail-toggle {
+  position: relative;
+  z-index: 1;
+}
+html[data-mobile] .story-rail .story-strip {
+  margin-top: calc(-1 * var(--story-rail-radius));
+  padding-top: var(--story-rail-radius);
+  background: rgb(195 200 225 / 82%);
+  scrollbar-width: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile] .story-rail .story-strip {
+    transition:
+      display 200ms allow-discrete,
+      clip-path 200ms ease,
+      opacity 160ms ease;
+    clip-path: inset(0);
+  }
+  html[data-mobile] .story-rail .story-strip[hidden] {
+    clip-path: inset(0 0 100%);
+    opacity: 0;
+  }
+  @starting-style {
+    html[data-mobile] .story-rail .story-strip:not([hidden]) {
+      clip-path: inset(0 0 100%);
+      opacity: 0;
+    }
+  }
+  html[data-mobile] .story-next {
+    animation: mobile-story-next 1.6s ease-in-out infinite alternate;
+  }
+}
+@keyframes mobile-story-next {
+  from {
+    opacity: 0.62;
+  }
+  to {
+    opacity: 1;
+  }
+}
+html[data-mobile] .mobile-rotate {
+  display: none;
+}
+@media (orientation: portrait) {
+  html[data-mobile] .mobile-rotate {
+    display: flex;
+    position: absolute;
+    left: var(--edge-l);
+    top: var(--bar-t);
+    border-radius: 24px;
+    align-items: center;
+    gap: 8px;
+    z-index: 4;
+    padding-left: 12px;
+    background: #292545df;
+    color: #fff;
+  }
+  html[data-mobile] .mobile-rotate button {
+    min-height: 44px;
+    padding-inline: 12px;
+    color: #b6e3ff;
+  }
+}
+html[data-mobile] .home-page[data-story] .home-stage .stage-toolbar {
+  top: var(--bar-t);
+  right: calc(var(--story-rail-right) + var(--story-rail-width) + 8px);
+  max-width: calc(100% - var(--story-rail-right) - var(--story-rail-width) - var(--edge-l) - 12px);
+}
+@media (max-height: 465px) {
+  html[data-mobile] .home-brand img:first-child {
+    display: none;
+  }
+  html[data-mobile] .home-sidebar {
+    gap: 2px;
+    padding-block: 4px;
+  }
+  html[data-mobile] .home-stage .stage-toolbar {
+    top: var(--bar-t);
+    right: calc(var(--edge-r) + 82px);
+    flex-direction: row;
+    width: auto;
+    max-width: calc(100% - 178px);
+    max-height: 52px;
+  }
+}

@@ -58,11 +58,22 @@ function releaseRecorder(operation) {
 }
 
 /** @param {object} props 主页输入会话、后端连接与安装入口。 @returns {import('react').ReactElement} 点按录音及取消。 */
-export function VoiceInput({ client, flow, ready, disabled, onInstall, onRecordingChange }) {
+export function VoiceInput({
+  client,
+  flow,
+  ready,
+  disabled,
+  onInstall,
+  onBusyChange,
+  onRecordingChange
+}) {
   const active = useRef(null)
   const [status, setStatus] = useState('idle')
   const [problem, setProblem] = useState(null)
   const input = flow.input()
+  useEffect(() => {
+    onBusyChange?.(status !== 'idle')
+  }, [status, onBusyChange])
   useEffect(() => {
     if (status !== 'recording' || active.current?.input !== input) return
     onRecordingChange(true)

@@ -520,3 +520,50 @@ test('订阅失败只提示当前聊天，不把暂时无法读取的目录当�
   expect(flow.state.target.chatId).toBe('current')
   expect(flow.state.problem).toBe('重新检查对话')
 })
+
+test('新对话保留自己的角色和草稿，重开后仍能返回另一页签，已删除会话不会复活', async () => {
+  const { client } = fixture()
+  const data = new Map()
+  const storage = { getItem: (key) => data.get(key), setItem: (key, value) => data.set(key, value) }
+  const theatre = { id: 'theatre', characterIds: ['sakiko', 'anon'], mode: 'scripted-dialogue' }
+  client.conversations.listChats = async () => [theatre]
+  client.settings.observe = vi.fn(() => vi.fn())
+  client.notices = { observe: vi.fn(() => vi.fn()) }
+  client.observe = vi.fn(() => vi.fn())
+  const flow = new HomeFlow(client, { storage })
+  await flow.mount()
+  flow.newChat('anon')
+  flow.setDraft('保留爱音的草稿')
+  flow.selectChat(theatre)
+  flow.setTab('single-character')
+  expect(flow.state.target).toEqual({ tab: 'single-character', characterId: 'anon', chatId: null })
+  expect(flow.state.draft).toBe('保留爱音的草稿')
+  flow.dispose()
+  const reopened = new HomeFlow(client, { storage })
+  await reopened.mount()
+  expect(reopened.state.target.characterId).toBe('anon')
+  reopened.setTab('scripted-dialogue')
+  expect(reopened.state.target.chatId).toBe('theatre')
+  reopened.setTab('single-character')
+  reopened.forgetChats(['theatre'])
+  reopened.setTab('scripted-dialogue')
+  expect(reopened.state.target.chatId).toBeNull()
+  reopened.dispose()
+})
+
+test('首轮受理时已切到剧场，更新原页签且不抢走当前选择', async () => {
+  const { flow, client } = fixture()
+  const saved = Promise.withResolvers()
+  client.conversations.createChatWithTurn.mockReturnValue(saved.promise)
+  client.conversations.listChats = async () => [
+    { id: 'accepted', characterIds: ['sakiko'], mode: 'single-character' }
+  ]
+  flow.setDraft('回头见')
+  const sending = flow.send()
+  flow.setTab('scripted-dialogue')
+  saved.resolve({ chatId: 'accepted' })
+  await sending
+  expect(flow.state.target.tab).toBe('scripted-dialogue')
+  flow.setTab('single-character')
+  expect(flow.state.target.chatId).toBe('accepted')
+})

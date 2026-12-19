@@ -1,5 +1,5 @@
 /**
- * 根据角色形态主题色，在 OKLCH 色彩空间下派生与暖纸浅色界面和谐且满足 WCAG 对比度的局部语义色。
+ * 根据角色形态主题色，在 OKLCH 色彩空间下派生与深浅色界面和谐且满足 WCAG 对比度的局部语义色。
  * 算法对齐 Python 版 `GPT_SoVITS/ui_main/theme.py`，并补齐 Electron 舞台深底字幕和角色色标语义。
  */
 
@@ -218,12 +218,15 @@ function findReadableLightTone(hue, chroma, background, minimumContrast, minLigh
 /**
  * 根据角色主题色派生局部语义色板，无效或空值返回 null。
  * @param {string | null | undefined} seed 角色主题色（`#RRGGBB`）。
+ * @param {'light'|'dark'} [theme] 控件所在表面的配色。
  * @returns {CharacterThemePalette | null} 派生色板，未设置或非法时返回 null。
  */
-export function deriveCharacterTheme(seed) {
+export function deriveCharacterTheme(seed, theme = 'light') {
   const normalized = normalizeThemeColor(seed)
   if (!normalized) return null
-  const cached = paletteCache.get(normalized)
+  const key = theme + normalized
+  const dark = theme === 'dark'
+  const cached = paletteCache.get(key)
   if (cached) return cached
 
   const oklch = hexToOklch(normalized)
@@ -231,16 +234,19 @@ export function deriveCharacterTheme(seed) {
   const hue = isAchromatic ? 0 : oklch.h
   const chroma = isAchromatic ? 0 : oklch.C
 
-  const soft = oklchToHex(0.935, Math.min(chroma * 0.34, 0.055), hue)
-  const border = oklchToHex(0.855, Math.min(chroma * 0.24, 0.04), hue)
+  // 适度收敛大面积浅底的色度上限，使高饱和原色（如亮黄、荧光青、玫红）在激活卡片与气泡上更温润耐看。
+  const soft = oklchToHex(dark ? 0.355 : 0.935, Math.min(chroma * 0.28, 0.042), hue)
+  const border = oklchToHex(dark ? 0.56 : 0.855, Math.min(chroma * 0.24, 0.04), hue)
 
   // 同时对选中浅底和暖纸白底校验对比度，既保证浅底文字清晰，也确保发送按钮的暖白图标始终满足 AA 对比度。
-  const primary = findReadableDarkTone(
-    hue,
-    Math.min(chroma * 0.78, 0.16),
-    [soft, WARM_PAPER_BACKGROUND],
-    MIN_PRIMARY_CONTRAST
-  )
+  const primary = dark
+    ? findReadableLightTone(hue, Math.min(chroma * 0.78, 0.15), soft, MIN_PRIMARY_CONTRAST, 0.78)
+    : findReadableDarkTone(
+        hue,
+        Math.min(chroma * 0.78, 0.16),
+        [soft, WARM_PAPER_BACKGROUND],
+        MIN_PRIMARY_CONTRAST
+      )
 
   const speaker = findReadableLightTone(
     hue,
@@ -257,7 +263,7 @@ export function deriveCharacterTheme(seed) {
   const palette = {
     seed: normalized,
     primary,
-    primaryForeground: WARM_PAPER_BACKGROUND,
+    primaryForeground: dark ? '#22242D' : WARM_PAPER_BACKGROUND,
     soft,
     border,
     speaker,
@@ -268,7 +274,7 @@ export function deriveCharacterTheme(seed) {
     const oldestKey = paletteCache.keys().next().value
     if (oldestKey !== undefined) paletteCache.delete(oldestKey)
   }
-  paletteCache.set(normalized, palette)
+  paletteCache.set(key, palette)
   return palette
 }
 
@@ -286,13 +292,26 @@ export function resolveCharacterThemeColor(role, formId) {
   return normalizeThemeColor(role.themeColor)
 }
 
+// 随 CSS 所在表面切换，主题变化不重建舞台或打断播放。
+function surfacePalette(seed, adaptive) {
+  const light = deriveCharacterTheme(seed)
+  if (!light || !adaptive) return light
+  const dark = deriveCharacterTheme(seed, 'dark')
+  const result = { ...light }
+  for (const key of ['primary', 'primaryForeground', 'soft', 'border']) {
+    result[key] = 'light-dark(' + light[key] + ', ' + dark[key] + ')'
+  }
+  return result
+}
+
 /**
  * 生成单人对话舞台区域的局部 CSS 变量覆盖对象。
  * @param {string | null | undefined} seed 当前角色当前形态的主题色。
+ * @param {boolean} [adaptive] 是否为页面同时生成深浅色变量。
  * @returns {Record<string, string> | undefined} CSS 变量表；未设主题色时返回 undefined 以沿用全局默认配色。
  */
-export function characterStageThemeVars(seed) {
-  const palette = deriveCharacterTheme(seed)
+export function characterStageThemeVars(seed, adaptive = false) {
+  const palette = surfacePalette(seed, adaptive)
   if (!palette) return undefined
   return {
     '--primary': palette.primary,
@@ -312,10 +331,11 @@ export function characterStageThemeVars(seed) {
 /**
  * 生成侧边栏单个角色分组的局部 CSS 变量覆盖对象。
  * @param {string | null | undefined} seed 角色主题色。
+ * @param {boolean} [adaptive] 是否为页面同时生成深浅色变量。
  * @returns {Record<string, string> | undefined} CSS 变量表；未设主题色时返回 undefined。
  */
-export function characterSidebarGroupVars(seed) {
-  const palette = deriveCharacterTheme(seed)
+export function characterSidebarGroupVars(seed, adaptive = false) {
+  const palette = surfacePalette(seed, adaptive)
   if (!palette) return undefined
   return {
     '--primary': palette.primary,
@@ -333,8 +353,9 @@ export function characterSidebarGroupVars(seed) {
 /**
  * 生成角色管理页预览区域所需的局部 CSS 变量覆盖对象。
  * @param {string | null | undefined} seed 正在编辑的形态主题色。
+ * @param {boolean} [adaptive] 是否为页面同时生成深浅色变量。
  * @returns {Record<string, string> | undefined} CSS 变量表；未设主题色时返回 undefined。
  */
-export function characterPreviewVars(seed) {
-  return characterStageThemeVars(seed)
+export function characterPreviewVars(seed, adaptive = false) {
+  return characterStageThemeVars(seed, adaptive)
 }

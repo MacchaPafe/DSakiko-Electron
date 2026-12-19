@@ -141,6 +141,46 @@ test('预热握手期间切精度，在下一次模型预加载时重启一次',
   expect(speech.runtimeWaiting).toBe(false)
 })
 
+test.each([
+  ['Japanese', 'えっ、1st LIVEのこと？', 'えっ、ファーストライブのこと？'],
+  ['ja', '2ndLive、3rdライブ、10th LIVE', 'セカンドライブ、サードライブ、テンスライブ'],
+  ['all_ja', '次のLIVEは？1st live！', '次のライブは？ファーストライブ！'],
+  ['Japanese', 'MyGO!!!!!の公式YouTubeで', 'マイゴの公式ユーチューブで'],
+  [
+    'Japanese',
+    'I live here. 21st LIVE、livehouse、MyGoods、YouTuber',
+    'I live here. 21st LIVE、livehouse、MyGoods、YouTuber'
+  ],
+  [
+    'Japanese',
+    '1st LIVE、21st LIVE',
+    '初ライブ、21st LIVE',
+    [{ text: '1st LIVE', reading: '初ライブ' }]
+  ],
+  ['Chinese', 'MyGO!!!!!的1st LIVE', 'MyGO!!!!!的1st LIVE']
+])('合成时按语言处理演出名 %s %s', async (language, text, expected, pronunciationOverrides) => {
+  const requests = []
+  const { speech } = speechFixture(async (_, options) => {
+    requests.push(JSON.parse(options.body))
+    return new Response(JSON.stringify({ task_id: 'runA-task' }))
+  })
+  await speech.submit({
+    text,
+    language,
+    pronunciationOverrides,
+    priority: 1,
+    voice: {
+      gptWeights: { id: 'gpt' },
+      sovitsWeights: { id: 'sovits' },
+      referenceAudio: { id: 'reference' },
+      referenceText: '1st LIVE',
+      referenceLanguage: 'Japanese'
+    }
+  })
+  expect(requests[0].text).toBe(expected)
+  expect(requests[0].voice.reference_text).toBe('1st LIVE')
+})
+
 test('正式 Speech 接口转换请求，并发查询同一任务只导入一次成功音频', async () => {
   const requests = []
   const { speech, assets } = speechFixture(async (url, options) => {

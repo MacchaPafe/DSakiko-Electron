@@ -30,7 +30,7 @@ function openDatabase(name) {
 }
 
 // 所有数据库请求均在 IDB 事件回调内排队；下载、解码和等待其它标签页不占用事务。
-function transaction(db, mode, operation) {
+function transaction(db, mode, operation, initialLimit) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['settings', 'files', 'bytes'], mode)
     const settings = tx.objectStore('settings')
@@ -41,7 +41,7 @@ function transaction(db, mode, operation) {
     tx.onabort = () => reject(tx.error ?? new Error('缓存事务已中断。'))
     tx.oncomplete = () => resolve(result)
     request.onsuccess = () => {
-      const state = request.result ?? { ...defaults }
+      const state = request.result ?? { ...defaults, limitBytes: initialLimit }
       function finish(value) {
         result = value
         if (mode === 'readwrite') settings.put(state, 'state')
@@ -70,9 +70,10 @@ function transaction(db, mode, operation) {
 /**
  * 浏览器按服务端身份隔离文件及容量偏好，设备凭据始终留在独立的身份数据库。
  * @param {string} serverId 已认证的服务端身份。
+ * @param {number} [initialLimit] 首次打开时的字节上限。
  * @returns {object} 异步资源缓存。存储不可用时读取直接回源，管理操作则向用户报告错误。
  */
-export function createResourceCache(serverId) {
+export function createResourceCache(serverId, initialLimit = defaults.limitBytes) {
   // 保留既有数据库名，升级后继续使用已缓存的模型和用户设置。
   const name = 'dsakiko-models.' + serverId
   const listeners = new Set()
@@ -119,7 +120,7 @@ export function createResourceCache(serverId) {
         })
     }
     const db = await database
-    return transaction(db, mode, operation)
+    return transaction(db, mode, operation, initialLimit)
   }
   function overview() {
     return run('readonly', ({ state, finish }) => finish(state))

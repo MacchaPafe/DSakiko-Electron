@@ -1,7 +1,7 @@
 import { installFeedback } from './feedback-host.js'
 import { loggedOperation, logEvent, logFault } from '../backend/core/operation-log.js'
 import { installSingleInstance } from './single-instance.js'
-import { app, dialog, ipcMain, Menu, shell, Tray } from 'electron'
+import { app, dialog, ipcMain, Menu, nativeTheme, shell, Tray } from 'electron'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { problem, readJson, requireValue } from '../backend/core/support.js'
@@ -30,6 +30,7 @@ let backend = null
 let transport = null
 let speechProcess = null
 let quitting = false
+let restartRequested = false
 let cleanupFinished = false
 let updates = null
 let directories
@@ -142,11 +143,26 @@ async function startApplication() {
     return transport.manageDevices(action, id)
   })
   uiPreferences = createUiPreferences(join(directories.appDataRoot, 'ui-preferences.json'))
+  handleHost('host:reload-page', async () => {
+    const window = mainWindow
+    await uiPreferences.flush()
+    requireValue(!quitting && window === mainWindow && !window.isDestroyed(), 'window_unavailable')
+    // 页面自身发起的刷新会被导航保护拦截。仅允许宿主重载当前窗口，不接受目标地址。
+    window.webContents.reload()
+  })
+  handleHost('host:restart-application', async () => {
+    if (quitting || restartRequested) return
+    await uiPreferences.flush()
+    if (quitting || restartRequested) return
+    restartRequested = true
+    setImmediate(() => app.quit())
+  })
   handleHost('host:get-ui-preferences', () => {
     return uiPreferences.get()
   })
-  handleHost('host:set-ui-preference', (key, value) => {
-    return uiPreferences.set(key, value)
+  handleHost('host:set-ui-preference', async (key, value) => {
+    await uiPreferences.set(key, value)
+    if (key === 'theme') nativeTheme.themeSource = value
   })
   handleHost('host:backend-connection', () => {
     return { baseUrl: transport.baseUrl, token: transport.token }
@@ -318,6 +334,9 @@ async function startApplication() {
       )
     return imported
   })
+  // 在创建原生窗口之前确定配色，避免深色启动时窗口和网页之间闪白。
+  const preferences = await uiPreferences.get().catch(() => ({}))
+  nativeTheme.themeSource = preferences.theme ?? 'system'
   mainWindow = createMainWindow()
   handleHost('host:open-web-source', (href) => {
     const url = new URL(href)
@@ -491,7 +510,11 @@ app.on('before-quit', (event) => {
       if (updates?.installAfterCleanup()) {
         // NSIS 会再次请求退出。如果启动安装器失败，仍然结束已完成清理的实例。
         setTimeout(() => app.exit(0), 1000).unref()
-      } else app.exit(0)
+      } else {
+        // 先完成原退出链，更新安装器接管时不额外拉起旧版本。
+        if (restartRequested) app.relaunch()
+        app.exit(0)
+      }
     })
 })
 if (instance.primary) {

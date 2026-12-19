@@ -2,8 +2,10 @@ import { StageMuteButton } from './StageMuteButton.jsx'
 import { useEffect, useId, useLayoutEffect, useRef } from 'react'
 import { BackgroundPicker } from './BackgroundGallery.jsx'
 import {
+  EyeOff,
   Image as Picture,
   GripHorizontal,
+  SlidersHorizontal,
   Move,
   X,
   Maximize,
@@ -14,7 +16,12 @@ import {
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { StageWardrobe } from './StageWardrobe.jsx'
-import { placeToolbar, placeWardrobe } from './stage-toolbar-layout.js'
+import {
+  placeToolbar,
+  placeWardrobe,
+  placeFromToggle,
+  relativeAnchor
+} from './stage-toolbar-layout.js'
 
 function relativeRect(element, origin) {
   const rect = element.getBoundingClientRect()
@@ -45,7 +52,7 @@ function measureToolbar(bar, grip) {
  * @param {boolean} [props.locked] 回放期间锁定换装和背景。
  * @param {() => void} [props.onExpand] 打开全窗口舞台。
  * @param {(keyboardApply?: boolean) => boolean} [props.onRestorePickerFocus] 尝试恢复输入框焦点，键盘应用背景时可直接恢复。
- * @param {object} [props.initialAnchor] 普通舞台记住的拖动手柄位置。
+ * @param {object} [props.initialAnchor] 普通舞台记住的开关中心与方向。
  * @param {object|null} props.wardrobe 换装浮窗配置，不可用时为 null。
  * @param {(factor: number) => void} props.onZoom 舞台角色缩放回调。
  * @param {() => void} props.onReset 舞台视角或选中演员位置重置回调。
@@ -64,7 +71,11 @@ export function StageToolbar({
   locked = false,
   onExpand,
   onRestorePickerFocus,
+  mobile = false,
+  onHide,
   initialAnchor,
+  expanded,
+  setExpanded,
   onPlace
 }) {
   const backgroundTrigger = useRef(null)
@@ -75,6 +86,7 @@ export function StageToolbar({
   const panel = useRef(null)
   const anchor = useRef(initialAnchor ?? null)
   const drag = useRef(null)
+  const suppressClick = useRef(false)
   const layout = useRef(null)
   const id = useId()
   const backgroundOpen = background.open
@@ -83,14 +95,51 @@ export function StageToolbar({
   const suspended = background.suspended
   const open = Boolean(!backgroundOpen && wardrobe?.open)
 
+  const pinned = Boolean(story || open || backgroundOpen || theatre?.panel)
+  const folded = !pinned && !expanded
+  const disclosure = useRef(null)
+  function toggleTools(event) {
+    if (folded && event.detail && suppressClick.current) return
+    if (open) closeWardrobe()
+    if (backgroundOpen) closeBackground()
+    if (theatre?.panel) theatre.setPanel(null)
+    setExpanded(folded)
+  }
+  function escapeTools(event) {
+    if (
+      event.key !== 'Escape' ||
+      folded ||
+      pinned ||
+      event.defaultPrevented ||
+      event.target.closest('[popover]')
+    )
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    setExpanded(false)
+    disclosure.current?.focus()
+  }
+
   useLayoutEffect(() => {
     const bar = toolbar.current
+    if (mobile) {
+      // 宽屏切回手机时移除由桌面拖动定位写入的样式。
+      bar.removeAttribute('data-orientation')
+      bar.removeAttribute('data-reverse')
+      for (const element of [bar, panel.current]) {
+        for (const key of ['left', 'top', 'bottom', 'max-height'])
+          element?.style.removeProperty(key)
+      }
+      return
+    }
     const stage = bar.parentElement
     const currentOrientation = bar.dataset.orientation ?? 'vertical'
+    bar.removeAttribute('data-reverse')
     bar.dataset.orientation = 'vertical'
-    const vertical = measureToolbar(bar, grip.current)
+    const handle = folded ? disclosure.current : grip.current
+    const vertical = measureToolbar(bar, handle)
     bar.dataset.orientation = 'horizontal'
-    const horizontal = measureToolbar(bar, grip.current)
+    const horizontal = measureToolbar(bar, handle)
     bar.dataset.orientation = currentOrientation
     const sizes = { vertical, horizontal }
 
@@ -102,26 +151,50 @@ export function StageToolbar({
         width: origin.width,
         height: origin.height
       }
-      let barBox = relativeRect(bar, origin)
-      let orientation = bar.dataset.orientation
-      let size = sizes[orientation]
-      let handle = { x: barBox.left + size.gripX, y: barBox.top + size.gripY, orientation }
-      if (anchor.current && !story) {
-        const position = placeToolbar(anchor.current, stageBox, sizes)
-        const { left, top, x, y } = position
-        orientation = position.orientation
-        size = sizes[orientation]
-        bar.dataset.orientation = orientation
-        bar.style.left = left + 'px'
-        bar.style.top = top + 'px'
+      if (!origin.width || !origin.height) return
+      const moving = drag.current
+      if (!story) {
+        let position
+        if (moving?.requested && !folded) {
+          // 展开时沿用手柄越界转向。反向展开时镜像坐标，让手柄始终跟手。
+          const request = moving.requested
+          const reverse = moving.reverse
+          const x = reverse ? stageBox.width - request.x : request.x
+          const y = reverse ? stageBox.top + stageBox.height - request.y : request.y
+          position = placeToolbar({ x, y, orientation: moving.orientation }, stageBox, sizes)
+          moving.orientation = position.orientation
+          position.reverse = reverse
+          if (reverse) {
+            const size = sizes[position.orientation]
+            position.left = stageBox.width - position.left - size.width
+            position.top = stageBox.top + stageBox.height - position.top - size.height
+          }
+        } else {
+          let pinnedAt = anchor.current
+          if (moving?.requested) {
+            pinnedAt = {
+              x: moving.requested.x / origin.width,
+              y: moving.requested.y / origin.height,
+              orientation: moving.orientation,
+              reverse: moving.reverse
+            }
+          }
+          position = placeFromToggle(pinnedAt, stageBox, sizes)
+        }
+        bar.dataset.orientation = position.orientation
+        bar.toggleAttribute('data-reverse', position.reverse)
+        bar.style.left = position.left + 'px'
+        bar.style.top = position.top + 'px'
         bar.style.bottom = 'auto'
-        barBox = { left, top, width: size.width, height: size.height }
-        handle = { x, y, orientation }
-        // 拖动时保留指针意图，落定后以实际手柄位置作为下一次定位的起点。
-        if (drag.current) {
-          anchor.current.orientation = orientation
-          drag.current.position = handle
-        } else anchor.current = handle
+      }
+      const barBox = relativeRect(bar, origin)
+      const orientation = bar.dataset.orientation
+      const gripBox = relativeRect(handle, origin)
+      const center = {
+        x: gripBox.left + gripBox.width / 2,
+        y: gripBox.top + gripBox.height / 2,
+        orientation,
+        reverse: bar.hasAttribute('data-reverse')
       }
       const popup = panel.current
       if (popup) {
@@ -148,7 +221,7 @@ export function StageToolbar({
         popup.style.top = position.top + 'px'
         popup.style.maxHeight = Math.min(356, position.maxHeight) + 'px'
       }
-      return handle
+      return center
     }
 
     layout.current = reposition
@@ -158,6 +231,8 @@ export function StageToolbar({
     if (panel.current) observer.observe(panel.current)
     return () => observer.disconnect()
   }, [
+    mobile,
+    folded,
     open,
     backgroundOpen,
     theatre?.panel,
@@ -222,12 +297,16 @@ export function StageToolbar({
 
   function start(event) {
     if (event.button !== 0 || drag.current) return
+    suppressClick.current = false
     const handle = layout.current()
+    if (!handle) return
     drag.current = {
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       handle,
+      orientation: handle.orientation,
+      reverse: handle.reverse,
       moved: false
     }
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -240,11 +319,7 @@ export function StageToolbar({
     const dy = event.clientY - origin.y
     if (!origin.moved && Math.hypot(dx, dy) < 3) return
     origin.moved = true
-    anchor.current = {
-      x: origin.handle.x + dx,
-      y: origin.handle.y + dy,
-      orientation: anchor.current?.orientation ?? origin.handle.orientation
-    }
+    origin.requested = { x: origin.handle.x + dx, y: origin.handle.y + dy }
     layout.current()
   }
 
@@ -253,8 +328,16 @@ export function StageToolbar({
     if (origin?.pointerId !== event.pointerId) return
     drag.current = null
     if (origin.moved) {
-      anchor.current = origin.position
-      onPlace?.(origin.position)
+      suppressClick.current = true
+      const bar = toolbar.current
+      const stage = bar.parentElement.getBoundingClientRect()
+      anchor.current = relativeAnchor(
+        relativeRect(disclosure.current, stage),
+        stage,
+        bar.dataset.orientation,
+        bar.hasAttribute('data-reverse')
+      )
+      onPlace?.(anchor.current)
     }
   }
 
@@ -308,7 +391,14 @@ export function StageToolbar({
 
   return (
     <>
-      <div className="stage-toolbar" ref={toolbar} role="group" aria-label="舞台工具">
+      <div
+        className="stage-toolbar"
+        data-folded={folded || undefined}
+        ref={toolbar}
+        role="group"
+        aria-label="舞台工具"
+        onKeyDown={escapeTools}
+      >
         <button
           ref={grip}
           className="toolbar-grip"
@@ -382,7 +472,12 @@ export function StageToolbar({
           <Picture />
         </Button>
         {!story && <StageMuteButton sound={sound} />}
-        {!story && (
+        {!story && mobile && (
+          <Button variant="ghost" size="icon" aria-label="隐藏界面" onClick={onHide}>
+            <EyeOff />
+          </Button>
+        )}
+        {!story && !mobile && (
           <Button
             variant="ghost"
             size="icon"
@@ -394,9 +489,32 @@ export function StageToolbar({
             <Maximize />
           </Button>
         )}
+        {!story && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="toolbar-toggle"
+            ref={disclosure}
+            onPointerDown={folded ? start : undefined}
+            onPointerMove={move}
+            onPointerUp={end}
+            onLostPointerCapture={end}
+            onClick={toggleTools}
+            aria-expanded={!folded}
+            aria-label={folded ? '展开舞台工具' : '收起舞台工具'}
+            title={folded ? '展开舞台工具（可拖动）' : '收起舞台工具'}
+          >
+            {folded ? <SlidersHorizontal /> : <X />}
+          </Button>
+        )}
       </div>
       {backgroundOpen && (
-        <BackgroundPicker {...background} panelRef={panel} onClose={finishBackground} />
+        <BackgroundPicker
+          mobile={mobile}
+          {...background}
+          panelRef={panel}
+          onClose={finishBackground}
+        />
       )}
       {theatre?.panel && (
         <section

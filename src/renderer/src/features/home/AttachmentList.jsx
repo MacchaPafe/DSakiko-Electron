@@ -3,11 +3,18 @@ import { Plus, X, FileText, RotateCw } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 
 /** @param {object} props 当前草稿及原生选择器文案。 @returns {import('react').ReactElement} 附件多选入口。 */
-export function AddAttachments({ draft, label = '添加附件', disabled = false, showLabel = false }) {
+export function AddAttachments({
+  draft,
+  label = '添加附件',
+  disabled = false,
+  showLabel = false,
+  onAdded
+}) {
   const picker = useRef(null)
   function change(event) {
     draft.add([...event.target.files])
     event.target.value = ''
+    onAdded?.()
   }
   return (
     <>

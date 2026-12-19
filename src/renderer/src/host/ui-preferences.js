@@ -1,6 +1,6 @@
 /**
  * @param {{read:()=>Promise<object>, write:(key:string,value:unknown)=>Promise<void>}} persistence 单项写入，不回写整份缓存。
- * @returns {import('./platform.js').PlatformHost['preferences']} 桌面目前只连接本机，两个作用域沿用原文件和键名。
+ * @returns {import('./platform.js').PlatformHost['preferences']} 桌面两个作用域共用缓存，主进程按键名区分持久化文件。
  */
 export function createUiPreferences({ read, write }) {
   let values = {}
@@ -17,6 +17,12 @@ export function createUiPreferences({ read, write }) {
   const store = {
     getItem(key) {
       return Object.hasOwn(values, key) ? JSON.stringify(values[key]) : null
+    },
+    // 实验入口只有在本机确认持久化后才更新。失败可在原开关重试。
+    async saveItem(key, value) {
+      const next = JSON.parse(value)
+      await write(key, next)
+      values[key] = next
     },
     setItem(key, value) {
       const next = JSON.parse(value)

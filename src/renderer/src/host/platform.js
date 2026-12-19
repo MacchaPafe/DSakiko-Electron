@@ -1,4 +1,4 @@
-/** @typedef {Pick<Storage, 'getItem' | 'setItem'>} PreferenceStore 同步读取本地镜像，宿主负责持久化。 */
+/** @typedef {Pick<Storage, 'getItem' | 'setItem'> & {saveItem?:(key:string,value:string)=>Promise<void>}} PreferenceStore 同步读取本地镜像，宿主负责持久化。 */
 /** @typedef {{visible:boolean, foreground:boolean}} LifecycleState 前台还要求当前页面获得焦点。 */
 /**
  * @typedef {object} WindowControls
@@ -41,6 +41,7 @@
  * @property {{requestMicrophone:()=>Promise<MediaStream>}} [media] 录音授权。
  * @property {'meta'|'ctrl'} shortcutModifier 主快捷键。
  * @property {()=>()=>void} [enterStoryDisplay] 可选的横屏全屏请求。退出剧情或卸载时调用返回的恢复函数，宿主负责处理申请尚未完成的情况。
+ * @property {{kind:'application'|'page',run:()=>Promise<void>}} [restart] 桌面应用正常退出后重启，开发服务器和浏览器仅重载页面。
  * @property {WindowControls} [windowControls] 桌面标题栏和关闭策略。
  * @property {Updates} [updates] 本机应用更新。
  * @property {Feedback} [feedback] 本机反馈。

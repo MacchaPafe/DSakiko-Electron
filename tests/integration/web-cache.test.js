@@ -1,4 +1,5 @@
 import { test, expect, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { Live2DRuntimeAdapter } from '../../src/renderer/src/performance/live2d-adapter.js'
 import { createResourceCache } from '../../src/renderer/src/host/resource-cache.js'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -24,7 +25,8 @@ function measure(version = 'v3') {
     internalModel.update(model.deltaTime, model.elapsedTime)
     model.deltaTime = 0
   })
-  const run = () => Live2DRuntimeAdapter.prototype.prepareBounds.call({ model, version }, render, 1)
+  const adapter = new Live2DRuntimeAdapter(model, version)
+  const run = () => adapter.prepareBounds(render, 1)
   return { coreModel, internalModel, update, render, run }
 }
 
@@ -53,6 +55,76 @@ test('预热抛错时恢复原方法；不支持优化的实现回退完整绘�
   Object.freeze(legacy.coreModel)
   legacy.run()
   expect(legacy.render).toHaveBeenCalledTimes(30)
+})
+
+test.each([0.5, 1, 1.5, 1000000])(
+  'V2 命中构图缓存后等首帧绑定 WebGL 再更新，嘴型上限 %s',
+  (maximum) => {
+    const params = new Map()
+    const internalModel = Object.assign(new EventEmitter(), {
+      focusController: { focus: vi.fn() },
+      coreModel: {
+        getParamIndex: () => 7,
+        getModelContext: () => ({ getParamMax: () => maximum }),
+        setParamFloat: (key, value) => params.set(key, value)
+      },
+      update: vi.fn(() => {
+        throw new Error('首帧前没有 WebGL 上下文')
+      })
+    })
+    const model = { internalModel, deltaTime: 0, elapsedTime: 0, update: vi.fn() }
+    const adapter = new Live2DRuntimeAdapter(model, 'v2')
+    adapter.preparePortraitPose(null)
+    expect(internalModel.update).not.toHaveBeenCalled()
+    expect(model.update).not.toHaveBeenCalled()
+    internalModel.emit('beforeModelUpdate')
+    expect(internalModel.focusController.focus).not.toHaveBeenCalled()
+    expect(params.has('PARAM_ANGLE_Z')).toBe(false)
+    if (maximum === 1000000) {
+      expect(params.has(7)).toBe(false)
+      expect(params.get('PARAM_MOUTH_OPEN_Y')).toBe(0)
+    } else {
+      expect(params.get(7)).toBeCloseTo(maximum * 0.35)
+      expect(params.get('PARAM_MOUTH_OPEN_Y')).toBe(0)
+      expect(params.get('PARAM_EYE_L_OPEN')).toBe(1)
+      expect(params.get('PARAM_EYE_R_OPEN')).toBe(1)
+    }
+  }
+)
+
+test('V3 只在肖像最终帧微调浅笑，保留自定义表情', () => {
+  const params = new Map()
+  const internalModel = Object.assign(new EventEmitter(), {
+    focusController: { focus: vi.fn() },
+    coreModel: {
+      update: vi.fn(),
+      getParameterValueById: (key) => (key === 'ParamBrowLY' ? 0.166 : -0.1),
+      setParameterValueById: (key, value) => params.set(key, value)
+    },
+    update: vi.fn(() => internalModel.emit('beforeModelUpdate'))
+  })
+  const model = { internalModel, deltaTime: 0, elapsedTime: 0, update: vi.fn() }
+  const adapter = new Live2DRuntimeAdapter(model, 'v3')
+  adapter.setSpeechActive(false)
+  adapter.preparePortraitPose('exp_smile01')
+  expect(internalModel.update).toHaveBeenCalledTimes(12)
+  expect(params.size).toBe(0)
+  internalModel.emit('beforeModelUpdate')
+  expect(internalModel.focusController.focus).not.toHaveBeenCalled()
+  expect(params.has('ParamAngleZ')).toBe(false)
+  expect(params.get('ParamEyeLOpen')).toBe(1)
+  expect(params.get('ParamEyeROpen')).toBe(1)
+  expect(params.get('ParamEyeLSmile')).toBe(0)
+  expect(params.get('ParamBrowLY')).toBeCloseTo(0.0581, 4)
+  expect(params.get('ParamBrowRY')).toBeCloseTo(-0.035, 4)
+  expect(params.get('ParamEmo1')).toBe(0.35)
+  expect(params.get('Paramfun')).toBe(0.35)
+  expect(params.get('ParamMouthForm')).toBe(0.35)
+  expect(params.get('ParamMouthOpenY')).toBe(0)
+  params.clear()
+  adapter.preparePortraitPose('custom_smile')
+  internalModel.emit('beforeModelUpdate')
+  expect(params.size).toBe(0)
 })
 
 test('无 IndexedDB 时依然可以从租约读取文件', async () => {

@@ -149,16 +149,17 @@ test.skipIf(process.env.DSAKIKO_ENABLE_FAKE_DIAGNOSTICS !== '1')(
           tab: 'single-character'
         })
 
+      await page.getByRole('textbox', { name: '消息', exact: true }).click()
       const model = page.getByRole('combobox', { name: '对话模型' })
       const fake = (await call('diagnostics', 'getState')).fakeServer
       expect(fake.running).toBe(true)
-      await expect.poll(() => model.inputValue()).toBe(fake.responsesModelId)
+      await expect.poll(() => model.inputValue()).toBe('临时 · ' + fake.responsesModelId)
       expect((await preferences()).recentModel?.connectionId).not.toBe(fake.connectionId)
       const chatScenario = page.getByRole('combobox', { name: '会话剧本' })
       await expect.poll(() => chatScenario.inputValue()).toContain('Responses 工具回传')
       await chatScenario.click()
       await page.getByRole('option', { name: /格式修复与工具幂等/ }).click()
-      await expect.poll(() => model.inputValue()).toBe(fake.modelId)
+      await expect.poll(() => model.inputValue()).toBe('临时 · ' + fake.modelId)
 
       await openDiagnostics()
       expect(await target.inputValue()).toBe(created.id)

@@ -84,6 +84,7 @@ function dialogueStage() {
   }
   stage.actors[0].surface = {
     model: {},
+    setIdle: vi.fn(),
     fit() {},
     motionGroups: { dialogue: [{ File: 'talk.motion3.json' }, { File: 'next.motion3.json' }] },
     adapter,
@@ -113,7 +114,7 @@ test('单人舞台按松手坐标结算拖动，轻点和丢失捕获不补位�
     clientWidth: 560,
     clientHeight: 512,
     setPointerCapture: vi.fn(),
-    getBoundingClientRect: () => ({ left: 0, top: 0 })
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 560, height: 512 })
   })
   function pointer(type, clientX, clientY, pointerId = 1) {
     element.dispatchEvent(
@@ -146,12 +147,62 @@ test('单人舞台按松手坐标结算拖动，轻点和丢失捕获不补位�
     expect(actor.layout()).toEqual(lastMove)
     expect(gesture).toHaveBeenCalledTimes(1)
 
+    // 临时镜头缩至一半时，相同屏幕距离对应两倍的画布位移。
+    element.getBoundingClientRect = () => ({ left: -70, top: 0, width: 280, height: 256 })
+    pointer('pointerdown', 100, 100)
+    pointer('pointerup', 110, 100)
+    expect(actor.layout().offsetX).toBe(lastMove.offsetX + 40)
+    actor.applyLayout(lastMove)
+    element.getBoundingClientRect = () => ({ left: 0, top: 0, width: 560, height: 512 })
     // 极快的拖动可能直到抬起才跨过阈值。
     pointer('pointerdown', 100, 100)
     pointer('pointerup', 250, 250, 2)
     pointer('pointerup', 112, 100)
     expect(actor.layout()).toEqual({ ...lastMove, offsetX: lastMove.offsetX + 24 })
     expect(gesture).toHaveBeenCalledTimes(1)
+  } finally {
+    stage.dispose()
+  }
+})
+
+test('舞台连续空闲十秒才降帧，交互和演出唤醒，录音与思考期间不降帧', () => {
+  vi.useFakeTimers()
+  const { stage, report } = dialogueStage()
+  const surface = stage.actors[0].surface
+  try {
+    vi.advanceTimersByTime(9999)
+    stage.tick()
+    expect(surface.setIdle).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    stage.tick()
+    expect(surface.setIdle).toHaveBeenLastCalledWith(true)
+    stage.wakeStage()
+    expect(surface.setIdle).toHaveBeenLastCalledWith(false)
+    stage.setRecording(true)
+    vi.advanceTimersByTime(11000)
+    stage.tick()
+    expect(surface.setIdle).toHaveBeenCalledTimes(2)
+    stage.setRecording(false)
+    report({ activity: 'thinking' })
+    vi.advanceTimersByTime(11000)
+    stage.tick()
+    expect(surface.setIdle).toHaveBeenCalledTimes(2)
+    report({ activity: 'idle' })
+    vi.advanceTimersByTime(11000)
+    stage.tick()
+    expect(surface.setIdle).toHaveBeenLastCalledWith(true)
+    report({
+      current: {
+        guideId: 'new-line',
+        elapsedMs: 0,
+        durationMs: 18000,
+        guide: { slotId: 'role', text: '你好', resolvedPerformance: {} }
+      }
+    })
+    expect(surface.setIdle).toHaveBeenLastCalledWith(false)
+    vi.advanceTimersByTime(12000)
+    stage.tick()
+    expect(surface.setIdle).toHaveBeenCalledTimes(4)
   } finally {
     stage.dispose()
   }

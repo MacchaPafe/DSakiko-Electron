@@ -11,7 +11,19 @@ import { createBrowserPlatform } from './host/browser.js'
 import { browserIdentity, joinBrowserDevice, browserSigner } from './host/browser-identity.js'
 import { Button } from './components/ui/button.jsx'
 import './styles/globals.css'
+import { installMobileLayout } from './mobile/layout.js'
+import './mobile/home.css'
+import './mobile/pages.css'
 
+installMobileLayout()
+
+// 配对与连接错误页出现在宿主安装前，亦沿用设备偏好。
+try {
+  const theme = JSON.parse(window.localStorage.getItem('dsakiko.ui.theme'))
+  if (['light', 'dark'].includes(theme)) document.documentElement.dataset.theme = theme
+} catch {
+  /* 禁用本地存储时沿用系统外观。 */
+}
 const root = createRoot(document.getElementById('root'))
 const exchange = createDeviceExchange(window.location.origin, window.fetch, true)
 

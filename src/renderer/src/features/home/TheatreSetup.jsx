@@ -33,7 +33,7 @@ function countFilledDetails(ids, details) {
  * @param {object} props 当前剧场或新建入口及角色目录。
  * @returns {import('react').ReactElement} 三段式固定头尾布局的小剧场设定表单。
  */
-export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close }) {
+export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close, onCreated }) {
   const [ids, setIds] = useState(
     () => chat?.characterIds ?? roles.slice(0, 2).map((role) => role.id)
   )
@@ -128,7 +128,7 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
       }
       if (chat)
         await client.conversations.patchSettings(chat.id, settings, { base, reviewed: conflicts })
-      else
+      else {
         await flow.createTheatre(
           ids,
           settings,
@@ -136,6 +136,8 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
             .map((id) => definitions[id].name ?? roles.find((role) => role.id === id).displayName)
             .join(' · ')
         )
+        onCreated?.()
+      }
       close()
     } catch (failure) {
       setConflicts(failure.problem?.conflicts ?? [])

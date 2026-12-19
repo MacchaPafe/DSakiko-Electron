@@ -160,16 +160,23 @@ test('并发保存桌面偏好并在重新读取时恢复各字段', async () =>
   const { directories } = await fixture()
   const file = path.join(directories.appDataRoot, 'ui-preferences.json')
   const writer = createUiPreferences(file)
+  const otherNavigation = { tab: 'single-character', characterId: 'anon', chatId: null }
+  const toolbarAnchor = { x: 0.14, y: 0.89, orientation: 'vertical', reverse: false }
   await Promise.all([
     writer.set('playback', { volume: 0.6, bgmVolume: 0.4 }),
     writer.set('historySize', { width: 380, height: 700 }),
-    writer.set('outfitVersion', 'v3')
+    writer.set('outfitVersion', 'v3'),
+    writer.set('otherNavigation', otherNavigation),
+    writer.set('toolbarAnchor', toolbarAnchor)
   ])
   expect(await createUiPreferences(file).get()).toEqual({
     playback: { volume: 0.6, bgmVolume: 0.4 },
     historySize: { width: 380, height: 700 },
-    outfitVersion: 'v3'
+    outfitVersion: 'v3',
+    otherNavigation,
+    toolbarAnchor
   })
+  expect(() => writer.set('toolbarAnchor', { ...toolbarAnchor, x: 1.5 })).toThrow()
   const playback = { volume: 0.6, bgmVolume: 0.4, muted: true }
   await writer.set('playback', playback)
   expect((await createUiPreferences(file).get()).playback).toEqual(playback)

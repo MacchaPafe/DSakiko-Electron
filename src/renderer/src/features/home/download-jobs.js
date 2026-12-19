@@ -44,7 +44,7 @@ function useJobDetails(client, topic, open, revision) {
 /**
  * @param {import('../../backend/client.js').BackendClient} client 应用连接。
  * @param {{outfits: boolean, resources: boolean, backgrounds: boolean}} open 当前界面需要显示的任务详情。
- * @returns {{outfits: DownloadJob[], resources: DownloadJob[], backgrounds: DownloadJob[], count: number, loading: boolean, error: string|null, refresh: () => void}} 首页待处理数量与面板任务详情。
+ * @returns {{outfits: DownloadJob[], resources: DownloadJob[], backgrounds: DownloadJob[], count: number, single: DownloadJob|null, loading: boolean, error: string|null, refresh: () => void}} 首页待处理数量与面板任务详情。
  */
 export function useDownloadJobs(client, open) {
   const [pendingOutfits, setPendingOutfits] = useState(0)
@@ -53,9 +53,26 @@ export function useDownloadJobs(client, open) {
   const [connectionProblem, setError] = useState(null)
   const [revision, setRevision] = useState(0)
   const refresh = useCallback(() => setRevision((value) => value + 1), [])
-  const outfits = useJobDetails(client, 'outfit-jobs', open.outfits, revision)
-  const backgrounds = useJobDetails(client, 'background-jobs', open.backgrounds, revision)
-  const resources = useJobDetails(client, 'setup-jobs', open.resources, revision)
+  // 只有单任务可以直接展示百分比。复用已有进度流，避免把文件数和字节数混成总进度。
+  const count = pendingOutfits + pendingResources + pendingBackgrounds
+  const outfits = useJobDetails(
+    client,
+    'outfit-jobs',
+    open.outfits || (count === 1 && pendingOutfits === 1),
+    revision
+  )
+  const backgrounds = useJobDetails(
+    client,
+    'background-jobs',
+    open.backgrounds || (count === 1 && pendingBackgrounds === 1),
+    revision
+  )
+  const resources = useJobDetails(
+    client,
+    'setup-jobs',
+    open.resources || (count === 1 && pendingResources === 1),
+    revision
+  )
   useEffect(() => {
     const stopOutfits = client.observe('outfit-jobs', 'summary', ({ count }) =>
       setPendingOutfits(count)
@@ -77,11 +94,19 @@ export function useDownloadJobs(client, open) {
     }
   }, [client])
   const error = connectionProblem ?? outfits.problem ?? backgrounds.problem ?? resources.problem
+  let single = null
+  if (count === 1) {
+    let source = resources
+    if (pendingOutfits) source = outfits
+    if (pendingBackgrounds) source = backgrounds
+    single = source.items?.find(isPendingDownload)
+  }
   return {
     outfits: outfits.items ?? emptyItems,
     resources: resources.items ?? emptyItems,
     backgrounds: backgrounds.items ?? emptyItems,
-    count: pendingOutfits + pendingResources + pendingBackgrounds,
+    count,
+    single: count === 1 && !error ? single : null,
     loading:
       !error &&
       ((open.outfits && !outfits.items) ||

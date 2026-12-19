@@ -135,13 +135,17 @@ async function verifyCharacterManager(page, backend) {
   await manager.getByRole('tab', { name: '角色', exact: true }).click()
   await expect.poll(() => manager.getByLabel('角色名称', { exact: true }).inputValue()).toBe('')
   await manager.getByLabel('角色名称', { exact: true }).fill('回归测试角色')
+  const subtitle = manager.getByLabel('副标题', { exact: true })
+  await subtitle.fill('  Afternoon Tea  ')
   expect(await manager.getByLabel('介绍提示词').inputValue()).toBe('')
   expect(await manager.getByRole('button', { name: '创建角色' }).isDisabled()).toBe(true)
   await manager.getByLabel('介绍提示词').fill('只用文字交谈。')
   await manager.getByRole('button', { name: '创建角色' }).click()
   await manager.getByRole('button', { name: '添加 Live2D 服装' }).click()
   await page.getByRole('button', { name: '关闭舞台资源' }).click()
+  expect(await subtitle.inputValue()).toBe('Afternoon Tea')
   await manager.getByRole('button', { name: 'BanG Dream! 角色', exact: true }).click()
+  expect(await subtitle.isVisible()).toBe(true)
   const affiliation = manager.getByRole('combobox', { name: '对应角色' })
   await affiliation.fill('soyo')
   await manager.getByRole('option', { name: '长崎素世' }).click()
@@ -152,8 +156,19 @@ async function verifyCharacterManager(page, backend) {
   const role = (await backend.characters.list()).find((entry) => entry.name === '已改名的角色')
   expect(role.displayName).toBe(role.name)
   expect(role.bangDreamId).toBe('soyo')
+  expect(role.cardSubtitle).toBe('Soyo')
+  expect(await subtitle.count()).toBe(0)
+  expect((await backend.characters.get(role.id)).subtitle).toBe('Afternoon Tea')
   expect((await backend.characters.get(role.id)).forms[0].themeColor).toBeNull()
   await verifyCharacterOrder(page, manager, backend, role)
+  await manager.getByRole('button', { name: '其他角色', exact: true }).click()
+  expect(await subtitle.inputValue()).toBe('Afternoon Tea')
+  const cardSubtitle = async () =>
+    (await backend.characters.list()).find((entry) => entry.id === role.id)?.cardSubtitle
+  await expect.poll(cardSubtitle).toBe('Afternoon Tea')
+  await subtitle.fill('   ')
+  await expect.poll(cardSubtitle, { timeout: 10000 }).toBeUndefined()
+  expect((await backend.characters.get(role.id)).subtitle).toBeUndefined()
   await manager.getByRole('button', { name: '添加其他人格', exact: true }).click()
   expect(await manager.getByLabel('原人格名称', { exact: true }).count()).toBe(0)
   await manager.getByLabel('人格名称', { exact: true }).fill('雨天')
@@ -168,12 +183,14 @@ async function verifyCharacterManager(page, backend) {
   await manager.getByRole('button', { name: '关闭角色管理' }).click()
 }
 
-async function verifySearchSelectScrollbar(page, input) {
+async function verifySearchSelectScrollbar(page, input, listOnly = false) {
   const style = await page.addStyleTag({
     // 让滚动条的点击区不受系统是否自动隐藏滚动条的设置影响。
     content: `
-      .search-select-popover::-webkit-scrollbar { width: 16px; }
-      .search-select-popover::-webkit-scrollbar-thumb { background: gray; }
+      .search-select-popover::-webkit-scrollbar,
+      .search-select-popover > [role=listbox]::-webkit-scrollbar { width: 16px; }
+      .search-select-popover::-webkit-scrollbar-thumb,
+      .search-select-popover > [role=listbox]::-webkit-scrollbar-thumb { background: gray; }
     `
   })
   try {
@@ -184,7 +201,10 @@ async function verifySearchSelectScrollbar(page, input) {
     await popover.evaluate((element) =>
       Promise.allSettled(element.getAnimations().map((animation) => animation.finished))
     )
-    const { x, y, scrollbarWidth } = await popover.evaluate((element) => {
+    const scroller = listOnly ? popover.getByRole('listbox') : popover
+    const footer = popover.locator('.search-select-footer')
+    const previous = listOnly ? await footer.boundingBox() : null
+    const { x, y, scrollbarWidth } = await scroller.evaluate((element) => {
       element.scrollTop = 0
       const box = element.getBoundingClientRect()
       const scrollbarWidth = element.offsetWidth - element.clientWidth - element.clientLeft * 2
@@ -205,9 +225,19 @@ async function verifySearchSelectScrollbar(page, input) {
     expect(await input.getAttribute('aria-expanded')).toBe('true')
     expect(await input.evaluate((element) => document.activeElement === element)).toBe(true)
     await expect
-      .poll(() => popover.evaluate((element) => element.scrollTop), { timeout: 10000 })
+      .poll(() => scroller.evaluate((element) => element.scrollTop), { timeout: 10000 })
       .toBeGreaterThan(0)
     expect(await selection.allTextContents()).toEqual(before)
+    if (listOnly) {
+      expect(await footer.boundingBox()).toEqual(previous)
+      const box = await scroller.boundingBox()
+      expect(box.y + box.height).toBeLessThanOrEqual(previous.y)
+      expect(await popover.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true)
+      expect(await footer.locator('p').allTextContents()).toEqual(['思考强度'])
+      expect(await input.getAttribute('aria-description')).toContain('测试连接 · test')
+      if (process.env.DSAKIKO_STAGE_REPORT)
+        await popover.screenshot({ path: process.env.DSAKIKO_STAGE_REPORT + '/model-menu.png' })
+    }
   } finally {
     await style.evaluate((element) => element.remove())
   }
@@ -475,7 +505,16 @@ async function verifyOutfitDownloads(page, backend, manager, role, form, mode) {
       await progress
         .locator('[data-slot="progress-indicator"]')
         .evaluate((element) => getComputedStyle(element).backgroundColor)
-    ).toBe('rgb(139, 95, 110)')
+    ).toBe(
+      await page.evaluate(() => {
+        const node = document.createElement('span')
+        node.style.color = 'var(--primary)'
+        document.body.append(node)
+        const color = getComputedStyle(node).color
+        node.remove()
+        return color
+      })
+    )
     if (mode === 'production')
       await page.screenshot({ path: '/tmp/sakiko-download-center.png', scale: 'css' })
     await page.keyboard.press('Escape')
@@ -515,6 +554,9 @@ async function verifyDraftOutfit(page, backend, defaultName) {
   const alternate = wardrobe.getByRole('button', { name: '备用服装 V3', exact: true })
   await trigger.click()
   const picker = wardrobe.getByRole('group', { name: '当前人格' })
+  const header = page.locator('.home-role[aria-current]')
+  const originalPortrait = await header.locator('.role-frame').getAttribute('src')
+  const originalTint = await header.evaluate((el) => getComputedStyle(el).color)
   for (const form of [
     role.forms.find((item) => item.id !== role.defaultFormId),
     role.forms.find((item) => item.id === role.defaultFormId)
@@ -522,6 +564,9 @@ async function verifyDraftOutfit(page, backend, defaultName) {
     const choice = picker.getByRole('button', { name: form.displayName, exact: true })
     await choice.click()
     await expect.poll(() => choice.getAttribute('aria-pressed')).toBe('true')
+    await expect.poll(() => header.locator('small').textContent()).toBe(form.displayName)
+    expect(await header.locator('.role-frame').getAttribute('src')).toBe(originalPortrait)
+    expect(await header.evaluate((el) => getComputedStyle(el).color)).toBe(originalTint)
   }
   await defaults.waitFor()
   expect(await wardrobe.getByRole('button', { name: '管理服装' }).isEnabled()).toBe(true)
@@ -546,7 +591,7 @@ async function verifyDraftOutfit(page, backend, defaultName) {
       gaps: centers.slice(1).map((center, index) => center - centers[index])
     }
   })
-  expect(spacing).toEqual({ rotate: '90deg', gaps: Array(7).fill(48) })
+  expect(spacing).toEqual({ rotate: '90deg', gaps: Array(8).fill(48) })
   await toolbar.screenshot({ path: '/tmp/sakiko-stage-toolbar-horizontal.png' })
   await dragStageToolsOver(page, page.getByRole('textbox', { name: '消息' }))
   const grip = await page.getByRole('button', { name: '拖动舞台工具栏' }).boundingBox()
@@ -952,6 +997,15 @@ async function verifyHistory(page, application, backend, selected) {
       .locator('.history-scroll')
       .evaluate((scroll) => scroll.scrollWidth <= scroll.clientWidth)
   ).toBe(true)
+  // 手动翻到旧消息后收起再展开，应恢复阅读位置，不自动跳到最后一条。
+  const reading = panel.locator('.history-scroll')
+  await reading.evaluate((element) => {
+    element.scrollTop = 30
+  })
+  await expect.poll(() => reading.evaluate((element) => element.scrollTop)).toBe(30)
+  await page.getByRole('button', { name: '收起聊天记录' }).click()
+  await page.getByRole('button', { name: '展开聊天记录' }).click()
+  await expect.poll(() => reading.evaluate((element) => element.scrollTop)).toBe(30)
   const replayLine = subtitleRegion.getByRole('button', { name: '回放当句对话' })
   const stopLine = subtitleRegion.getByRole('button', { name: '停止当句回放' })
   const spoken = subtitle.locator('.spoken')
@@ -997,6 +1051,7 @@ async function verifyHistory(page, application, backend, selected) {
   expect(await page.evaluate(() => window.historyAudio[6].paused)).toBe(true)
   expect(await page.evaluate(() => window.historyAudio.length)).toBe(7)
   await replayLine.waitFor()
+  await page.getByRole('button', { name: '展开舞台工具' }).click()
   await verifyStoryAudio(page, lines[0].text)
   await verifyHistoryActions(page, backend, copyId)
   const composer = page.getByRole('textbox', { name: '消息', exact: true })
@@ -1093,6 +1148,7 @@ async function verifyTheatre(page, backend, agent) {
   ])
   expect(savedSetup.workspaceFiles[0].name).toBe('参考.txt')
   await expect.poll(() => page.locator('.two-actors .stage-actor').count()).toBe(2)
+  await page.getByRole('button', { name: '展开舞台工具' }).click()
   await page.getByRole('button', { name: '调整舞台' }).click()
   await page.getByRole('button', { name: '朝向', exact: true }).waitFor()
   const stageTabWidths = await page
@@ -1154,6 +1210,8 @@ async function verifyTheatre(page, backend, agent) {
   expect(await manager.getByLabel('角色', { exact: true }).inputValue()).toBe(chat.characterIds[1])
   await page.keyboard.press('Escape')
   await manager.waitFor({ state: 'hidden' })
+  // 前面拖动并停靠在左下角的横向工具栏会遮住回放按钮。换装结束后先收起，使用舞台功能时再展开。
+  await page.getByRole('button', { name: '收起舞台工具' }).click()
   // 抽签的后续单人回复可能晚于打开剧场。按场景交付剧本，避免后台回复抢走一次性测试数据。
   const singleReply = agent.run.getMockImplementation()
   agent.run.mockImplementation(async (request, observer, signal) => {
@@ -1247,6 +1305,7 @@ async function verifyTheatre(page, backend, agent) {
   const stop = page.locator('.home-subtitle').getByRole('button', { name: /停止.*回放/ })
   await stop.click()
   expect((await snapshot()).chat.turns).toHaveLength(1)
+  await page.getByRole('button', { name: '展开舞台工具' }).click()
   await page.getByRole('button', { name: '全窗口舞台' }).click()
   await page.getByRole('navigation', { name: '剧情舞台工具栏' }).waitFor()
   await page.screenshot({ path: '/tmp/sakiko-story-theatre.png', scale: 'css' })
@@ -1538,6 +1597,7 @@ test.each(['production', 'development'])(
       expect(await provider.getAttribute('aria-expanded')).toBe('false')
       await page.keyboard.press('Escape')
       await settings.waitFor({ state: 'hidden' })
+      await page.getByRole('textbox', { name: '消息', exact: true }).click()
       const replyVoice = page.getByRole('button', { name: '语音合成', exact: true })
       const gsvInstall = page.getByRole('dialog', { name: '启用语音合成' })
       await replyVoice.click()
@@ -1678,6 +1738,7 @@ test.each(['production', 'development'])(
       )
       await settings.getByRole('button', { name: '关闭设置' }).click()
       const composer = page.getByRole('textbox', { name: '消息' })
+      await composer.click()
       await replyVoice.click()
       await expect.poll(() => replyVoice.getAttribute('aria-pressed')).toBe('true')
       await replyVoice.click()
@@ -1734,7 +1795,7 @@ test.each(['production', 'development'])(
       const shortModelWidth = (await picker.boundingBox()).width
       expect(shortModelWidth).toBeLessThan(100)
       await picker.click()
-      await verifySearchSelectScrollbar(page, picker)
+      await verifySearchSelectScrollbar(page, picker, true)
       expect((await picker.boundingBox()).width).toBe(shortModelWidth)
       await page.getByRole('option', { name: 'model-10', exact: true }).click()
       await expect
@@ -1742,16 +1803,17 @@ test.each(['production', 'development'])(
         .toBeGreaterThan(shortModelWidth)
       await picker.click()
       await page.getByRole('option', { name: 'test', exact: true }).click()
-      const thinking = page.getByRole('combobox', { name: '思考强度' })
-      const defaultThinkingWidth = (await thinking.boundingBox()).width
-      await thinking.click()
-      await page.getByRole('option', { name: '低', exact: true }).click()
-      await expect
-        .poll(async () => (await thinking.boundingBox()).width)
-        .toBeLessThan(defaultThinkingWidth)
-      await thinking.click()
-      await page.getByRole('option', { name: '默认（高）', exact: true }).click()
+      expect(await picker.getAttribute('aria-expanded')).toBe('false')
+      expect(await composer.evaluate((el) => el === document.activeElement)).toBe(true)
       await picker.click()
+      const thinking = page.getByRole('group', { name: '思考强度' })
+      await picker.press('Tab')
+      expect(await thinking.evaluate((el) => el.contains(document.activeElement))).toBe(true)
+      await thinking.getByRole('button', { name: '低', exact: true }).click()
+      await page.keyboard.press('Escape')
+      await expect.poll(() => picker.inputValue()).toBe('test · 低')
+      await picker.click()
+      await thinking.getByRole('button', { name: '默认（高）' }).click()
       await page.getByRole('button', { name: '管理模型' }).click()
       expect(await picker.getAttribute('aria-expanded')).toBe('false')
       await settings.getByRole('heading', { name: '已配置的连接' }).waitFor()
@@ -1873,6 +1935,7 @@ test.each(['production', 'development'])(
       await page.getByRole('textbox', { name: '消息' }).press('Shift+Enter')
       expect(await page.getByRole('textbox', { name: '消息' }).inputValue()).toContain('\n')
       await verifyPersonaDraft(page)
+      await page.getByRole('button', { name: '展开舞台工具' }).click()
       await verifyDraftOutfit(page, backend, defaultName)
       const background = await verifyBackgroundDraft(page, backend)
       await page.getByRole('button', { name: '全窗口舞台' }).click()
@@ -1946,6 +2009,7 @@ test.each(['production', 'development'])(
           .background
       ).toBeNull()
       expect((await backend.store.load(outfitChat.id)).chat.userPersona.displayName).toBe('同桌')
+      await composer.click()
       const identityButton = page.getByRole('button', { name: '我的身份 · 同桌' })
       expect(
         await identityButton.evaluate((button) => getComputedStyle(button, '::after').content)
@@ -2127,6 +2191,22 @@ test.each(['production', 'development'])(
       await verifyCharacterManager(page, backend)
       expect(await roleHeader.locator('.home-role').getAttribute('aria-expanded')).toBe(expanded)
       expect(await savedOutfit()).toBe(form.defaultModelId)
+      // 上一段专门把工具条拖到台词上。确认原地收起，再把悬浮按钮移回舞台边缘。
+      const toggle = page.getByRole('button', { name: '收起舞台工具' })
+      const beforeFold = await toggle.boundingBox()
+      await toggle.click()
+      const floating = page.getByRole('button', { name: '展开舞台工具' })
+      const folded = await floating.boundingBox()
+      expect(folded.x).toBeCloseTo(beforeFold.x, 0)
+      expect(folded.y).toBeCloseTo(beforeFold.y, 0)
+      const floatingStage = await page.locator('.home-stage').boundingBox()
+      await page.mouse.move(folded.x + 20, folded.y + 20)
+      await page.mouse.down()
+      await page.mouse.move(floatingStage.x + 48, floatingStage.y + floatingStage.height - 54, {
+        steps: 6
+      })
+      await page.mouse.up()
+      expect(await floating.isVisible()).toBe(true)
       await page.evaluate(() => {
         window.homeCanvas = document.querySelector('.home-canvas canvas')
       })
@@ -2279,7 +2359,10 @@ test.each(['production', 'development'])(
       try {
         await page.getByRole('textbox', { name: '消息' }).fill('验证发送失败提示')
         await page.getByRole('button', { name: '发送消息' }).click()
-        await composerGroup.getByRole('status').getByText('正在生成回复…').waitFor()
+        await expect.poll(() => composerGroup.getByRole('status').innerText()).toBe('正在生成回复…')
+        expect(await composerGroup.getByRole('textbox').getAttribute('placeholder')).toBe(
+          '正在生成回复…'
+        )
       } finally {
         generation.resolve()
       }
@@ -2353,6 +2436,6 @@ test.each(['production', 'development'])(
       await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   },
-  // Windows 上真实模型和长链路交互合计可超过两分钟。
-  process.platform === 'win32' ? 360000 : 120000
+  // 真实模型换装、肖像和长链路交互合计可超过两分钟。各步骤仍使用独立的短超时。
+  process.platform === 'win32' ? 360000 : 180000
 )

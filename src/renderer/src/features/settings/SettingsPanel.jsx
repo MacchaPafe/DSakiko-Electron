@@ -1,19 +1,24 @@
+import { useMobileLayout } from '../../mobile/layout.js'
 import { useSaveAction } from '../../components/ui/use-save-action.js'
 import { Choice } from '../../components/ui/Choice.jsx'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import {
   Archive,
+  FlaskConical,
+  ChevronLeft,
   Bug,
   Cable,
   Download,
   HardDrive,
   Monitor,
+  Gauge,
   Smartphone,
   RefreshCw,
   Volume2,
   X
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
+import { QualitySettings } from './QualitySettings.jsx'
 import { SwitchSetting } from './SwitchSetting.jsx'
 import { platformHost } from '../../host/platform.js'
 import { Connections } from './Connections.jsx'
@@ -27,12 +32,16 @@ import { CacheSettings } from './CacheSettings.jsx'
 import { StoragePage } from './StoragePage.jsx'
 import { SpeechSettings } from './SpeechSettings.jsx'
 import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings.jsx'
+import { ExperimentSettings } from '../labs/ExperimentSettings.jsx'
+import { LaboratoryPage } from '../labs/LaboratoryPage.jsx'
+import { useLaboratory } from '../labs/context.js'
 import './settings.css'
 
 const coreSections = [
   { id: 'connections', name: '大模型连接', Icon: Cable },
   { id: 'resources', name: '附加资源下载', Icon: Download },
   { id: 'application', name: '应用', Icon: Monitor },
+  { id: 'quality', name: '画质与性能', Icon: Gauge },
   { id: 'storage', name: '存储空间', Icon: HardDrive },
   { id: 'archive', name: '对话导入 / 导出', Icon: Archive }
 ]
@@ -122,12 +131,49 @@ function ReplyLanguagePreference({ generation, client, focused }) {
   )
 }
 
+function ThemePreference() {
+  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme ?? 'system')
+  const { saving, problem, save } = useSaveAction(async (value) => {
+    await platformHost().preferences.device.saveItem('theme', JSON.stringify(value))
+    document.documentElement.dataset.theme = value
+    setTheme(value)
+  })
+  return (
+    <article className="settings-card settings-switch-card">
+      <div className="settings-switch-row settings-reply-language-row">
+        <div className="settings-switch-copy">
+          <h4>界面主题</h4>
+          <p>仅在这台设备上生效。</p>
+        </div>
+        <Choice
+          segmented
+          label="界面主题"
+          value={theme}
+          options={[
+            { value: 'system', label: '跟随系统' },
+            { value: 'light', label: '浅色' },
+            { value: 'dark', label: '深色' }
+          ]}
+          disabled={saving}
+          onChange={save}
+        />
+      </div>
+      {problem && (
+        <p className="settings-error" role="alert">
+          {problem}
+        </p>
+      )}
+    </article>
+  )
+}
+
 function ChatAndDisplayPreferences({ settings, client, focusReplyLanguage }) {
   if (!settings) return null
   return (
     <section aria-label="对话与显示">
       <h3>对话与显示</h3>
       <div className="settings-stack">
+        <ThemePreference />
         {settings.generation && (
           <ReplyLanguagePreference
             generation={settings.generation}
@@ -315,7 +361,18 @@ export function SettingsPanel({
   let initialApplicationTarget
   if (isApplicationAlias) initialApplicationTarget = entry.section
   else if (entry.section === 'application') initialApplicationTarget = entry.target
-  const [section, setSection] = useState(initialSection)
+  const mobile = useMobileLayout()
+  const [directory, setDirectory] = useState(entry.section === 'directory')
+  const [section, setSection] = useState(
+    initialSection === 'directory' ? 'connections' : initialSection
+  )
+  const sidebar = useRef(null)
+  function backToDirectory() {
+    setDirectory(true)
+    requestAnimationFrame(() =>
+      sidebar.current?.querySelector('button[aria-current]')?.focus({ preventScroll: true })
+    )
+  }
   const [resourceTarget, setResourceTarget] = useState(entry.target)
   const [applicationTarget, setApplicationTarget] = useState(initialApplicationTarget)
   const [menuContainer, setMenuContainer] = useState(null)
@@ -340,6 +397,67 @@ export function SettingsPanel({
     }
   }, [client, state.settings?.diagnostics?.enabled])
   const extensionSections = gsvReady ? [{ id: 'speech', name: '语音合成', Icon: Volume2 }] : []
+  const { entries } = useLaboratory()
+  const labSections = []
+  if (entries.length) labSections.push({ id: 'labs', name: '实验室', Icon: FlaskConical })
+  const detail = entries.find(
+    ({ definition }) => definition.loadSettings && section === 'lab:' + definition.id
+  )
+  for (const { definition, active } of entries) {
+    if (active && definition.loadSettings) {
+      labSections.push({
+        id: 'lab:' + definition.id,
+        name: definition.title,
+        Icon: definition.Icon
+      })
+    }
+  }
+
+  const detailId = detail?.definition.id
+  const content = useRef(null)
+  const returnButton = useRef(null)
+  const origin = useRef(null)
+  function openExperiment(id) {
+    origin.current = { id, scroll: content.current.scrollTop }
+    setSection('lab:' + id)
+  }
+  function returnToLabs() {
+    setSection('labs')
+  }
+  useLayoutEffect(() => {
+    if (!detailId) {
+      const previous = origin.current
+      origin.current = null
+      if (section === 'labs' && previous) {
+        const area = content.current
+        const target = area.querySelector('[data-lab-configure="' + previous.id + '"]')
+        if (previous.scroll !== null) area.scrollTop = previous.scroll
+        target?.focus({ preventScroll: previous.scroll !== null })
+      }
+      return
+    }
+    const back = returnButton.current
+    if (origin.current?.id === detailId) back.focus({ preventScroll: true })
+    else origin.current = { id: detailId, scroll: null }
+    function escape(event) {
+      event.preventDefault()
+      returnToLabs()
+    }
+    back.addEventListener('dialog-escape', escape)
+    return () => back.removeEventListener('dialog-escape', escape)
+  }, [section, detailId])
+
+  useLayoutEffect(() => {
+    if (!mobile || directory || detailId || !menuContainer) return
+    const button = menuContainer.querySelector('.mobile-settings-back')
+    function escape(event) {
+      event.preventDefault()
+      backToDirectory()
+    }
+    button.addEventListener('dialog-escape', escape)
+    return () => button.removeEventListener('dialog-escape', escape)
+  }, [detailId, directory, mobile, menuContainer])
+
   const diagnosticSections = diagEnabled
     ? [{ id: 'diagnostics', name: '开发者诊断', Icon: Bug }]
     : []
@@ -350,11 +468,17 @@ export function SettingsPanel({
   )
   if (platformHost().localAdministration?.devices)
     visibleCore.push({ id: 'devices', name: '连接设备', Icon: Smartphone })
-  const allVisibleSections = [...visibleCore, ...extensionSections, ...diagnosticSections]
-  const effectiveSection = allVisibleSections.some((item) => item.id === section)
-    ? section
-    : 'application'
-  const title = allVisibleSections.find((item) => item.id === effectiveSection)?.name
+  const allVisibleSections = [
+    ...visibleCore,
+    ...extensionSections,
+    ...labSections,
+    ...diagnosticSections
+  ]
+  // 未运行的实验也能从卡片进入，侧栏仍高亮实验室。
+  const selected = allVisibleSections.find((item) => item.id === section)
+  const effectiveSection = detail ? section : (selected?.id ?? 'application')
+  const selectedNav = detail && !detail.active ? 'labs' : effectiveSection
+  const title = detail?.definition.title ?? selected?.name ?? '应用'
   useEffect(() => {
     if (effectiveSection === 'resources') void setup.refreshManagedCatalog()
   }, [effectiveSection, setup])
@@ -373,6 +497,7 @@ export function SettingsPanel({
     setSection('speech')
   }
   function handleSelectSection(id) {
+    setDirectory(false)
     if (id !== 'application') setApplicationTarget(undefined)
     setSection(id)
   }
@@ -381,7 +506,7 @@ export function SettingsPanel({
       <button
         type="button"
         key={id}
-        aria-current={effectiveSection === id ? 'page' : undefined}
+        aria-current={selectedNav === id ? 'page' : undefined}
         onClick={() => handleSelectSection(id)}
       >
         <Icon size={17} />
@@ -391,8 +516,19 @@ export function SettingsPanel({
   }
   return (
     <div className="settings-layout" ref={setMenuContainer}>
-      <aside className="settings-sidebar">
-        <h1 tabIndex={-1} data-dialog-focus>
+      <aside className="settings-sidebar" ref={sidebar} hidden={mobile && !directory}>
+        {mobile && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="关闭设置目录"
+            className="mobile-directory-close"
+            onClick={onClose}
+          >
+            <X />
+          </Button>
+        )}
+        <h1 tabIndex={-1} data-dialog-focus={!mobile || directory ? true : undefined}>
           设置
         </h1>
         <nav aria-label="设置分类">
@@ -405,13 +541,47 @@ export function SettingsPanel({
               {extensionSections.map(renderNavButton)}
             </div>
           )}
+          {labSections.length > 0 && (
+            <div className="settings-nav-group" role="group" aria-label="实验性功能">
+              <span className="settings-nav-heading" aria-hidden="true">
+                实验性功能
+              </span>
+              {labSections.map(renderNavButton)}
+            </div>
+          )}
           {diagnosticSections.length > 0 && (
             <div className="settings-nav-group">{diagnosticSections.map(renderNavButton)}</div>
           )}
         </nav>
       </aside>
-      <section className="settings-main" aria-label={title}>
+      <section className="settings-main" hidden={mobile && directory} aria-label={title}>
         <header className="settings-topbar">
+          {mobile && !directory && !detail && (
+            <Button
+              className="mobile-settings-back"
+              data-dialog-escape=""
+              data-dialog-focus
+              variant="ghost"
+              size="icon"
+              aria-label="返回设置目录"
+              onClick={backToDirectory}
+            >
+              <ChevronLeft />
+            </Button>
+          )}
+          {detail && (
+            <Button
+              ref={returnButton}
+              data-dialog-escape=""
+              variant="ghost"
+              size="sm"
+              aria-label="返回实验室"
+              onClick={returnToLabs}
+            >
+              <ChevronLeft size={16} />
+              实验室
+            </Button>
+          )}
           <h2>{title}</h2>
           {effectiveSection === 'resources' && (
             <Button
@@ -434,7 +604,9 @@ export function SettingsPanel({
             <X />
           </Button>
         </header>
-        <div className="settings-content" key={effectiveSection}>
+        <div className="settings-content" key={effectiveSection} ref={content}>
+          {effectiveSection === 'labs' && <LaboratoryPage onConfigure={openExperiment} />}
+          {detail && <ExperimentSettings entry={detail} />}
           {effectiveSection === 'connections' && (
             <Connections
               client={client}
@@ -465,6 +637,7 @@ export function SettingsPanel({
               applicationUpdate={applicationUpdate}
             />
           )}
+          {effectiveSection === 'quality' && <QualitySettings />}
           {effectiveSection === 'devices' && <DeviceSettings />}
           {effectiveSection === 'storage' && !storageAvailable && resourceCache && (
             <CacheSettings cache={resourceCache} />

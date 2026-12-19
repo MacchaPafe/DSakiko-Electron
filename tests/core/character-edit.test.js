@@ -39,6 +39,26 @@ test('角色改名跟随共用显示名，编辑保留同时安装的服装', ()
   current.forms[1].description = '另一份人设'
   expect(() => mergeCharacterEdit(base, edited, current)).toThrow('同一项资料')
 })
+test('修改副标题时保留同期关联，其他编辑不会覆盖最新副标题', () => {
+  const base = newCharacter()
+  base.revision = 1
+  base.name = base.forms[0].displayName = '原名'
+  base.subtitle = '旧副标题'
+  const linked = { ...base, bangDreamId: 'anon' }
+  const changed = { ...base, subtitle: '新副标题' }
+  for (const [edited, current] of [
+    [linked, changed],
+    [changed, linked]
+  ]) {
+    expect(mergeCharacterEdit(base, edited, current)).toMatchObject({
+      bangDreamId: 'anon',
+      subtitle: '新副标题'
+    })
+  }
+  expect(() => mergeCharacterEdit(base, changed, { ...base, subtitle: '同期修改' })).toThrow(
+    '同一项资料'
+  )
+})
 test('参考音频、文本和语言成组更新，保留本地修改和下载期间的新编辑', () => {
   const old = sampleVoice()
   const form = { voice: structuredClone(old) }

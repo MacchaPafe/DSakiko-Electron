@@ -21,9 +21,10 @@ function validFile(file) {
  * @param {import('../../../shared/contracts/assets.js').ModelManifest} manifest 模型内容版本。
  * @param {string} url 入口地址。
  * @param {AbortSignal} signal 加载取消信号。
+ * @param {boolean} [localOnly] 生成侧栏肖像时严禁在缺失资源时回源。
  * @returns {Promise<object|null>} 每个实例独立的读取与释放方法。
  */
-export async function modelSource(cache, manifest, url, signal) {
+export async function modelSource(cache, manifest, url, signal, localOnly = false) {
   if (!cache || manifest?.version !== 1 || !validFile(manifest.entry) || !manifest.files)
     return null
   const state = await cache.overview().catch(() => null)
@@ -51,6 +52,7 @@ export async function modelSource(cache, manifest, url, signal) {
   async function read(file, address, type) {
     used.add(file.digest)
     async function download(requestSignal) {
+      if (localOnly) throw new Error('模型未缓存')
       try {
         const response = await fetch(address, { signal: requestSignal, redirect: 'error' })
         if (!response.ok) throw new Error('无法读取模型文件。')
@@ -76,6 +78,7 @@ export async function modelSource(cache, manifest, url, signal) {
       moc = null
       return data
     }
+    if (localOnly && !validFile(manifest.files[path])) throw new Error('资源未缓存')
     if (!Object.hasOwn(manifest.files, path)) return
     const file = manifest.files[path]
     if (!validFile(file)) return
@@ -97,7 +100,8 @@ export async function modelSource(cache, manifest, url, signal) {
       textures.set(path, URL.createObjectURL(new Blob([images[i]], { type })))
     }
     const resolve = settings.resolveURL.bind(settings)
-    settings.resolveURL = (path) => textures.get(path) ?? resolve(path)
+    settings.resolveURL = (path) =>
+      textures.get(path) ?? (localOnly ? 'about:blank' : resolve(path))
     if (!Live2DLoader.middlewares.includes(cachedMember))
       Live2DLoader.middlewares.unshift(cachedMember)
     readers.set(settings, member)

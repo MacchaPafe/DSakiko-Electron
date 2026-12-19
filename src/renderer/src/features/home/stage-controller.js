@@ -1,4 +1,6 @@
 import { dialogueMarkdown } from '../../../../shared/dialogue-markdown.js'
+import { SpeechSignal } from './speech-signal.js'
+import { dialogueKey } from './history.js'
 import { StageActor } from './stage-actor.js'
 import { SoloStageMotions } from './solo-stage-motions.js'
 import { Performance } from '../../performance/interface.js'
@@ -11,11 +13,13 @@ import {
 } from '../../../../shared/chat-history.js'
 
 /** @typedef {import('../../../../shared/contracts/presentation.js').ReplayMaterials} ReplayMaterials */
-/** @typedef {{muted: boolean, text: string, name: string, guideId: string|null, translation: string|null, canReplayLine: boolean, replayingLine: boolean, lineReplayError: string|null, problem: string|null, loading: boolean, hasModel: boolean, modelsSettled: boolean, canRetryModel: boolean, shownOutfitKey: string|null, failedOutfitKey: string|null, sides: boolean[]|null}} StageState 本地字幕和模型状态；modelsSettled 表示各模型均已绘制、确认缺省或明确失败。 */
+/** @typedef {{recording?:boolean, muted: boolean, text: string, name: string, speakerId?:string, lineKey?:string, lineId?:string, guideId: string|null, translation: string|null, canReplayLine: boolean, replayingLine: boolean, lineReplayError: string|null, problem: string|null, loading: boolean, hasModel: boolean, modelsSettled: boolean, canRetryModel: boolean, characterId?:string|null, shownOutfitKey: string|null, failedOutfitKey: string|null, sides: boolean[]|null}} StageState 本地字幕和模型状态；modelsSettled 表示各模型均已绘制、确认缺省或明确失败。 */
 const WAITING_FACE_DELAY_MS = 300
+const IDLE_FRAME_DELAY_MS = 10000
 
 /** 逐字进度只通知字幕，避免每个字都重绘整页和侧栏。 */
 export class SubtitleProgress {
+  signal = new SpeechSignal()
   count = 0
   listeners = new Set()
   getSnapshot = () => this.count
@@ -35,6 +39,7 @@ export function initialStageState() {
   return {
     muted: false,
     text: '',
+    lineKey: undefined,
     name: '',
     translation: null,
     guideId: null,
@@ -59,6 +64,7 @@ export class StageController {
     Object.assign(this, { client, publish, subtitles })
     this.epoch = 0
     this.visible = true
+    this.lastActiveAt = performance.now()
     this.actors = []
     this.localMotions = new SoloStageMotions(
       async (presentation) => client.performance.getLocalStageMotions(presentation),
@@ -81,6 +87,9 @@ export class StageController {
     return actor
   }
 
+  renderPortrait(url, signal, options) {
+    return this.actors[0].surface.renderPortrait(url, signal, options)
+  }
   publishActors() {
     const states = this.actors.map((actor) => actor.state)
     const failure = states.find((actor) => actor.problem)
@@ -100,6 +109,7 @@ export class StageController {
     this.mountActor(this.actors[0])
     this.actors[0].surface.app.ticker.add(() => this.tick())
     this.dragStart = (event) => {
+      this.lastModelPress = null
       if (
         this.drag ||
         event.button !== 0 ||
@@ -128,7 +138,11 @@ export class StageController {
       if (Math.hypot(event.clientX - this.drag.x, event.clientY - this.drag.y) >= 4)
         this.drag.moved = true
       if (!this.drag.moved) return
-      const ratio = Math.min(element.clientWidth / 1120, element.clientHeight / 1024)
+      const rect = element.getBoundingClientRect()
+      const surface = this.actors[0].surface
+      const ratio = surface.mobileFrame
+        ? (surface.layoutScale * rect.width) / element.clientWidth || 1
+        : Math.min(rect.width / 1120, rect.height / 1024) || 1
       this.actors[0].applyLayout({
         ...this.drag.layout,
         offsetX: this.drag.layout.offsetX + (event.clientX - this.drag.x) / ratio,
@@ -145,8 +159,8 @@ export class StageController {
         const surface = this.actors[0].surface
         const rect = element.getBoundingClientRect()
         const point = surface.model?.toLocal({
-          x: event.clientX - rect.left,
-          y: event.clientY - rect.top
+          x: ((event.clientX - rect.left) * element.clientWidth) / rect.width,
+          y: ((event.clientY - rect.top) * element.clientHeight) / rect.height
         })
         const bounds = surface.bounds
         if (
@@ -156,11 +170,21 @@ export class StageController {
           point.x <= bounds.left + bounds.width &&
           point.y >= bounds.top &&
           point.y <= bounds.top + bounds.height
-        )
+        ) {
+          if (this.actors[0].surface.mobileFrame) this.lastModelPress = event.pointerId
           this.localMotions.idleGesture()
+        }
       }
     }
-    this.noteActivity = () => this.localMotions.restartIdleClock()
+    this.noteActivity = () => {
+      this.localMotions.restartIdleClock()
+      this.wakeStage()
+    }
+    element.ownerDocument?.addEventListener('wheel', this.wakeStage, {
+      capture: true,
+      passive: true
+    })
+    element.addEventListener('pointermove', this.wakeStage)
     element.ownerDocument?.addEventListener('pointerdown', this.noteActivity, true)
     element.ownerDocument?.addEventListener('keydown', this.noteActivity, true)
     element.addEventListener('pointerdown', this.dragStart)
@@ -174,6 +198,11 @@ export class StageController {
     element.className = 'stage-actor'
     this.element.appendChild(element)
     actor.mount(element, () => 1120, sharedApp)
+  }
+
+  setSceneLight(light) {
+    this.light = light
+    if (!this.obscured) for (const actor of this.actors) actor.surface?.setSceneLight(light)
   }
 
   configureStage(dual, chatId) {
@@ -190,7 +219,7 @@ export class StageController {
       this.actors.push(actor)
       // 两个 Cubism 模型共用 WebGL 上下文，遮罩和纹理会在同一帧按舞台顺序绘制。
       this.mountActor(actor, this.actors[0].surface.app)
-      actor.surface.setVisible(this.visible)
+      actor.surface.setVisible(this.visible && !this.obscured)
     } else if (!dual && this.actors.length === 2) {
       const actor = this.actors.pop()
       actor.dispose()
@@ -199,6 +228,7 @@ export class StageController {
     this.actors.forEach((actor, index) => {
       actor.surface.stageSlot = dual ? (index === 0 ? -1 : 1) : 0
       actor.surface.stageCenter = 0.5
+      if (this.light && !this.obscured) actor.surface.setSceneLight(this.light)
       actor.frame(null, null)
       actor.reset()
       void actor.showModel(null)
@@ -251,7 +281,9 @@ export class StageController {
     this.subtitles.set(0)
     this.update({
       chatId,
+      characterId,
       text: '',
+      lineKey: undefined,
       name: '',
       guideId: null,
       canReplayLine: false,
@@ -414,7 +446,10 @@ export class StageController {
     this.lineReplaySource = line && isReplayableDialogue(line) ? { line: this.history.ref } : null
     this.subtitles.set(dialogueMarkdown(subtitle?.text).count)
     this.update({
+      speakerId: line?.speakerId,
       text: subtitle?.text ?? '',
+      lineId: line?.id,
+      lineKey: dialogueKey(this.chatId, this.history?.ref),
       translation: subtitle?.translation ?? null,
       name:
         this.history?.personalityName ??
@@ -431,6 +466,8 @@ export class StageController {
     if (this.state.waiting !== snapshot.waiting) this.update({ waiting: snapshot.waiting })
     const progress = snapshot.progress
     const current = progress?.current ?? progress?.transition
+    if (this.obscured) this.syncSignalTimer(current)
+    if (current && snapshot.manualPauseMs === null) this.wakeStage()
     const slot =
       progress?.scene.slots.find((item) => item.id === current?.guide.slotId) ??
       progress?.scene.slots.find((item) => item.id === this.history?.line.speakerId) ??
@@ -496,7 +533,10 @@ export class StageController {
         : null
       this.subtitles.set(snapshot.revealedCharacters)
       this.update({
+        speakerId: slot?.id,
         text: current.guide.text,
+        lineId: current.guide.lineRef?.lineId,
+        lineKey: dialogueKey(this.chatId, current.guide.lineRef),
         translation: current.guide.translation,
         name: slot?.displayName ?? '',
         guideId: current.guideId,
@@ -508,10 +548,13 @@ export class StageController {
     if (snapshot.problem) this.update({ problem: snapshot.problem.message })
   }
   setRecording(active) {
+    if (active) this.wakeStage()
+    this.update({ recording: active })
     this.localMotions.setRecording(active)
   }
 
   presentSolo(actor, slot, plan, eligible, guideId, restart, idle) {
+    eligible = eligible && !this.obscured
     this.localMotions.update(slot, eligible)
     const { action, options } = this.localMotions
     if (eligible && options && (action || !plan || plan.group === 'idle_motion')) {
@@ -524,7 +567,9 @@ export class StageController {
     actor.present(slot, plan, guideId, restart, idle, action)
   }
   analyse(audio) {
+    this.subtitles.signal.reset()
     this.audio = audio
+    if (this.obscured) this.syncSignalTimer()
     this.source?.disconnect()
     this.analyser?.disconnect()
     this.speechOutput?.disconnect()
@@ -550,19 +595,52 @@ export class StageController {
       /* 口型分析不可用时仍保留普通音频播放。 */
     }
   }
+  wakeStage = () => {
+    this.lastActiveAt = performance.now()
+    if (this.idle) {
+      this.idle = false
+      this.actors[0].surface.setIdle(false)
+    }
+  }
+
+  // 空闲手势也在播放动作，不能只根据最后一次键鼠操作判断是否降帧。
+  updateIdle(current, snapshot) {
+    const active =
+      this.drag ||
+      this.state.loading ||
+      this.state.recording ||
+      this.localMotions.action ||
+      snapshot.progress?.activity === 'thinking' ||
+      snapshot.progress?.activity === 'voice-input' ||
+      (current && snapshot.manualPauseMs === null) ||
+      this.actors.some((actor) => actor.thinkingMotion)
+    if (active) this.wakeStage()
+    else if (!this.idle && performance.now() - this.lastActiveAt >= IDLE_FRAME_DELAY_MS) {
+      this.idle = true
+      this.actors[0].surface.setIdle(true)
+    }
+  }
+
   tick() {
     if (!this.visible) return
-    this.localMotions.tick()
+    if (!this.obscured) this.localMotions.tick()
     let target = 0
     if (this.analyser && this.audio && !this.audio.paused && !this.audio.ended) {
       this.analyser.getFloatTimeDomainData(this.samples)
+      this.subtitles.signal.sample(this.samples, performance.now())
       const sum = this.samples.reduce((value, sample) => value + sample * sample, 0)
       const rms = Math.sqrt(sum / this.samples.length)
       if (rms > 0.008) target = Math.min(1, rms * 1.4)
-    }
+    } else this.subtitles.signal.reset()
     this.mouth = (this.mouth ?? 0) + (target - (this.mouth ?? 0)) * 0.35
     const snapshot = this.player.getSnapshot()
     const current = snapshot.progress?.current ?? snapshot.progress?.transition
+    if (this.obscured) {
+      if (current && current.guideId === this.guideId)
+        this.subtitles.set(snapshot.revealedCharacters)
+      return
+    }
+    this.updateIdle(current, snapshot)
     const waitingForLine =
       this.player.storyCaptions && (snapshot.manualPauseMs ?? 0) >= WAITING_FACE_DELAY_MS
     for (const [index, actor] of this.actors.entries()) {
@@ -588,20 +666,47 @@ export class StageController {
     this.syncActorVisibility()
   }
 
+  // 记录遮挡只停画布。页面后台才交给播放器的 setVisible，二者不能互相覆盖。
+  setObscured(value) {
+    if (this.closed || !!this.obscured === value) return
+    this.obscured = value
+    if (value) this.localMotions.suspend()
+    this.syncSignalTimer()
+    this.syncActorVisibility()
+    if (!value && this.visible) {
+      if (this.light) this.setSceneLight(this.light)
+      this.progress(this.player.getSnapshot())
+      this.tick()
+    }
+  }
+
+  // 全屏记录没有 Pixi 帧，只在播放期间独立取样，静止阅读时没有轮询。
+  syncSignalTimer(current = this.player.getSnapshot().progress?.current) {
+    const needed = this.obscured && this.visible && !this.closed && (current || this.audio)
+    if (needed && !this.signalTimer) this.signalTimer = setInterval(() => this.tick(), 50)
+    if (!needed && this.signalTimer) {
+      clearInterval(this.signalTimer)
+      this.signalTimer = null
+    }
+  }
+
   syncActorVisibility() {
-    const playing = this.visible && !(this.player.readingLog && this.player.mode === 'replay')
+    const playing =
+      this.visible && !this.obscured && !(this.player.readingLog && this.player.mode === 'replay')
     for (const actor of this.actors) actor.surface?.setVisible(playing)
   }
 
   setVisible(visible) {
     if (this.visible === visible) return
     if (!visible) this.localMotions.suspend()
+    else this.wakeStage()
     this.visible = visible
     for (const actor of this.actors) {
       actor.visible = visible
       actor.planKey = null
     }
     this.player.setVisible(visible)
+    if (this.obscured) this.syncSignalTimer()
     this.syncActorVisibility()
     if (!visible) {
       this.actors.forEach((actor) => actor.clearThinkingMotion())
@@ -615,7 +720,9 @@ export class StageController {
   moveActor(index, dx, dy, original) {
     const actor = this.actors[index]
     if (!actor?.surface?.model) return
-    const ratio = actor.surface.layoutScale || 1
+    const ratio =
+      (actor.surface.layoutScale || 1) *
+      (this.element.getBoundingClientRect().width / this.element.clientWidth || 1)
     actor.applyLayout({
       ...original,
       offsetX: original.offsetX + dx / ratio,
@@ -648,8 +755,11 @@ export class StageController {
   }
   dispose() {
     this.closed = true
+    clearInterval(this.signalTimer)
     this.localMotions.dispose()
     if (this.noteActivity) {
+      this.element.ownerDocument?.removeEventListener('wheel', this.wakeStage, true)
+      this.element.removeEventListener('pointermove', this.wakeStage)
       this.element.ownerDocument?.removeEventListener('pointerdown', this.noteActivity, true)
       this.element.ownerDocument?.removeEventListener('keydown', this.noteActivity, true)
     }

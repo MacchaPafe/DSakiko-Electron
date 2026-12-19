@@ -87,13 +87,17 @@ export class CharacterCatalog {
 
   /**
    * 按目录顺序获取所有角色的摘要列表（使用各角色的默认形态展示名称、头像与主题色）。
-   * @returns {Promise<Array<{ id: string, defaultFormId: string, name: string, displayName: string, avatar: import('../../shared/contracts/common.js').AssetRef | null, themeColor: string | null, formThemeColors: Record<string, string | null>, bangDreamId?: string | null }>>} 角色摘要列表，默认形态编号可用于创建明确的身份引用。
+   * @returns {Promise<Array<{ id: string, defaultFormId: string, name: string, displayName: string, cardSubtitle?: string, avatar: import('../../shared/contracts/common.js').AssetRef | null, themeColor: string | null, formThemeColors: Record<string, string | null>, bangDreamId?: string | null }>>} 角色摘要列表，默认形态编号可用于创建明确的身份引用。
    */
   async list() {
     const state = await this.state()
     return state.order.map((id) => {
       const character = state.characters[id]
       const form = character.forms.find((item) => item.id === character.defaultFormId)
+      // 多人格卡片由前端根据当前对话显示人格名。目录名只用于展示，不写回角色资料。
+      const cardSubtitle = character.bangDreamId
+        ? bangDreamCharacters.get(character.bangDreamId)?.romanName
+        : character.subtitle
       const formThemeColors = Object.fromEntries(
         character.forms.map((item) => [item.id, item.themeColor ?? null])
       )
@@ -103,6 +107,7 @@ export class CharacterCatalog {
         forms: character.forms.map(({ id, displayName }) => ({ id, displayName })),
         name: character.name ?? form.displayName,
         displayName: form.displayName,
+        ...(character.forms.length === 1 && cardSubtitle && { cardSubtitle }),
         avatar: copy(form.avatar),
         themeColor: form.themeColor ?? null,
         formThemeColors,
@@ -327,6 +332,13 @@ export class CharacterCatalog {
         'invalid_bang_dream_character',
         '请选择目录中的 BanG Dream! 角色。'
       )
+      requireValue(
+        next.subtitle === undefined || typeof next.subtitle === 'string',
+        'invalid_character_subtitle',
+        '角色副标题应为文本。'
+      )
+      if (next.subtitle?.trim()) next.subtitle = next.subtitle.trim()
+      else delete next.subtitle
       requireValue(Array.isArray(previewedThemeFormIds))
       requireValue(
         ['character', 'form'].includes(next.selfNameMode ?? 'character'),

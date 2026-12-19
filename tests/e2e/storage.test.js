@@ -84,15 +84,30 @@ test('设置存储页提供独立位置卡片、应用数据标签和批量删�
     await settings.getByText('已删除 2 个聊天。', { exact: true }).waitFor()
     await settings.getByText('没有已保存的聊天。', { exact: true }).waitFor()
     await page.evaluate(() =>
-      window.dsakikoHost.setUiPreference('historySize', { width: 480, height: 550 })
+      Promise.all([
+        window.dsakikoHost.setUiPreference('historySize', { width: 480, height: 550 }),
+        window.dsakikoHost.setUiPreference('theme', 'dark'),
+        window.dsakikoHost.setUiPreference('lab.startup-time', true)
+      ])
     )
-    await desktop.close()
+    // 实际经过 IPC 和退出清理，只替换操作系统的拉起调用，避免生成不受控的第二进程。
+    const marker = join(directory, 'relaunch')
+    await desktop.evaluate(({ app }, file) => {
+      const fs = process.getBuiltinModule('node:fs')
+      app.relaunch = () => fs.writeFileSync(file, 'ready')
+    }, marker)
+    const closed = desktop.waitForEvent('close', { timeout: 10000 })
+    await page.evaluate(() => window.dsakikoHost.restartApplication())
+    await closed
+    await access(marker)
     desktop = null
     desktop = await launch()
     const restarted = await desktop.firstWindow()
     await restarted.getByRole('main', { name: '数字小祥主页' }).waitFor()
     expect(await restarted.evaluate(() => window.dsakikoHost.getUiPreferences())).toMatchObject({
-      historySize: { width: 480, height: 550 }
+      historySize: { width: 480, height: 550 },
+      theme: 'dark',
+      'lab.startup-time': true
     })
   } finally {
     await desktop?.close()

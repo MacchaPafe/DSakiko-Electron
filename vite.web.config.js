@@ -37,6 +37,7 @@ export default defineConfig({
         handler(html) {
           return html
             .replace(/<meta\s+http-equiv="Content-Security-Policy"[^>]*>/, '')
+            .replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover')
             .replace('/src/main.jsx', '/src/web.jsx')
         }
       }

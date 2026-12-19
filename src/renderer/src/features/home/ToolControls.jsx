@@ -2,7 +2,7 @@ import { SwitchIndicator } from '../../components/ui/switch.jsx'
 import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { SelectField } from '../../components/ui/SelectField.jsx'
+import { Choice } from '../../components/ui/Choice.jsx'
 import { toolGroups, toggleTools } from '../../../../shared/tool-options.js'
 import './tool-controls.css'
 
@@ -257,61 +257,18 @@ export function ToolMenu({
   )
 }
 
-const labels = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', minimal: '最低' }
-/** @param {object} props 当前对话状态。 @returns {import('react').ReactElement|null} 模型实际支持的思考选项。 */
-export function ThinkingPicker({ flow }) {
-  const { model, value } = flow.reasoningState()
-  const caps = model?.capabilities ?? {}
-  const efforts = (caps.reasoningEfforts ?? []).filter((level) => level !== 'none')
-  const unavailable = Boolean(
-    value.enabled &&
-    value.effort &&
-    caps.reasoning?.status === 'supported' &&
-    !efforts.includes(value.effort)
-  )
-  const [notice, setNotice] = useState('')
-  useEffect(() => {
-    if (!unavailable) return
-    void flow
-      .setReasoning({ enabled: true, effort: null })
-      .then(() => setNotice('此前选择的思考强度已不可用，已恢复模型默认。'))
-  }, [unavailable, flow])
-  if (!model || caps.reasoning?.status !== 'supported') return null
-  const options = [
-    {
-      value: 'default',
-      label: caps.reasoningDefault
-        ? '默认（' + (labels[caps.reasoningDefault] ?? caps.reasoningDefault) + '）'
-        : '默认'
-    }
-  ]
-  if (caps.reasoningToggle || caps.reasoningEfforts?.includes('none'))
-    options.unshift({ value: 'off', label: '关闭' })
-  for (const effort of efforts) options.push({ value: effort, label: labels[effort] ?? effort })
-  function choose(choice) {
-    let selectedEffort = choice
-    if (choice === 'off') selectedEffort = value.effort
-    if (choice === 'default') selectedEffort = null
-    setNotice('')
-    void flow.setReasoning({
-      enabled: choice !== 'off',
-      effort: selectedEffort
-    })
-  }
-  let choice = value.effort ?? 'default'
-  if (!value.enabled && options.some((o) => o.value === 'off')) choice = 'off'
-  if (!options.some((o) => o.value === choice)) choice = 'default'
-  if (options.length === 1) return null
+/** @param {object} props 当前模型的能力与已选强度。 @returns {import('react').ReactElement|null} 同层强度选项。 */
+export function ThinkingPicker({ thinking }) {
+  if (!thinking) return null
   return (
-    <div className="thinking-picker" title={notice || '思考强度'}>
-      <SelectField
+    <div className="model-effort">
+      <p>思考强度</p>
+      <Choice
         label="思考强度"
-        options={options}
-        value={choice}
-        onChange={choose}
-        customPopover
-        formatSelected={(option) => option.label}
-        footer={notice ? { label: notice, onAction: () => setNotice('') } : undefined}
+        segmented
+        options={thinking.options}
+        value={thinking.choice}
+        onChange={thinking.choose}
       />
     </div>
   )

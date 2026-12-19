@@ -56,7 +56,13 @@ export function mergeCharacterEdit(base, edited, current) {
   if (!current) throw new Error('角色已删除，请重新打开角色管理。')
   const next = structuredClone(current)
   next.name ??= next.forms.find((form) => form.id === next.defaultFormId).displayName
-  mergeFields(base, edited, next, ['name', 'defaultFormId', 'bangDreamId', 'selfNameMode'])
+  mergeFields(base, edited, next, [
+    'name',
+    'subtitle',
+    'defaultFormId',
+    'bangDreamId',
+    'selfNameMode'
+  ])
   next.name = next.name.trim()
   if (!next.name) throw new Error('请填写角色名称。')
   for (const form of edited.forms) {
