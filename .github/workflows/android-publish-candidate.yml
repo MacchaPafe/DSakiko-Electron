@@ -36,6 +36,9 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: android-actions/setup-android@v3
+        with:
+          # 覆盖默认列表，避免安装 SDK 仓库已不再提供的旧 tools 包。
+          packages: platform-tools
       - run: |
           sdkmanager 'build-tools;37.0.0'
           echo "$ANDROID_HOME/build-tools/37.0.0" >> "$GITHUB_PATH"
