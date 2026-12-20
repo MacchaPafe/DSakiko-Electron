@@ -60,6 +60,15 @@ jobs:
       - run: node scripts/cubism/verify.mjs build
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm exec vitest run tests/core/android-release.test.js tests/integration/android-*.test.js
+      - name: 缓存 Gradle 发行包与依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+          key: android-gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          restore-keys: |
+            android-gradle-${{ runner.os }}-
       - name: 预留本次安装版本码
         run: node scripts/release/android.mjs reserve
         env:
