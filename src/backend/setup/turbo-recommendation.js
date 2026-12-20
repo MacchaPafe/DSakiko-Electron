@@ -10,6 +10,11 @@ const firstPackages = new Map([
 
 /** @param {object} record 正在审核或已经安装的语音包。 @returns {boolean} 推荐模型与兼容用的必需架构分开。 */
 export function recommendsTurbo(record) {
+  if (
+    record?.voiceDefinition?.architecture === 'v5turbo' &&
+    Object.values(record.voiceDefinition.forms).some((form) => form.sharedSovits)
+  )
+    return true
   const model = record?.voiceDefinition?.recommendedArchitecture
   if (model != null) return model === 'v5turbo'
   return Boolean(record?.contentId && firstPackages.get(record.id) === record.contentId)
@@ -31,12 +36,18 @@ export function matchesTurboPackage(record, id, form) {
   if (record.appliedFormIds && !record.appliedFormIds.includes(formId)) return false
   const expected = forms?.[formId] ?? forms?.default
   const voice = configuredVoice(form)
+  const weights = record.appliedWeights?.[formId]
+  if (weights)
+    return Boolean(
+      voice?.gptWeights?.id &&
+      voice.gptWeights.id === weights.gpt &&
+      (voice.sovitsWeights?.id ?? null) === weights.sovits
+    )
   return Boolean(
     expected &&
     voice?.gptWeights?.id &&
-    voice.sovitsWeights?.id &&
     voice.gptWeights.id === expected.gptWeights?.id &&
-    voice.sovitsWeights.id === expected.sovitsWeights?.id
+    voice.sovitsWeights?.id === expected.sovitsWeights?.id
   )
 }
 

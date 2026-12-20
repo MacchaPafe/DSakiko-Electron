@@ -21,7 +21,7 @@ export function usesTurbo(settings, id, recommended) {
   )
 }
 
-/** @param {object} settings 最新设置。 @param {Array<{characterId:string,enabled:boolean}>} choices 用户改过的选项。 @returns {object} 同时更新两个互斥列表，未操作的角色继续跟随推荐。 */
+/** @param {object} settings 最新设置。 @param {Array<{characterId:string,enabled:boolean|null}>} choices 用户改过的选项。 @returns {object} 同时更新两个互斥列表，未操作的角色继续跟随推荐。 */
 export function turboPatch(settings, choices) {
   const on = new Set(settings.v5TurboCharacters)
   const off = new Set(settings.v5TurboDisabledCharacters)
@@ -29,7 +29,7 @@ export function turboPatch(settings, choices) {
     on.delete(characterId)
     off.delete(characterId)
     if (enabled) on.add(characterId)
-    else off.add(characterId)
+    else if (enabled === false) off.add(characterId)
   }
   return { v5TurboCharacters: [...on], v5TurboDisabledCharacters: [...off] }
 }

@@ -10,7 +10,7 @@ export function turboPackages() {
       files.set(path, bytes)
       return {
         path,
-        source: kind === 'voice' ? 'voices' : 'gsv-turbo',
+        source: kind === 'voice' ? 'voices' : id === 'gsv.v5turbo' ? 'gsv-turbo' : 'gsv',
         sizeBytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex')
       }
@@ -48,6 +48,10 @@ export function turboPackages() {
   }
   voice('anon')
   voice('soyo')
+  add('gsv.v2ProPlus', 'gsv', {
+    'pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt': 'encoder',
+    'pretrained_models/v2Pro/s2Gv2ProPlus.pth': '06legacy'
+  })
   add('gsv.v5turbo', 'gsv', {
     'gsv-v5-pretrained/s2Gv5turbo.pth': 'PKv5turbo',
     'gsv-v5-pretrained/vocoder.pth': 'vocoder'

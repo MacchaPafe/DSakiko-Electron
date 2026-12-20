@@ -56,6 +56,11 @@ export const API_METHODS = {
     applyVoiceUpdate: true,
     previewVoiceRemoval: false,
     removeVoice: true,
+    previewVersionRemoval: false,
+    uninstallVersion: true,
+    quoteVoiceUpdate: false,
+    checkTurboMaterials: false,
+    cleanVoice: true,
     previewRuntimeRemoval: false,
     uninstallRuntime: true
   },

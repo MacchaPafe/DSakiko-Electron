@@ -1,5 +1,6 @@
 import { isDelivery, isVoiceStyleKey } from '../../shared/reply-voice.js'
 import { readLimitedBytes } from '../core/read-limited.js'
+import { readFile, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { extractAssetReferences } from '../resources/references.js'
 import { fingerprint, requireValue } from '../core/support.js'
@@ -44,12 +45,28 @@ export class VoiceReuse {
     return refs
   }
 
-  async definition(component) {
+  /** 清理下载文件之前留下经发布清单校验的小型定义，离线仍然能核对已装材料。 */
+  async localDefinition(component, record) {
+    const metadata = component.files.find((f) => f.path === component.characterId + '/voice.json')
+    const ref = record?.refs?.[metadata?.path]
+    if (!ref || !metadata || metadata.sizeBytes > 65536) return null
+    const file = await this.assets.localPath(ref)
+    if ((await stat(file)).size !== metadata.sizeBytes) return null
+    const bytes = await readFile(file)
+    if (createHash('sha256').update(bytes).digest('hex') !== metadata.sha256) return null
+    const value = JSON.parse(bytes.toString('utf8'))
+    this.definitions.set(metadata.sha256, value)
+    return value
+  }
+
+  async definition(component, record) {
     const metadata = component.files.find(
       (file) => file.path === component.characterId + '/voice.json'
     )
     if (!metadata || metadata.sizeBytes > 65536) return null
     if (this.definitions.has(metadata.sha256)) return this.definitions.get(metadata.sha256)
+    const local = await this.localDefinition(component, record).catch(() => null)
+    if (local) return local
     const response = await resourceFetch(metadata.source, metadata.path, {
       fetch: this.transport,
       signal: AbortSignal.timeout(10000)
@@ -71,7 +88,7 @@ export class VoiceReuse {
 }
 
 /** 转为稳定的业务配置。下载和本地识别都根据同一个发布定义解析。 */
-export function voiceDefinition(component, refs, voice, sharedBase = null) {
+export function voiceDefinition(component, refs, voice) {
   requireValue(
     voice?.schemaVersion === 1 &&
       voice.characterId === component.characterId &&
@@ -128,10 +145,7 @@ export function voiceDefinition(component, refs, voice, sharedBase = null) {
   for (const [id, definition] of Object.entries(voice.forms)) {
     const entry = {
       gptWeights: asset(voice.weights.gpt),
-      sovitsWeights:
-        voice.architecture === 'v5turbo' && voice.weights.sovits === '@shared'
-          ? sharedBase
-          : asset(voice.weights.sovits),
+      sovitsWeights: asset(voice.weights.sovits),
       defaultReference: reference(definition.defaultReference),
       emotions: Object.fromEntries(
         Object.entries(definition.emotions ?? {}).map(([name, value]) => [name, reference(value)])
@@ -146,9 +160,20 @@ export function voiceDefinition(component, refs, voice, sharedBase = null) {
       )
       entry.voiceStyles = Object.fromEntries(Object.entries(styles).map(voiceStyle))
     }
+    if (voice.architecture === 'v5turbo' && voice.weights.sovits === '@shared') {
+      entry.sharedSovits = 'v5turbo'
+      entry.sovitsWeights = null
+    }
+    if (component.partial && component.packageMetadata) {
+      if (!entry.sovitsWeights && component.turboOnly) entry.sharedSovits = 'v5turbo'
+      pruneVoice(entry)
+      forms[id] = entry
+      continue
+    }
+    if (component.turboOnly && !entry.sovitsWeights) entry.sharedSovits = 'v5turbo'
     if (
       entry.gptWeights &&
-      entry.sovitsWeights &&
+      (entry.sovitsWeights || entry.sharedSovits) &&
       entry.defaultReference.audio &&
       Object.values(entry.emotions).every((reference) => reference.audio) &&
       Object.values(entry.deliveries ?? {}).every((reference) => reference.audio) &&
@@ -163,5 +188,23 @@ export function voiceDefinition(component, refs, voice, sharedBase = null) {
     architecture: voice.architecture,
     ...(voice.recommendedArchitecture === 'v5turbo' && { recommendedArchitecture: 'v5turbo' }),
     forms
+  }
+}
+
+/** 部分安装不应保留残缺的参考组，清理时也不能让包定义继续持有旧文件。 */
+export function pruneVoice(entry, removed = new Set()) {
+  const missing = (ref) => !ref || removed.has(ref.id)
+  for (const key of ['gptWeights', 'sovitsWeights']) if (missing(entry[key])) entry[key] = null
+  if (missing(entry.defaultReference?.audio)) delete entry.defaultReference
+  for (const group of [entry.emotions, entry.deliveries]) {
+    for (const [key, value] of Object.entries(group ?? {}))
+      if (missing(value.audio)) delete group[key]
+  }
+  for (const [key, style] of Object.entries(entry.voiceStyles ?? {})) {
+    if (
+      missing(style.defaultReference.audio) ||
+      Object.values(style.deliveries).some((ref) => missing(ref.audio))
+    )
+      delete entry.voiceStyles[key]
   }
 }

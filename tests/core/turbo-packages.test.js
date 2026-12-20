@@ -82,7 +82,7 @@ async function fixture() {
     const { groups } = await setup.getCatalog({ managed: true, selection: ['gsv.v5turbo'] })
     return groups.flatMap((g) => g.options).find((o) => o.id === 'gsv.v5turbo').turboChoices
   }
-  return { setup, settings, characters, install, installVoice, selected, choices, voice }
+  return { setup, settings, characters, install, installVoice, selected, choices, voice, assets }
 }
 
 test('已发布的三包按内容识别，其他同名包和仅本地扫描匹配的材料不参与', () => {
@@ -187,4 +187,159 @@ test('取消安装不写入偏好，安装期间的手动选择优先', async ()
   await expect.poll(async () => (await setup.getJob(next.id)).status).toBe('succeeded')
   expect(turboPreference(await settings.get(), 'anon')).toBe('enabled')
   expect(await selected()).toBe(true)
+})
+
+async function pick(setup, keys, mode = 'v5turbo') {
+  const review = await setup.reviewVoiceUpdate('voice.anon')
+  return {
+    id: review.id,
+    contentId: review.contentId,
+    characterId: review.characterId,
+    mode,
+    forms: review.forms.map((form) => ({
+      id: form.id,
+      items: form.changes
+        .filter((i) => keys.includes(i.key))
+        .map(({ key, before }) => ({ key, before }))
+    }))
+  }
+}
+
+test('仅装 V5 时只下载 GPT、录音和共享模型，缺少原权重也能绑定；卸载可预警并重新安装', async () => {
+  const { setup, characters, settings, install, assets } = await fixture()
+  const request = await pick(setup, ['gptWeights', 'defaultReference'])
+  const quote = await setup.quoteVoiceUpdate(request)
+  expect(quote.dependencies).toEqual(['gsv.v5turbo'])
+  const options = {
+    kind: 'download',
+    selection: ['voice.anon'],
+    managed: true,
+    voiceUpdate: { ...request, quote: quote.token }
+  }
+  const plan = await setup.createPlan(options)
+  const job = await setup.readJob(plan.id)
+  expect(job.planBytes.download).toBe(quote.bytes)
+  expect(job.selected.at(-1).files.map((f) => f.path)).toEqual(['anon/a.ckpt', 'anon/c.wav'])
+  await setup.start(plan.id)
+  await expect.poll(async () => (await setup.getJob(plan.id)).status).toBe('succeeded')
+  const role = await characters.resolveCapabilities('anon', {})
+  expect(role.voice.sharedSovits).toBe('v5turbo')
+  expect(role.voice.sovitsWeights).toBeFalsy()
+  const select = async () =>
+    selectVoice(role, await settings.get(), assets, () => setup.installations())
+  expect((await select()).voice.sovitsWeights).toEqual(
+    (await settings.get()).speechStartup.gptSovits.resources.versions.v5turbo.baseSovits
+  )
+  const preview = await setup.previewVersionRemoval('gsv.v5turbo')
+  expect(preview.effects).toMatchObject([{ id: 'anon', effect: 'unavailable' }])
+  expect(preview.bytes).toBeGreaterThan(0)
+  await setup.uninstallVersion('gsv.v5turbo', preview.token)
+  expect((await setup.installations())['voice.anon']).toBeTruthy()
+  expect((await settings.get()).speechStartup.gptSovits.resources.versions.v5turbo).toBeUndefined()
+  expect((await select()).voice).toBeNull()
+  await install(['gsv.v5turbo'])
+  expect((await select()).voice.sovitsWeights).toBeTruthy()
+})
+
+test('自定义两份权重仅更新参考，报价与任务一致，清理不丢绑定', async () => {
+  const { setup, characters, install, selected } = await fixture()
+  await install(['voice.soyo', 'gsv.v5turbo'])
+  const role = await characters.get('anon')
+  const custom = (await characters.get('soyo')).forms[0].voice
+  role.forms[0].voice = custom
+  await characters.save(role)
+  const request = await pick(setup, ['defaultReference'])
+  const quote = await setup.quoteVoiceUpdate(request)
+  expect(quote.bytes).toBe(Buffer.byteLength('anon参考台词'))
+  await install(['voice.anon'], { voiceUpdate: { ...request, quote: quote.token } })
+  const voice = (await characters.get('anon')).forms[0].voice
+  expect(voice.gptWeights).toEqual(custom.gptWeights)
+  expect(voice.sovitsWeights).toEqual(custom.sovitsWeights)
+  expect(voice.defaultReference.audio).not.toEqual(custom.defaultReference.audio)
+  expect(await selected()).toBe(true)
+  expect(Object.keys((await setup.installations())['voice.anon'].refs)).toEqual(['anon/c.wav'])
+  expect(
+    (await setup.reviewVoiceUpdate('voice.anon')).forms[0].changes.map((i) => i.modified)
+  ).toEqual([true, true])
+  await setup.cleanVoice('voice.anon')
+  expect(await selected()).toBe(true)
+})
+
+test('清理完整包的冗余清单不删除安装记录，重复清理无副作用', async () => {
+  const { setup, install, selected, characters } = await fixture()
+  await install(['gsv.v5turbo', 'voice.anon'])
+  const role = await characters.get('anon')
+  expect((await setup.previewVoiceRemoval('voice.anon')).bytes).toBeGreaterThan(0)
+  await setup.cleanVoice('voice.anon')
+  expect(await selected()).toBe(true)
+  expect((await setup.installations())['voice.anon'].refs['anon/voice.json']).toBeUndefined()
+  expect((await setup.previewVoiceRemoval('voice.anon')).bytes).toBe(0)
+  expect(await characters.get('anon')).toEqual(role)
+})
+
+test('不能跳过必需材料，不能提交过期报价', async () => {
+  const { setup, install } = await fixture()
+  await expect(setup.quoteVoiceUpdate(await pick(setup, ['gptWeights']))).rejects.toMatchObject({
+    problem: { code: 'invalid_voice_selection' }
+  })
+  await expect(
+    setup.quoteVoiceUpdate(await pick(setup, ['gptWeights', 'defaultReference'], 'original'))
+  ).rejects.toMatchObject({ problem: { code: 'invalid_voice_selection' } })
+  const selection = await pick(setup, ['gptWeights', 'defaultReference'])
+  const quote = await setup.quoteVoiceUpdate(selection)
+  await install(['gsv.v5turbo'])
+  await expect(
+    setup.createPlan({
+      kind: 'download',
+      selection: ['voice.anon'],
+      managed: true,
+      voiceUpdate: { ...selection, quote: quote.token }
+    })
+  ).rejects.toMatchObject({ problem: { code: 'revision_conflict' } })
+})
+
+test('版本卸载区分回退、停用与备用，确认失效或存在相关计划时保持原状态', async () => {
+  const { setup, settings, install, characters, selected } = await fixture()
+  await install(['gsv.v5turbo', 'voice.anon', 'voice.soyo'])
+  const original = await characters.get('anon')
+  const resources = await settings.get('speechStartup.gptSovits.resources')
+  const encoder = original.forms[0].voice.gptWeights
+  const id = 'gsv.v2ProPlus'
+  await setup.activate({ id, status: 'ready', refs: { 'sv/encoder.ckpt': encoder } })
+  resources.versions.v2ProPlus = { speakerEncoder: encoder }
+  await settings.update({
+    speechStartup: { gptSovits: { resources } },
+    v5TurboCharacters: ['anon'],
+    v5TurboDisabledCharacters: ['soyo']
+  })
+  const turbo = 'gsv.v5turbo'
+  const old = await setup.previewVersionRemoval(turbo)
+  expect(old.effects).toMatchObject([{ id: 'anon', effect: 'fallback', backup: 'v2ProPlus' }])
+  const legacy = await setup.previewVersionRemoval(id)
+  expect(legacy.effects).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'anon', effect: 'backup' }),
+      expect.objectContaining({ id: 'soyo', effect: 'unavailable' })
+    ])
+  )
+  expect(legacy.bytes).toBe(0)
+  const plan = await setup.createPlan({ kind: 'download', managed: true, selection: [turbo] })
+  await expect(setup.uninstallVersion(turbo, old.token)).rejects.toMatchObject({
+    problem: { code: 'setup_busy' }
+  })
+  await setup.controlJob(plan.id, 'cancel')
+  await characters.save({ ...original, name: '爱音' })
+  await expect(setup.uninstallVersion(turbo, old.token)).rejects.toMatchObject({
+    problem: { code: 'revision_conflict' }
+  })
+  expect(await selected()).toBe(true)
+  const latest = await setup.previewVersionRemoval(turbo)
+  await setup.uninstallVersion(turbo, latest.token)
+  expect((await characters.get('anon')).forms).toEqual(original.forms)
+  expect(await selected()).toBe(false)
+  expect(turboPreference(await settings.get(), 'anon')).toBe('disabled')
+  expect((await setup.installations())[id]).toBeTruthy()
+  await expect(setup.previewVersionRemoval('gsv.models')).rejects.toMatchObject({
+    problem: { code: 'invalid_resource_selection' }
+  })
 })

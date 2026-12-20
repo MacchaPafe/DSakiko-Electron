@@ -65,12 +65,10 @@ test('共享底模选择不修改角色原权重，离线后可继续使用原�
     forms: { default: { defaultReference: { audio: 'b', text: 'あ', language: 'ja' } } }
   }
   const refs = { 'anon/a': { id: 'gpt' }, 'anon/b': { id: 'ref' }, 'anon/tuned': { id: 'tuned' } }
-  const resolve = () =>
-    voiceDefinition({ characterId: 'anon' }, refs, metadata, v5turbo.baseSovits).forms.default
-      .sovitsWeights
-  expect(resolve()).toBe(v5turbo.baseSovits)
+  const resolve = () => voiceDefinition({ characterId: 'anon' }, refs, metadata).forms.default
+  expect(resolve()).toMatchObject({ sharedSovits: 'v5turbo', sovitsWeights: null })
   metadata.weights.sovits = 'tuned'
-  expect(resolve()).toEqual({ id: 'tuned' })
+  expect(resolve().sovitsWeights).toEqual({ id: 'tuned' })
 })
 test('V5 默认从项目 ModelScope 下载，切换镜像后仅接受相应 CDN 和指定权重', async () => {
   const source = voiceDownloadSource('gsv-turbo', 'huggingface')

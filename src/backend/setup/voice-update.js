@@ -8,7 +8,7 @@ import {
   setReplyVoice
 } from '../../shared/reply-voice.js'
 
-function parts(voice) {
+export function parts(voice) {
   return {
     gptWeights: voice?.gptWeights,
     sovitsWeights: voice?.sovitsWeights,
@@ -86,6 +86,7 @@ export function voiceChanges(form, incoming, baseline, assetName = (asset) => as
       label: names[key] ?? '声线 · ' + (next[key] ?? current[key])?.name,
       before,
       modified,
+      missing: !current[key],
       removed: !next[key],
       currentMaterial: describe(current[key], next[key]),
       newMaterial: describe(next[key], current[key])
@@ -95,7 +96,7 @@ export function voiceChanges(form, incoming, baseline, assetName = (asset) => as
 }
 
 /** 用户确认后仍逐项检查当前值，下载期间编辑过的材料继续保留。 */
-export function applyVoiceChanges(form, incoming, choices, packageId) {
+export function applyVoiceChanges(form, incoming, choices, packageId, turbo = false) {
   const materials = structuredClone(configuredVoice(form) ?? { emotions: {} })
   materials.emotions ??= {}
   const current = parts(materials)
@@ -127,6 +128,9 @@ export function applyVoiceChanges(form, incoming, choices, packageId) {
     else delete group[field]
     changed = true
   }
+  if (!materials.sovitsWeights && (turbo || incoming.sharedSovits))
+    materials.sharedSovits = 'v5turbo'
+  if (materials.sovitsWeights) delete materials.sharedSovits
   const enabled = form.replyVoiceEnabled ?? Boolean(form.voice || (!form.voiceExplicit && changed))
   setReplyVoice(form, materials, enabled && !missingVoiceMaterials(materials).length)
   form.voicePackageId = packageId

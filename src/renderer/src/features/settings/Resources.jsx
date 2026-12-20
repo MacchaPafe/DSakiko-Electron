@@ -5,6 +5,9 @@ import { Check, Download, MoreHorizontal } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { acceleratorLabel, formatBytes } from '../setup/presentation.js'
 
+import { VersionRemoval } from './VersionRemoval.jsx'
+import { useVoiceQuote, initialMaterials, requiredMaterial } from './use-voice-quote.js'
+
 function resourceDetails(option, isVoice) {
   // 版本字段可能同时包含运行环境版本和按日期发布的模型批次。
   const versions = (option.version ?? '')
@@ -12,7 +15,19 @@ function resourceDetails(option, isVoice) {
     .filter((version) => version && !/^\d{4}-\d{2}-\d{2}$/.test(version))
   const details = [
     option.id === 'gsv' && acceleratorLabel(option.accelerator, option.appleSilicon),
-    option.requiredBy?.length && '适用于' + option.requiredBy.join('、'),
+    option.using?.length > 0 && '当前配置　' + option.using.join('、'),
+    option.backup?.length > 0 && '备用模型　' + option.backup.join('、'),
+    option.id.startsWith('gsv.') &&
+      option.installed &&
+      !option.requiredBy?.length &&
+      !option.backup?.length &&
+      !option.uncertain?.length &&
+      '当前没有角色使用',
+    option.id.startsWith('gsv.') &&
+      option.installed &&
+      option.uncertain?.length > 0 &&
+      '部分自定义模型的依赖待确认',
+    !option.installed && option.requiredBy?.length > 0 && '适用于' + option.requiredBy.join('、'),
     option.id.startsWith('gsv.') &&
       !option.ready &&
       option.sizeKnown &&
@@ -51,6 +66,7 @@ function ResourceCard({
   highlighted,
   menuContainer
 }) {
+  const [versionView, setVersionView] = useState(null)
   const [confirmation, setConfirmation] = useState(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
@@ -93,7 +109,7 @@ function ResourceCard({
       const { bytes } = await client.setup.previewVoiceRemoval(option.id)
       setEstimate({ option, confirm: true, bytes })
       if (bytes <= 0) return
-      await client.setup.removeVoice(option.id)
+      await client.setup.cleanVoice(option.id)
       setEstimate(null)
       setConfirmation(null)
       await refresh()
@@ -131,7 +147,8 @@ function ResourceCard({
   const showVoiceCleanupMenu = Boolean(
     isVoice && option.installed && availableBytes > 0 && !confirm && menuContainer
   )
-  const showMoreMenu = showRuntimeUninstallMenu || showVoiceCleanupMenu
+  const versionMenu = option.id.startsWith('gsv.') && option.installed && menuContainer
+  const showMoreMenu = showRuntimeUninstallMenu || showVoiceCleanupMenu || versionMenu
   return (
     <article
       className="settings-card"
@@ -219,6 +236,16 @@ function ResourceCard({
                   collisionPadding={8}
                   hideWhenDetached
                 >
+                  {versionMenu && (
+                    <>
+                      <DropdownMenu.Item onSelect={() => setVersionView('details')}>
+                        查看依赖详情
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item onSelect={() => setVersionView('remove')}>
+                        卸载此版本
+                      </DropdownMenu.Item>
+                    </>
+                  )}
                   {showRuntimeUninstallMenu && (
                     <DropdownMenu.Item onSelect={onManageStorage}>前往卸载</DropdownMenu.Item>
                   )}
@@ -235,6 +262,18 @@ function ResourceCard({
       </div>
       {option.unavailableReason && !option.ready && <p>{option.unavailableReason}</p>}
 
+      {versionView && (
+        <VersionRemoval
+          option={option}
+          client={client}
+          refresh={refresh}
+          detailsOnly={versionView === 'details'}
+          onClose={() => {
+            setVersionView(null)
+            requestAnimationFrame(() => moreButton.current?.focus())
+          }}
+        />
+      )}
       {confirm && (
         <div className="settings-confirm">
           <p role="status">
@@ -375,14 +414,20 @@ function TurboOptions({ options, voice, changes, onChange, pending }) {
       {options.map((option) => (
         <label key={option.characterId}>
           <Checkbox
-            checked={changes[option.characterId] ?? option.before !== 'disabled'}
+            checked={
+              changes[option.characterId] ?? option.recommended ?? option.before !== 'disabled'
+            }
             onCheckedChange={(checked) => onChange(option.characterId, checked === true)}
-            disabled={pending}
+            disabled={pending || option.only}
           />
           {voice ? '安装后使用 V5 Turbo（推荐）' : option.name}
         </label>
       ))}
-      <small>保留原有模型，之后可在角色管理中切换。</small>
+      <small>
+        {voice
+          ? '保留本地已有模型。仅使用 V5 时，可跳过原版 SoVITS 权重。'
+          : '保留原有模型，之后可在角色管理中切换。'}
+      </small>
     </fieldset>
   )
 }
@@ -402,11 +447,25 @@ export function ResourceDownloadConfirmation({
   const [problem, setProblem] = useState(null)
   const [review, setReview] = useState(null)
   const [turboChanges, setTurboChanges] = useState({})
-  const turboOptions = review?.turboOption ? [review.turboOption] : (detail?.turboOptions ?? [])
+  const turboOptions = review?.model ? [review.model] : (detail?.turboOptions ?? [])
   function toggleTurbo(id, enabled) {
+    if (review && enabled)
+      setSelection((current) =>
+        Object.fromEntries(
+          Object.entries(current).map(([key, values]) => [key, { ...values, sovitsWeights: false }])
+        )
+      )
     setTurboChanges((current) => ({ ...current, [id]: enabled }))
   }
   const [selection, setSelection] = useState({})
+  const {
+    turbo,
+    quote,
+    update,
+    empty,
+    error: quoteError
+  } = useVoiceQuote(client, review, selection, turboChanges, detail?.accelerator)
+  const bytes = review ? quote?.bytes : detail?.bytes
   useEffect(() => {
     let current = true
     async function read() {
@@ -424,11 +483,7 @@ export function ResourceDownloadConfirmation({
           Boolean(item?.installed && item?.ready)
         )
         if (!current) return
-        const selected = {}
-        for (const form of value.forms)
-          selected[form.id] = Object.fromEntries(
-            form.changes.map((change) => [change.key, !change.modified])
-          )
+        const selected = initialMaterials(value, value.model?.recommended)
         setReview(value)
         setSelection(selected)
       }
@@ -471,28 +526,7 @@ export function ResourceDownloadConfirmation({
           before,
           enabled: turboChanges[characterId]
         }))
-      let voiceUpdate
-      if (review) {
-        voiceUpdate = {
-          ...(changed.length && { turboChoice: changed[0] }),
-          id: review.id,
-          characterId: review.characterId,
-          contentId: review.contentId,
-          forms: review.forms.map((form) => ({
-            id: form.id,
-            items: form.changes
-              .filter((change) => selection[form.id][change.key])
-              .map(({ key, before }) => ({ key, before }))
-          }))
-        }
-        if (detail.item.ready) {
-          await client.setup.applyVoiceUpdate(voiceUpdate)
-          await setup.refreshFeatures()
-          void setup.refreshManagedCatalog({ localChanged: true })
-          onClose()
-          return
-        }
-      }
+      const voiceUpdate = review ? { ...update, quote: quote.token } : undefined
       await setup.downloadManaged(
         target,
         voiceUpdate,
@@ -516,15 +550,23 @@ export function ResourceDownloadConfirmation({
         <h2 tabIndex={-1} data-dialog-focus>
           {title}
         </h2>
-        {detail?.item && detail.bytes != null && (
+        {detail?.item && bytes != null && (
           <p role="status">
             {detail.item?.name}
             {detail.item.sourceLabel && ' · ' + detail.item.sourceLabel}
             {accelerator && ' · ' + accelerator}
-            {review?.version && ' · v' + review.version} · 预计下载 {formatBytes(detail.bytes)}
+            {review?.version && ' · v' + review.version} · 预计下载 {formatBytes(bytes)}
           </p>
         )}
       </header>
+      {review && !quote && !quoteError && <p role="status">正在计算所选文件大小…</p>}
+      {quoteError && (
+        <p className="settings-error" role="alert">
+          {quoteError}
+        </p>
+      )}
+      {quote?.dependencies.includes('gsv.v5turbo') && <p>包含 V5 Turbo 共享模型。</p>}
+      {quote?.dependencies.includes('gsv.v2ProPlus') && <p>包含 V2 Pro / Pro Plus 依赖。</p>}
       <TurboOptions
         options={turboOptions}
         voice={Boolean(review)}
@@ -544,12 +586,14 @@ export function ResourceDownloadConfirmation({
               {form.changes.map((item) => (
                 <label key={item.key}>
                   <Checkbox
-                    disabled={pending}
-                    checked={!!selection[form.id]?.[item.key]}
+                    disabled={pending || requiredMaterial(item, turbo)}
+                    checked={requiredMaterial(item, turbo) || !!selection[form.id]?.[item.key]}
                     onCheckedChange={() => toggle(form.id, item.key)}
                   />
                   <span>
                     {item.label}
+                    {requiredMaterial(item, turbo) && ' · 必需'}
+                    {item.key === 'sovitsWeights' && turbo && ' · 仅作备用'}
                     {item.removed && '（移除）'}
                     {item.modified && ' · 已自行修改'}
                     <small>当前 · {item.currentMaterial}</small>
@@ -566,7 +610,7 @@ export function ResourceDownloadConfirmation({
           正在检查下载大小…
         </p>
       )}
-      {detail && (!detail.item || detail.bytes == null) && (
+      {detail && !review && (!detail.item || detail.bytes == null) && (
         <p className="settings-error" role="alert">
           暂时无法确认下载大小。请返回附加资源并重试。
         </p>
@@ -580,14 +624,8 @@ export function ResourceDownloadConfirmation({
         <Button variant="outline" onClick={close} disabled={pending}>
           取消
         </Button>
-        <Button onClick={start} disabled={pending || !detail?.item || detail.bytes == null}>
-          {pending
-            ? '正在准备…'
-            : review
-              ? detail?.item.ready
-                ? '应用到人格'
-                : '下载并应用'
-              : '开始下载'}
+        <Button onClick={start} disabled={pending || !detail?.item || bytes == null || !!empty}>
+          {pending ? '正在准备…' : review ? (!bytes ? '应用到人格' : '下载并应用') : '开始下载'}
         </Button>
       </footer>
     </div>

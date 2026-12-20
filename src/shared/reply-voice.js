@@ -52,7 +52,7 @@ export function voiceStyleOptions(voice) {
 export function missingVoiceMaterials(voice) {
   const missing = []
   if (!voice?.gptWeights) missing.push('GPT 模型')
-  if (!voice?.sovitsWeights) missing.push('SoVITS 模型')
+  if (!voice?.sovitsWeights && voice?.sharedSovits !== 'v5turbo') missing.push('SoVITS 模型')
   function inspect(reference, label) {
     if (!reference?.audio) missing.push(label + '录音')
     if (!reference?.text?.trim()) missing.push(label + '文本')

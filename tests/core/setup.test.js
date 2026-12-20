@@ -674,24 +674,35 @@ test('角色语音容量排除公共引擎，多选总量仍包含依赖且只�
   const components = await backend.setup.catalog.components()
   const voiceBytes = (id) =>
     components.find((item) => item.id === id).files.reduce((sum, file) => sum + file.sizeBytes, 0)
-  const anonBytes = voiceBytes('voice.anon')
-  const soyoBytes = voiceBytes('voice.soyo')
+  const turboBytes = (id) =>
+    components
+      .find((c) => c.id === id)
+      .files.filter((f) => !f.path.endsWith('.pth'))
+      .reduce((n, f) => n + f.sizeBytes, 0)
+  const anonBytes = turboBytes('voice.anon')
+  const soyoBytes = turboBytes('voice.soyo')
   const catalog = await backend.setup.getCatalog({ selection: ['gsv', 'voice.anon', 'voice.soyo'] })
   const options = catalog.groups.flatMap((group) => group.options)
   const gsvBytes =
-    options.find((item) => item.id === 'gsv').downloadBytes + voiceBytes('gsv.v2ProPlus')
+    options.find((item) => item.id === 'gsv').downloadBytes + voiceBytes('gsv.v5turbo')
   expect(anonBytes).toBeGreaterThan(0)
   expect(soyoBytes).toBeGreaterThan(0)
   expect(gsvBytes).toBeGreaterThan(123)
   expect(options.find((item) => item.id === 'voice.anon')).toMatchObject({
     downloadBytes: anonBytes,
     sizeKnown: true,
-    requiresSelection: 'gsv.v2ProPlus'
+    requiresSelection: 'gsv.v5turbo'
   })
   expect(options.find((item) => item.id === 'voice.soyo').downloadBytes).toBe(soyoBytes)
   expect(catalog.selectionDownloadBytes).toBe(gsvBytes + anonBytes + soyoBytes)
   const single = await backend.setup.getCatalog({ selection: ['voice.anon'] })
   expect(single.selectionDownloadBytes).toBe(gsvBytes + anonBytes)
+  const legacy = await backend.setup.getCatalog({ selection: ['voice.anon', 'gsv.v2ProPlus'] })
+  expect(legacy.selectionDownloadBytes).toBe(
+    voiceBytes('voice.anon') +
+      voiceBytes('gsv.v2ProPlus') +
+      options.find((o) => o.id === 'gsv').downloadBytes
+  )
 })
 
 test('Windows 按 cu128 硬件条件选择运行包，CUDA 失败后同一任务改用 CPU', async () => {
@@ -1942,6 +1953,28 @@ test('旧整包可复用，追加 Turbo 只下载两份文件，不影响 v4 和
   expect(after).toMatchObject(before)
   expect(after.versions.v5turbo.vocoder.id).not.toBe(before.versions.v4.vocoder.id)
   expect(after.versions.v5turbo.baseSovits.id).toBeTruthy()
+  await assets.releaseOwner(owner)
+  for (const id of ['gsv.v4', 'gsv.v2ProPlus']) {
+    const preview = await setup.previewVersionRemoval(id)
+    expect(preview.bytes).toBeGreaterThan(0)
+    expect(preview.effects).toEqual([])
+    await setup.uninstallVersion(id, preview.token)
+    const resources = await settings.get('speechStartup.gptSovits.resources')
+    expect(resources.versions.v4).toBeUndefined()
+    expect(resources.versions.v5turbo).toEqual(after.versions.v5turbo)
+    expect(resources.shared).toEqual(before.shared)
+    const current = await setup.installations()
+    const names = Object.keys(current['gsv.models'].refs)
+    expect(names.some((name) => name.includes('gsv-v4-pretrained'))).toBe(false)
+    expect(names.some((name) => name.includes('v2Pro/'))).toBe(id === 'gsv.v4')
+    if (id === 'gsv.v4') expect(resources.versions.v2ProPlus).toEqual(before.versions.v2ProPlus)
+    else expect(resources.versions.v2ProPlus).toBeUndefined()
+    const refreshed = await setup.getCatalog({ managed: true, selection: ['gsv.v5turbo'] })
+    expect(refreshed.selectionDownloadBytes).toBe(0)
+    expect(refreshed.groups.flatMap((g) => g.options).find((o) => o.id === id).installed).toBe(
+      false
+    )
+  }
   expect(
     (await setup.getCatalog({ managed: true, selection: ['gsv.v5turbo'] })).selectionDownloadBytes
   ).toBe(0)

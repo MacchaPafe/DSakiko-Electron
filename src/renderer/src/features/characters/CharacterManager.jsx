@@ -591,8 +591,12 @@ export function CharacterManager({
       if (previousPackageId) {
         const preview = await client.setup.previewVoiceRemoval(previousPackageId).catch(() => null)
         if (preview?.bytes > 0) {
-          await client.setup.removeVoice(previousPackageId)
-          removedPackage = true
+          if (saved.forms.some((f) => f.voicePackageId === previousPackageId)) {
+            await client.setup.cleanVoice(previousPackageId)
+          } else {
+            await client.setup.removeVoice(previousPackageId)
+            removedPackage = true
+          }
         }
       }
       await client.assets.collectUnused({}).catch(() => null)
@@ -601,7 +605,7 @@ export function CharacterManager({
       if (removedPackage) {
         feedback = `已删除${targetLabel}的语音模型并释放磁盘空间。`
       } else if (previousPackageId) {
-        feedback = `已清空${targetLabel}的语音配置；原语音包仍被其他角色使用，模型文件已保留。`
+        feedback = `已清空${targetLabel}的语音配置，仍在使用的文件已保留。`
       } else {
         feedback = `已删除${targetLabel}的语音模型并清理未使用的文件。`
       }

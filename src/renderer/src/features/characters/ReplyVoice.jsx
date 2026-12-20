@@ -356,7 +356,11 @@ export function ReplyVoice({
   }
   const enabled = Boolean(form.voice)
   const hasVoiceData = hasAnyVoiceMaterials(form)
-  const missing = missingVoiceMaterials(voice)
+  const [usingTurbo, setUsingTurbo] = useState(false)
+  const commonMissing = missingVoiceMaterials({ ...voice, sharedSovits: 'v5turbo' })
+  const missing = usingTurbo
+    ? commonMissing
+    : missingVoiceMaterials({ ...voice, sharedSovits: undefined })
   async function handleRequestDeleteVoice() {
     setDeleteStatus('')
     setConfirmDelete(true)
@@ -400,6 +404,11 @@ export function ReplyVoice({
   }
 
   function write(next, active = enabled, delay) {
+    if (!next.sovitsWeights && usingTurbo) next = { ...next, sharedSovits: 'v5turbo' }
+    if (next.sovitsWeights && next.sharedSovits) {
+      next = { ...next }
+      delete next.sharedSovits
+    }
     changeForm(
       (draft) => setReplyVoice(draft, next, active && !missingVoiceMaterials(next).length),
       delay
@@ -463,7 +472,7 @@ export function ReplyVoice({
             id={enableId}
             aria-label="启用语音合成"
             checked={enabled}
-            disabled={Boolean(missing.length) || deleteBusy}
+            disabled={(!enabled && Boolean(missing.length)) || deleteBusy}
             onCheckedChange={handleToggleVoice}
           />
           <label htmlFor={enableId}>启用语音合成</label>
@@ -525,7 +534,14 @@ export function ReplyVoice({
       )}
 
       {characterId && hasVoiceData && (
-        <TurboVoice client={client} characterId={characterId} recommended={turboRecommended} />
+        <TurboVoice
+          voice={voice}
+          missing={commonMissing}
+          onAvailable={setUsingTurbo}
+          client={client}
+          characterId={characterId}
+          recommended={turboRecommended}
+        />
       )}
       <div className="role-file-group">
         <FileSlot

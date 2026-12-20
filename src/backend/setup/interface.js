@@ -25,7 +25,9 @@ import {
   installationView,
   inspectSovits
 } from './gsv-components.js'
-import { turboAvailable, usesTurbo } from '../../shared/turbo-voice.js'
+import { voiceDependencies, availableWeights } from './voice-models.js'
+import { previewVersionRemoval, uninstallVersion } from './version-removal.js'
+import { turboAvailable } from '../../shared/turbo-voice.js'
 import {
   hasTurboForm,
   matchesTurboPackage,
@@ -55,13 +57,8 @@ import {
 import { selectGptSovitsFiles } from '../../shared/contracts/speech-resources.js'
 import { pythonChatId } from '../storage/python-import-interface.js'
 
-function componentContentId(component) {
-  return fingerprint(
-    component.files
-      .map(({ path, sha256 }) => [path, sha256])
-      .sort((a, b) => a[0].localeCompare(b[0]))
-  )
-}
+import { componentContentId, configureVoices, selectedVoiceFiles } from './voice-plan.js'
+import { pruneVoice } from './voice-reuse.js'
 
 const legacyGroups = ['characters', 'chats', 'connections', 'gsv']
 
@@ -397,6 +394,7 @@ export class ResourceSetup {
       installed = await this.installations()
     }
     installed = installationView(installed, components, componentContentId)
+    configureVoices(components, installed, options)
     const groups = copy(setupGroups)
     if (options.managed) await this.describeVoiceDependencies(groups, installed)
     const gsvRuntime = components.find((item) => item.id === 'gsv.runtime')
@@ -477,12 +475,17 @@ export class ResourceSetup {
           option.installedBytes = await this.installedBytes(own)
           option.installed = selected.every((item) => installed[item.id]?.status === 'ready')
           if (voice) option.installed = Boolean(installed[voice.id]?.voiceDefinition)
+          if (architecture) option.installed = !!installed[option.id]
           option.version =
             own
               .map((item) => item.version)
               .filter(Boolean)
               .join(' / ') || null
-          option.updateAvailable = selected.some((item) => this.componentUpdate(item, installed))
+          option.updateAvailable = (voice ? [voice] : selected).some((item) =>
+            this.componentUpdate(item, installed)
+          )
+          if (voice && option.installed && !option.updateAvailable && !ownMissing.length)
+            option.ready = true
           if (option.id === 'gsv' || option.id === 'asr')
             option.waiting = Boolean(this.runtimeWaiting?.(option.id))
           if (voice && target) option.forms = await this.voiceOptions(target, installed[voice.id])
@@ -528,27 +531,41 @@ export class ResourceSetup {
   /** 只读取已保存的角色权重头，告诉用户哪一行能补齐其自定义或导入语音。 */
   async describeVoiceDependencies(groups, installed) {
     const options = groups.find((group) => group.id === 'speech').options
-    const preferences = await this.settings.get()
-    for (const { id, name } of await this.characters.list()) {
-      const character = await this.characters.get(id)
-      for (const form of character?.forms ?? []) {
-        const voice = configuredVoice(form)
-        if (!voice?.sovitsWeights) continue
-        const file = await this.assets.localPath(voice.sovitsWeights).catch(() => null)
-        if (!file) continue
-        const detected = await inspectSovits(file).catch(() => null)
-        let architecture = detected?.architecture
-        if (
-          usesTurbo(preferences, id, matchesTurboPackage(installed[form.voicePackageId], id, form))
-        )
-          architecture = 'v5turbo'
-        if (architecture === 'v2Pro') architecture = 'v2ProPlus'
-        const item = options.find((option) => option.id === 'gsv.' + architecture)
-        if (!item) continue
-        item.requiredBy ??= []
-        if (!item.requiredBy.includes(name)) item.requiredBy.push(name)
-      }
+    const dependencies = await voiceDependencies(this, installed, await this.settings.get())
+    for (const option of options) {
+      const version = option.id.slice(4)
+      const names = (items) => [...new Set(items.map((item) => item.name))]
+      const current = names(
+        dependencies.filter((d) => d.active && d.current === version && d.ready)
+      )
+      const need = names(dependencies.filter((d) => d.desired === version || d.current === version))
+      const backup = names(dependencies.filter((d) => d.active && d.backup === version))
+      if (need.length) option.requiredBy = need
+      option.using = current
+      option.uncertain = names(dependencies.filter((d) => d.unknown))
+      option.backup = backup
     }
+  }
+
+  /** 即使设置中尚有资源登记，磁盘离线时也不能允许开启模型。 */
+  async checkTurboMaterials(gpt, audio) {
+    const resources = await this.settings.get('speechStartup.gptSovits.resources')
+    const installed = await availableWeights(
+      this.assets,
+      resources,
+      { architecture: 'v5turbo' },
+      true
+    )
+    const readable = async (ref) =>
+      ref?.id ? !!(await this.assets.localPath(ref).catch(() => null)) : false
+    return { installed, usable: installed && (await readable(gpt)) && (await readable(audio)) }
+  }
+
+  previewVersionRemoval(id) {
+    return previewVersionRemoval(this, id)
+  }
+  uninstallVersion(id, token) {
+    return uninstallVersion(this, id, token)
   }
 
   componentUpdate(component, installed) {
@@ -640,7 +657,7 @@ export class ResourceSetup {
             if (Object.keys(matched).length < 3) continue
             metadata ??= await this.voiceReuse.definition(component)
             if (!metadata) break
-            definition = voiceDefinition(component, matched, metadata, await this.turboBase())
+            definition = voiceDefinition(component, matched, metadata)
             const expected = definition.forms[form.id] ?? definition.forms.default
             if (!expected || fingerprint(expected) !== fingerprint(form.voice)) continue
             Object.assign(refs, matched)
@@ -690,13 +707,14 @@ export class ResourceSetup {
     let version = record?.version
     let contentId = record?.contentId
     let download = false
-    if (!installedOnly) {
+    if (!installedOnly || record?.partial) {
       const components = await this.catalog.select([id], {})
       const component = components.find((item) => item.id === id)
       requireValue(component, 'resource_not_published', '找不到推荐语音包。')
       contentId = componentContentId(component)
       if (
         !incoming ||
+        record?.partial ||
         record.contentId !== contentId ||
         record.complete === false ||
         !(await this.installedReady(component, { [id]: record }))
@@ -714,13 +732,11 @@ export class ResourceSetup {
         )
         for (const [name, asset] of Object.entries(refs))
           fileNames.set(asset.id, path.posix.basename(name))
-        const base = (await this.turboBase()) ?? { id: 'download-v5turbo' }
-        fileNames.set(base.id, 'V5 Turbo 共享底模')
         incoming = voiceDefinition(
           component,
           refs,
-          await this.voiceReuse.definition(component),
-          base
+          (record?.contentId === contentId && record.packageMetadata) ||
+            (await this.voiceReuse.definition(component, record))
         )
         version = component.version
         download = true
@@ -749,15 +765,69 @@ export class ResourceSetup {
     const review = { id, characterId: role.id, contentId, version, download, forms }
     if (recommendsTurbo(preview)) {
       const settings = await this.settings.get()
-      const allCustomized = forms.every((form) =>
-        form.changes.some(
-          (change) => change.modified && ['gptWeights', 'sovitsWeights'].includes(change.key)
-        )
+      const option = turboOption(role, preview, settings)
+      const hasOriginal = role.forms.some(
+        (f) => (!formId || f.id === formId) && configuredVoice(f)?.sovitsWeights
       )
-      if (turboAvailable(settings) && !allCustomized)
-        review.turboOption = turboOption(role, preview, settings)
+      const hasTurbo =
+        turboAvailable(settings) &&
+        (await availableWeights(
+          this.assets,
+          settings.speechStartup.gptSovits.resources,
+          { architecture: 'v5turbo' },
+          true
+        ))
+      review.model = {
+        ...option,
+        available: hasTurbo,
+        only: incoming.architecture === 'v5turbo',
+        recommended:
+          incoming.architecture === 'v5turbo' ||
+          option.before === 'enabled' ||
+          (option.before !== 'disabled' && (hasTurbo || !hasOriginal))
+      }
+      if (hasTurbo) review.turboOption = option
     }
     return review
+  }
+
+  /** 报价和提交共用完整依赖解析。前端只给出选项，不能指定下载路径、文件或来源。 */
+  async voiceComponents(selection, components, installed, catalogOptions) {
+    const component = components.find((item) => item.id === selection.id && item.kind === 'voice')
+    requireValue(component?.available, 'resource_not_published')
+    const voice = await selectedVoiceFiles(this, component, selection, installed[component.id])
+    const ids = voice.requires
+    const result = []
+    for (const item of ids.length
+      ? await this.catalog.select(ids, catalogOptions, components)
+      : []) {
+      const updating = this.componentUpdate(item, installed)
+      if (!updating && (await this.installedReady(item, installed))) continue
+      requireValue(
+        item.available,
+        'resource_not_published',
+        item.unavailableReason ?? '所需资源尚未发布。'
+      )
+      item.contentId = componentContentId(item)
+      if (item.kind === 'gsv' && !updating) await this.reuseGsv(item, installed[item.id])
+      result.push(item)
+    }
+    return [...result, voice]
+  }
+
+  async quoteVoiceUpdate(selection, accelerator) {
+    const records = await this.installations()
+    const options = { accelerator, installedTarget: await this.installedGsvTarget(records) }
+    const components = await this.catalog.components(options)
+    const installed = installationView(records, components, componentContentId)
+    const selected = await this.voiceComponents(selection, components, installed, options)
+    const files = downloadFiles(selected)
+    const token = fingerprint([selection, files.map((f) => f.sha256), selected.map((c) => c.id)])
+    return {
+      bytes: downloadPlanBytes(selected).download,
+      dependencies: selected.slice(0, -1).map((c) => c.id),
+      token
+    }
   }
 
   /** 已在本地的包无需启动下载任务。 */
@@ -808,19 +878,37 @@ export class ResourceSetup {
       if (!choice) continue
       const next = record.voiceDefinition.forms[form.id] ?? record.voiceDefinition.forms.default
       requireValue(next, 'form_missing')
-      applyVoiceChanges(form, next, choice.items, record.id)
+      applyVoiceChanges(form, next, choice.items, record.id, selection.mode === 'v5turbo')
       applied.add(form.id)
     }
     await this.characters.save(role)
     record.reviewed = true
     record.characterId = role.id
-    if (recommendsTurbo(record)) record.appliedFormIds = [...applied]
+    if (recommendsTurbo(record)) {
+      record.appliedFormIds = [...applied]
+      record.appliedWeights = Object.fromEntries(
+        role.forms
+          .filter((form) => applied.has(form.id))
+          .map((form) => {
+            const voice = configuredVoice(form)
+            return [
+              form.id,
+              { gpt: voice?.gptWeights?.id ?? null, sovits: voice?.sovitsWeights?.id ?? null }
+            ]
+          })
+      )
+    }
     await this.activate(record)
     if (turbo) await this.settings.applyTurboChoices([turbo])
   }
 
   /** 只估算本包独占且无其他硬链接的文件大小。 */
   async previewVoiceRemoval(id) {
+    const { bytes } = await this.voiceCleanupPlan(id)
+    return { bytes }
+  }
+
+  async voiceCleanupPlan(id) {
     const record = (await this.installations())[id]
     const refs = new Map(extractAssetReferences(record).map((ref) => [ref.id, ref]))
     const job = record?.jobId ? await this.readJob(record.jobId) : null
@@ -832,6 +920,7 @@ export class ResourceSetup {
       ).map((ref) => ref.id)
     )
     const { owners } = await this.assets.state()
+    const unused = new Set()
     let bytes = 0
     for (const [assetId, ref] of refs) {
       const stillUsed = Object.entries(owners).some(([owner, ids]) => {
@@ -843,12 +932,53 @@ export class ResourceSetup {
       if (stillUsed) continue
       try {
         const file = await stat(await this.assets.localPath(ref))
-        if (file.nlink === 1) bytes += file.size
+        if (file.nlink === 1) {
+          bytes += file.size
+          unused.add(assetId)
+        }
       } catch {
         // 离线资源没有可确认的释放空间。
       }
     }
-    return { bytes }
+    return { bytes, unused, record, job }
+  }
+
+  /** 清理仅释放包独占的文件。保留应用来源、各人格的更新基线和自动模型选择。 */
+  async cleanVoice(id) {
+    return this.queue.run('admission', () =>
+      this.queue.run('voice-changes', async () => {
+        const { unused, record, job } = await this.voiceCleanupPlan(id)
+        requireValue(record?.voiceDefinition, 'resource_not_installed')
+        if (!unused.size) return
+        const resources = extractAssetReferences(record).filter((ref) => unused.has(ref.id))
+        if (
+          !record.packageMetadata &&
+          Object.keys(record.refs).some((name) => name.endsWith('/voice.json'))
+        ) {
+          const components = await this.catalog.components()
+          const component = components.find((c) => c.id === id)
+          if (component && componentContentId(component) === record.contentId)
+            record.packageMetadata = await this.voiceReuse
+              .localDefinition(component, record)
+              .catch(() => null)
+        }
+        for (const [name, ref] of Object.entries(record.refs))
+          if (unused.has(ref.id)) delete record.refs[name]
+        for (const form of Object.values(record.voiceDefinition.forms)) pruneVoice(form, unused)
+        record.partial = true
+        record.reviewed = true
+        await this.activate(record)
+        if (job?.status === 'succeeded') {
+          job.refs = Object.fromEntries(
+            Object.entries(job.refs).filter(
+              ([key, ref]) => !key.startsWith(id + ':') || !unused.has(ref.id)
+            )
+          )
+          await this.assets.commitReferences('setup:' + job.id, job.refs, () => this.save(job))
+        }
+        return this.assets.collectUnused({ resources })
+      })
+    )
   }
 
   /** 仅释放安装包持有的引用，运行轮次和其他语音仍可持有相同素材。 */
@@ -1232,11 +1362,26 @@ export class ResourceSetup {
         }
         job.voicePreferenceRevision = (await this.settings.voicePreference()).revision
         job.voiceTargets = {}
-        for (const component of await this.catalog.select(
-          options.selection,
-          catalogOptions,
-          components
-        )) {
+        if (!job.options.managed) configureVoices(components, installed, options)
+        const selective = !!job.voiceUpdate?.mode
+        if (selective) requireValue(options.selection.length === 1, 'invalid_voice_selection')
+        const batch = selective
+          ? await this.voiceComponents(job.voiceUpdate, components, installed, catalogOptions)
+          : await this.catalog.select(options.selection, catalogOptions, components)
+        if (selective && job.voiceUpdate.quote) {
+          const { quote, ...selection } = job.voiceUpdate
+          requireValue(
+            quote ===
+              fingerprint([
+                selection,
+                downloadFiles(batch).map((f) => f.sha256),
+                batch.map((c) => c.id)
+              ]),
+            'revision_conflict',
+            '下载内容已变化，请重新核对。'
+          )
+        }
+        for (const component of batch) {
           if (component.kind === 'voice') {
             const target = await this.voiceTarget(component.characterId)
             requireValue(
@@ -1246,6 +1391,17 @@ export class ResourceSetup {
             )
             component.targetCharacterId = target?.id ?? component.characterId
             job.voiceTargets[component.id] = component.targetCharacterId
+          }
+          if (selective) {
+            const entries = Object.entries(component.reused ?? {})
+            if (entries.length)
+              await this.assets.addReferences(
+                'setup:' + job.id,
+                entries.map(([, ref]) => ref)
+              )
+            for (const [name, ref] of entries) job.refs[component.id + ':' + name] = ref
+            job.selected.push(component)
+            continue
           }
           const ready =
             job.options.managed && component.kind === 'voice'
@@ -1259,7 +1415,7 @@ export class ResourceSetup {
             'runtime_not_published',
             component.unavailableReason ?? '所需资源尚未发布。'
           )
-          component.contentId = componentContentId(component)
+          component.contentId ??= componentContentId(component)
           if (job.voiceUpdate?.id === component.id)
             requireValue(
               job.voiceUpdate.characterId === component.targetCharacterId &&
@@ -2100,8 +2256,17 @@ export class ResourceSetup {
         : await this.voiceTarget(id.slice('voice.'.length))
       if (!role) continue
       const characterId = role.id
+      const settings = await this.settings.get()
       const ready = await Promise.all(
-        role.forms.map((form) => this.speechReady(characterId, form.voice, installed))
+        role.forms.map(async (form) => {
+          const effective = await selectVoice(
+            { ...form, formId: form.id, id: characterId },
+            settings,
+            this.assets,
+            () => installed
+          )
+          return this.speechReady(characterId, effective.voice, installed)
+        })
       )
       if (ready.some(Boolean)) {
         await this.settings.enablePreparedVoice(characterId, job.voicePreferenceRevision)
@@ -2185,7 +2350,7 @@ export class ResourceSetup {
     )
     if (!voice?.sovitsWeights) return false
     let detected
-    if (matchesWeights && voicePackage.architecture)
+    if (matchesWeights && voicePackage.architecture && !voice.sharedSovits)
       detected = { architecture: voicePackage.architecture }
     else {
       try {
@@ -2194,15 +2359,7 @@ export class ResourceSetup {
         return false
       }
     }
-    if (detected) {
-      const files = resources.versions[detected.architecture]
-      if (detected.lora && !files?.baseSovits) return false
-      try {
-        for (const ref of extractAssetReferences(files ?? {})) await this.assets.localPath(ref)
-      } catch {
-        return false
-      }
-    }
+    if (detected && !(await availableWeights(this.assets, resources, detected))) return false
     const versions = detected ? [detected.architecture] : ['v4', 'v2ProPlus', 'v5turbo']
     if (!versions.some((version) => selectGptSovitsFiles(resources, version).missing.length === 0))
       return false
@@ -2385,10 +2542,15 @@ export class ResourceSetup {
     const bind = await this.canBind(job)
     let voice = null
     if (component.kind === 'voice') {
-      const definition = await this.readVoiceDefinition(component, prepared, destination, job)
+      const definition = await this.readVoiceDefinition(component, prepared, destination)
       voice = {
         characterId: component.characterId,
         architecture: definition.architecture,
+        ...(component.partial && {
+          partial: true,
+          turboOnly: component.turboOnly,
+          packageMetadata: component.packageMetadata
+        }),
         voiceDefinition: definition
       }
     }
@@ -2554,22 +2716,12 @@ export class ResourceSetup {
     }
   }
 
-  /** 优先使用本批次尚未启用的共享权重，兼容先下载后创建角色的引导流程。 */
-  async turboBase(job) {
-    const id = 'gsv.v5turbo'
-    const record = job?.prepared?.[id] ?? (await this.installations())[id]
-    const entry = Object.entries(record?.refs ?? {}).find(([name]) =>
-      name.endsWith('gsv-v5-pretrained/s2Gv5turbo.pth')
-    )
-    if (entry) return entry[1]
-    return (await this.settings.get('speechStartup.gptSovits.resources')).versions.v5turbo
-      ?.baseSovits
-  }
-
   /** 先校验语音包中的引用，资源准备完成不要求正式角色存在。 */
-  async readVoiceDefinition(component, refs, directory, job) {
-    const voice = await readJson(path.join(directory, component.characterId, 'voice.json'))
-    const result = voiceDefinition(component, refs, voice, await this.turboBase(job))
+  async readVoiceDefinition(component, refs, directory) {
+    const voice =
+      component.packageMetadata ??
+      (await readJson(path.join(directory, component.characterId, 'voice.json')))
+    const result = voiceDefinition(component, refs, voice)
     requireValue(
       Object.keys(result.forms).length === Object.keys(voice.forms).length &&
         Object.keys(result.forms).length,

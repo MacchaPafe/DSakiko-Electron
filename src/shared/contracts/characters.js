@@ -19,7 +19,8 @@
  * @typedef {object} FormVoice
  * @property {Record<string, VoiceStyle>} [voiceStyles] 当前形态可用的声线。
  * @property {import('./common.js').AssetRef} gptWeights 当前人格 GPT 权重。
- * @property {import('./common.js').AssetRef} sovitsWeights 当前人格 SoVITS 权重。
+ * @property {import('./common.js').AssetRef|null} sovitsWeights 当前人格原模型，使用共享模型时可为空。
+ * @property {'v5turbo'} [sharedSovits] 合成时从全局设置取得，不持有全局权重。
  * @property {VoiceReference | null} defaultReference 同人格默认材料。
  * @property {Partial<Record<keyof typeof import('../reply-voice.js').deliveryNames, VoiceReference>>} [deliveries] 优先于情绪的逐语气参考录音。
  * @property {Object<string, VoiceReference>} emotions 按情绪选择材料，不隐式跨人格降级。

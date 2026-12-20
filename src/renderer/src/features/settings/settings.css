@@ -1093,3 +1093,15 @@
     transition: none;
   }
 }
+
+.settings-confirm.version-removal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.version-removal .settings-row-actions {
+  justify-content: flex-end;
+  margin-top: 4px;
+}
