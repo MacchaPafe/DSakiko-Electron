@@ -367,6 +367,26 @@ export function Resources({
   )
 }
 
+function TurboOptions({ options, voice, changes, onChange, pending }) {
+  if (!options.length) return null
+  return (
+    <fieldset className="turbo-install-options" disabled={pending}>
+      <legend>{voice ? '语音模型' : '安装后为以下角色启用 V5 Turbo'}</legend>
+      {options.map((option) => (
+        <label key={option.characterId}>
+          <Checkbox
+            checked={changes[option.characterId] ?? option.before !== 'disabled'}
+            onCheckedChange={(checked) => onChange(option.characterId, checked === true)}
+            disabled={pending}
+          />
+          {voice ? '安装后使用 V5 Turbo（推荐）' : option.name}
+        </label>
+      ))}
+      <small>保留原有模型，之后可在角色管理中切换。</small>
+    </fieldset>
+  )
+}
+
 /** @param {object} props 资源目标、应用任务容器与下载受理后的导航。 @returns {import('react').ReactElement} 设置中的下载大小与安装确认。 */
 export function ResourceDownloadConfirmation({
   title,
@@ -381,6 +401,11 @@ export function ResourceDownloadConfirmation({
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState(null)
   const [review, setReview] = useState(null)
+  const [turboChanges, setTurboChanges] = useState({})
+  const turboOptions = review?.turboOption ? [review.turboOption] : (detail?.turboOptions ?? [])
+  function toggleTurbo(id, enabled) {
+    setTurboChanges((current) => ({ ...current, [id]: enabled }))
+  }
   const [selection, setSelection] = useState({})
   useEffect(() => {
     let current = true
@@ -407,8 +432,14 @@ export function ResourceDownloadConfirmation({
         setReview(value)
         setSelection(selected)
       }
+      const turboOptions = matched.find((option) => option.id === 'gsv.v5turbo')?.turboChoices
       if (current)
-        setDetail({ item, bytes: catalog.selectionDownloadBytes, accelerator: catalog.accelerator })
+        setDetail({
+          item,
+          turboOptions,
+          bytes: catalog.selectionDownloadBytes,
+          accelerator: catalog.accelerator
+        })
     }
     read().catch((error) => {
       if (current) setProblem(error.message)
@@ -427,9 +458,23 @@ export function ResourceDownloadConfirmation({
     setPending(true)
     setProblem(null)
     try {
+      const changed = turboOptions
+        .filter(
+          (item) =>
+            Object.hasOwn(turboChanges, item.characterId) &&
+            turboChanges[item.characterId] !== (item.before !== 'disabled')
+        )
+        .map(({ characterId, packageId, contentId, before }) => ({
+          characterId,
+          packageId,
+          contentId,
+          before,
+          enabled: turboChanges[characterId]
+        }))
       let voiceUpdate
       if (review) {
         voiceUpdate = {
+          ...(changed.length && { turboChoice: changed[0] }),
           id: review.id,
           characterId: review.characterId,
           contentId: review.contentId,
@@ -448,7 +493,12 @@ export function ResourceDownloadConfirmation({
           return
         }
       }
-      await setup.downloadManaged(target, voiceUpdate, detail.accelerator)
+      await setup.downloadManaged(
+        target,
+        voiceUpdate,
+        detail.accelerator,
+        review ? undefined : changed
+      )
       onStarted()
     } catch (error) {
       setProblem(error.message)
@@ -475,6 +525,13 @@ export function ResourceDownloadConfirmation({
           </p>
         )}
       </header>
+      <TurboOptions
+        options={turboOptions}
+        voice={Boolean(review)}
+        changes={turboChanges}
+        onChange={toggleTurbo}
+        pending={pending}
+      />
       {review && (
         <div className="voice-update-items">
           {review.forms.map((form) => (

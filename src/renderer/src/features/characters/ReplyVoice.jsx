@@ -338,6 +338,7 @@ export function ReplyVoice({
   form,
   changeForm,
   choose,
+  turboRecommended = false,
   packageLabel,
   packageAction,
   onDeleteVoice
@@ -523,7 +524,9 @@ export function ReplyVoice({
         </p>
       )}
 
-      {characterId && hasVoiceData && <TurboVoice client={client} characterId={characterId} />}
+      {characterId && hasVoiceData && (
+        <TurboVoice client={client} characterId={characterId} recommended={turboRecommended} />
+      )}
       <div className="role-file-group">
         <FileSlot
           key={'gpt-' + voice.gptWeights?.id}

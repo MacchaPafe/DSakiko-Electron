@@ -1259,6 +1259,10 @@ export function CharacterManager({
                           form={form}
                           changeForm={changeForm}
                           choose={choose}
+                          turboRecommended={
+                            packageOption?.forms?.find((item) => item.id === form.id)
+                              ?.turboRecommended
+                          }
                           packageLabel={packageLabel}
                           packageAction={openPackage}
                           onDeleteVoice={handleDeleteFormVoice}

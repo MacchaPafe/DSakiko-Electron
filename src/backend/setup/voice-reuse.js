@@ -159,5 +159,9 @@ export function voiceDefinition(component, refs, voice, sharedBase = null) {
     )
       forms[id] = entry
   }
-  return { architecture: voice.architecture, forms }
+  return {
+    architecture: voice.architecture,
+    ...(voice.recommendedArchitecture === 'v5turbo' && { recommendedArchitecture: 'v5turbo' }),
+    forms
+  }
 }

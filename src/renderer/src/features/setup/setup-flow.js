@@ -403,9 +403,10 @@ export class SetupFlow {
    * @param {string|string[]} selection 设置页选中的资源。
    * @param {import('../../../../shared/contracts/setup.js').VoiceUpdateSelection|undefined} voiceUpdate 已核对的推荐语音改动。
    * @param {'cpu'|'cuda'} [accelerator] 用户已核对下载量的推理设备。
+   * @param {import('../../../../shared/contracts/setup.js').TurboChoice[]} [turboChoices] 安装共享模型时手动改过的角色选择。
    * @returns {Promise<void>} 安装任务在页面关闭后仍继续。
    */
-  async downloadManaged(selection, voiceUpdate, accelerator) {
+  async downloadManaged(selection, voiceUpdate, accelerator, turboChoices) {
     if (this.state.pending) throw new Error('资源任务正在处理，请稍后再试。')
     const generation = this.generation
     this.update({ pending: 'download', problem: null })
@@ -413,7 +414,8 @@ export class SetupFlow {
       const jobs = await this.client.setup.listJobs()
       if (!this.current(generation)) return
       const existing = jobs.find((job) => job.status === 'running')
-      if (existing && voiceUpdate) throw new Error('已有下载正在进行，请稍后再应用语音包。')
+      if (existing && (voiceUpdate || turboChoices?.length))
+        throw new Error('已有下载正在进行，请稍后再应用语音包。')
       if (existing && existing.kind !== 'download') throw new Error('已有资源准备任务正在执行。')
       const job =
         existing ??
@@ -422,6 +424,7 @@ export class SetupFlow {
           managed: true,
           selection: Array.isArray(selection) ? selection : [selection],
           accelerator,
+          ...(turboChoices?.length && { turboChoices }),
           voiceUpdate
         }))
       if (!this.current(generation)) return

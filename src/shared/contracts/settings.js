@@ -120,7 +120,8 @@
  * @property {BuiltinToolSettings} tools 内置工具的全局配置。
  * @property {GenerationOptions} generation 生成默认值；执行前校验必需值完整，不猜连接。
  * @property {import('../japanese-readings.js').ReadingRule[]} japaneseReadings 本地日语读音和称呼覆盖。
- * @property {string[]} v5TurboCharacters 使用共享声学模型的本地角色。
+ * @property {string[]} v5TurboCharacters 明确开启共享声学模型的本地角色。
+ * @property {string[]} v5TurboDisabledCharacters 明确关闭的角色。两个列表均未包含时跟随语音包推荐。
  * @property {SpeechOptions} speech 语音默认值。
  * @property {SpeechStartupSettings} speechStartup 语音服务配置。驻留预算可即时调整。
  * @property {import('./presentation.js').BgmSettings} bgm 曲目、开关及循环的全局持久偏好；音量由客户端保存，播放位置和错误是运行态。
@@ -141,7 +142,8 @@
  * @property {Partial<GlobalSettings['application']>} [application] 要修改的桌面应用设置。
  * @property {GenerationUpdate} [generation] 要修改的模型生成参数。
  * @property {import('../japanese-readings.js').ReadingRule[]} [japaneseReadings] 本地日语读音和称呼覆盖。
- * @property {string[]} [v5TurboCharacters] 使用共享声学模型的本地角色。
+ * @property {string[]} [v5TurboCharacters] 明确开启共享声学模型的本地角色。
+ * @property {string[]} [v5TurboDisabledCharacters] 明确关闭的角色。两个列表均未包含时跟随语音包推荐。
  * @property {Partial<SpeechOptions>} [speech] 要修改的语音合成参数。
  * @property {Partial<SpeechStartupSettings>} [speechStartup] 要修改的语音服务配置。设备、精度和推理并发在下次启动时生效。
  * @property {Partial<GlobalSettings['bgm']>} [bgm] 要修改的背景音乐设置。

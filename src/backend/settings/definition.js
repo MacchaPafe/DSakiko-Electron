@@ -82,6 +82,16 @@ export const speechDefinition = {
   })
 }
 
+const turboCharacters = new ConfigItem({
+  default: [],
+  validate: (ids) =>
+    Array.isArray(ids) &&
+    ids.length <= 1000 &&
+    ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 100) &&
+    new Set(ids).size === ids.length,
+  message: 'V5 Turbo 角色选择无效。'
+})
+
 /** 全局设置项的字段定义（不包含版本号、连接列表与密钥）。 */
 export const settingsDefinition = {
   application: {
@@ -125,15 +135,8 @@ export const settingsDefinition = {
   },
   generation: generationDefinition,
   speech: speechDefinition,
-  v5TurboCharacters: new ConfigItem({
-    default: [],
-    validate: (ids) =>
-      Array.isArray(ids) &&
-      ids.length <= 1000 &&
-      ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 100) &&
-      new Set(ids).size === ids.length,
-    message: 'V5 Turbo 角色选择无效。'
-  }),
+  v5TurboCharacters: turboCharacters,
+  v5TurboDisabledCharacters: turboCharacters,
   japaneseReadings: new ConfigItem({
     default: [],
     validate: validReadings,

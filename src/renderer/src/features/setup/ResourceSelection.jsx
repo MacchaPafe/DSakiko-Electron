@@ -4,6 +4,11 @@ import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { previewCharacters } from '../onboarding/characters.js'
 import { acceleratorLabel, formatBytes } from './presentation.js'
 
+function architectureDescription(item) {
+  if (item.id !== 'gsv.v5turbo') return item.sourceLabel
+  return [item.sourceLabel, '安装后自动用于推荐此模型的角色语音包'].filter(Boolean).join(' · ')
+}
+
 function SizeBadge({ option }) {
   let label = '大小待确认'
   if (option.ready) label = '已准备'
@@ -118,7 +123,7 @@ export function ResourceSelection({ state, flow }) {
                       key={item.id}
                       option={item}
                       title={item.name}
-                      description={item.unavailableReason || item.sourceLabel}
+                      description={item.unavailableReason || architectureDescription(item)}
                       selection={state.selection}
                       locked={locked}
                       onToggle={flow.toggle}

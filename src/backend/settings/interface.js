@@ -1,3 +1,4 @@
+import { turboPatch, turboPreference } from '../../shared/turbo-voice.js'
 import { extractAssetReferences } from '../resources/references.js'
 import { selectGptSovitsFiles } from '../../shared/contracts/speech-resources.js'
 import path from 'node:path'
@@ -196,6 +197,26 @@ export class Settings {
     if (preference.revision > 0 && !state.settings.speech.enabled)
       return { revision: preference.revision, enabled: {} }
     return preference
+  }
+
+  /** 只提交用户改过且当前偏好仍与确认页一致的角色，不覆盖下载期间的手动选择。 */
+  async applyTurboChoices(choices) {
+    return this.queue.run('settings', async () => {
+      const state = await this.state()
+      const current = state.settings
+      const changes = choices.filter(
+        (choice) =>
+          turboPreference(current, choice.characterId) === choice.before &&
+          choice.enabled !== (choice.before !== 'disabled')
+      )
+      if (!changes.length) return
+      requireValue(current.revision < Number.MAX_SAFE_INTEGER, 'invalid_settings')
+      const patch = parseConfig(settingsDefinition, turboPatch(current, changes), { partial: true })
+      Object.assign(current, patch)
+      current.revision += 1
+      await writeJson(this.file, state)
+      this.bus.emit('settings', current)
+    })
   }
 
   async enablePreparedVoice(characterId, revision) {
@@ -418,6 +439,14 @@ export class Settings {
         '设置版本号已达到上限'
       )
       const next = applyConfigPatch(settingsDefinition, state.settings, changes)
+      if (changes.v5TurboCharacters || changes.v5TurboDisabledCharacters) {
+        const disabled = new Set(next.v5TurboDisabledCharacters)
+        requireValue(
+          !next.v5TurboCharacters.some((id) => disabled.has(id)),
+          'invalid_settings',
+          '同一角色不能同时开启和关闭 V5 Turbo。'
+        )
+      }
       const gsv = next.speechStartup.gptSovits
       const deviceChange = changes.speechStartup?.gptSovits
       if (

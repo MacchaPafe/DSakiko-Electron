@@ -1234,8 +1234,10 @@ export class Conversations {
         }
       }
       const originals = await this.capabilities(chat, resourceOwner)
+      let records
+      const installations = () => (records ??= this.setup.installations())
       const capabilities = await Promise.all(
-        originals.map((role) => selectVoice(role, global, this.assets))
+        originals.map((role) => selectVoice(role, global, this.assets, installations))
       )
       const switched = capabilities.filter((role, index) => role !== originals[index])
       if (switched.length)
@@ -1977,7 +1979,9 @@ export class Conversations {
     return this.assets.using({}, async (owner) => {
       const capability = await this.characters.acquireCapabilities(owner, characterId, {})
       const global = await this.settings.get()
-      const selected = await selectVoice(capability, global, this.assets)
+      const selected = await selectVoice(capability, global, this.assets, () =>
+        this.setup.installations()
+      )
       const request = await this.speechRequest(
         {
           speech: global.speech,
@@ -3228,7 +3232,9 @@ export class Conversations {
         })
         const global = await this.settings.get()
         const speech = speechForChat(global.speech, state.chat)
-        const selected = await selectVoice(capability, global, this.assets)
+        const selected = await selectVoice(capability, global, this.assets, () =>
+          this.setup.installations()
+        )
         this.synthesize(state, line, {
           speech,
           japaneseReadings: global.japaneseReadings,

@@ -1,9 +1,10 @@
 /**
  * @typedef {'asr'|'gsv'|'gsv.v2ProPlus'|'gsv.v4'|'gsv.v5turbo'|'voice.anon'|'voice.soyo'|'voice.sakiko'} ResourceChoice
  * @typedef {{characters?: boolean, connections?: boolean, chats?: boolean, gsv?: boolean}} LegacySelection
+ * @typedef {{characterId:string,packageId:string,contentId:string,before:import('../turbo-voice.js').TurboPreference,enabled:boolean}} TurboChoice 下载确认时更改的角色推理偏好。
  * @typedef {{key:string, before:string}} VoiceUpdateItem 已确认更新的材料及确认时的指纹。
- * @typedef {{id:string, characterId:string, contentId:string, forms:Array<{id:string, items:VoiceUpdateItem[]}>}} VoiceUpdateSelection 绑定角色、发布版本与形态的语音包更新选择。
- * @typedef {{kind: 'legacy', scanId: string, include?: LegacySelection} | {kind: 'download', selection: ResourceChoice[], preparationId?: string|null, accelerator?: 'auto'|'cpu'|'cuda', managed?: boolean, voiceUpdate?: VoiceUpdateSelection}} SetupPlanRequest
+ * @typedef {{id:string, characterId:string, contentId:string, forms:Array<{id:string, items:VoiceUpdateItem[]}>, turboChoice?: TurboChoice}} VoiceUpdateSelection 绑定角色、发布版本与形态的语音包更新选择。
+ * @typedef {{kind: 'legacy', scanId: string, include?: LegacySelection} | {kind: 'download', selection: ResourceChoice[], preparationId?: string|null, accelerator?: 'auto'|'cpu'|'cuda', managed?: boolean, voiceUpdate?: VoiceUpdateSelection, turboChoices?: TurboChoice[]}} SetupPlanRequest
  */
 
 /** @typedef {{asrReady: boolean, gsvReady: boolean, appleSilicon: boolean, characters: Array<{characterId: string, formId: string, ready: boolean, autoEnabled: boolean}>}} SetupFeatures 主页语音能力，公共引擎和各人格的声音分别记录。 */

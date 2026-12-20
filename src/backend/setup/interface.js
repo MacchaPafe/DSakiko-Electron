@@ -25,6 +25,14 @@ import {
   installationView,
   inspectSovits
 } from './gsv-components.js'
+import { turboAvailable, usesTurbo } from '../../shared/turbo-voice.js'
+import {
+  hasTurboForm,
+  matchesTurboPackage,
+  recommendsTurbo,
+  turboOption,
+  matchesChoice
+} from './turbo-recommendation.js'
 import { selectVoice } from '../speech/voice-selection.js'
 import { SetupCatalog, setupGroups } from './catalog.js'
 import { scanLegacyDirectory, validateLegacySource } from './legacy.js'
@@ -390,7 +398,7 @@ export class ResourceSetup {
     }
     installed = installationView(installed, components, componentContentId)
     const groups = copy(setupGroups)
-    if (options.managed) await this.describeVoiceDependencies(groups)
+    if (options.managed) await this.describeVoiceDependencies(groups, installed)
     const gsvRuntime = components.find((item) => item.id === 'gsv.runtime')
     const accelerator = gsvRuntime?.target?.endsWith('-cuda') ? 'cuda' : 'cpu'
     const selectedForEstimate = []
@@ -477,7 +485,9 @@ export class ResourceSetup {
           option.updateAvailable = selected.some((item) => this.componentUpdate(item, installed))
           if (option.id === 'gsv' || option.id === 'asr')
             option.waiting = Boolean(this.runtimeWaiting?.(option.id))
-          if (voice && target) option.forms = await this.voiceOptions(target)
+          if (voice && target) option.forms = await this.voiceOptions(target, installed[voice.id])
+          if (option.id === 'gsv.v5turbo' && options.selection?.includes(option.id))
+            option.turboChoices = await this.turboChoices(installed)
           if (
             option.id === 'asr' &&
             this.localRecognition &&
@@ -516,9 +526,9 @@ export class ResourceSetup {
   }
 
   /** 只读取已保存的角色权重头，告诉用户哪一行能补齐其自定义或导入语音。 */
-  async describeVoiceDependencies(groups) {
+  async describeVoiceDependencies(groups, installed) {
     const options = groups.find((group) => group.id === 'speech').options
-    const preferences = await this.settings.get('v5TurboCharacters')
+    const preferences = await this.settings.get()
     for (const { id, name } of await this.characters.list()) {
       const character = await this.characters.get(id)
       for (const form of character?.forms ?? []) {
@@ -528,7 +538,10 @@ export class ResourceSetup {
         if (!file) continue
         const detected = await inspectSovits(file).catch(() => null)
         let architecture = detected?.architecture
-        if (preferences.includes(id)) architecture = 'v5turbo'
+        if (
+          usesTurbo(preferences, id, matchesTurboPackage(installed[form.voicePackageId], id, form))
+        )
+          architecture = 'v5turbo'
         if (architecture === 'v2Pro') architecture = 'v2ProPlus'
         const item = options.find((option) => option.id === 'gsv.' + architecture)
         if (!item) continue
@@ -586,11 +599,24 @@ export class ResourceSetup {
     return bytes
   }
 
-  async voiceOptions(role) {
+  /** 只列实际采用过推荐包的本地角色，不能用同名角色或扫描匹配代替用户安装。 */
+  async turboChoices(installed) {
+    const settings = await this.settings.get()
+    const result = []
+    for (const record of Object.values(installed)) {
+      if (!record.characterId || !recommendsTurbo(record)) continue
+      const role = await this.characters.get(record.characterId)
+      if (role && hasTurboForm(record, role)) result.push(turboOption(role, record, settings))
+    }
+    return result
+  }
+
+  async voiceOptions(role, record) {
     return Promise.all(
       role.forms.map(async (form) => ({
         id: form.id,
         enabled: Boolean(form.voice),
+        turboRecommended: matchesTurboPackage(record, role.id, form),
         materialBytes: await this.assetBytes(configuredVoice(form))
       }))
     )
@@ -607,13 +633,14 @@ export class ResourceSetup {
           const forms = {}
           const refs = {}
           let metadata
+          let definition
           for (const form of role.forms) {
             if (!form.voice) continue
             const matched = await this.voiceReuse.matchingFiles(component, form.voice)
             if (Object.keys(matched).length < 3) continue
             metadata ??= await this.voiceReuse.definition(component)
             if (!metadata) break
-            const definition = voiceDefinition(component, matched, metadata, await this.turboBase())
+            definition = voiceDefinition(component, matched, metadata, await this.turboBase())
             const expected = definition.forms[form.id] ?? definition.forms.default
             if (!expected || fingerprint(expected) !== fingerprint(form.voice)) continue
             Object.assign(refs, matched)
@@ -632,7 +659,7 @@ export class ResourceSetup {
             refs,
             characterId: role.id,
             complete: Object.keys(forms).length === role.forms.length,
-            voiceDefinition: { architecture: metadata.architecture, forms }
+            voiceDefinition: { ...definition, forms }
           })
         } catch (error) {
           this.assets.reportMaintenance(error)
@@ -718,7 +745,19 @@ export class ResourceSetup {
       })
     }
     requireValue(forms.length, 'form_missing', '语音包中没有这个人格。')
-    return { id, characterId: role.id, contentId, version, download, forms }
+    const preview = { id, contentId, voiceDefinition: incoming }
+    const review = { id, characterId: role.id, contentId, version, download, forms }
+    if (recommendsTurbo(preview)) {
+      const settings = await this.settings.get()
+      const allCustomized = forms.every((form) =>
+        form.changes.some(
+          (change) => change.modified && ['gptWeights', 'sovitsWeights'].includes(change.key)
+        )
+      )
+      if (turboAvailable(settings) && !allCustomized)
+        review.turboOption = turboOption(role, preview, settings)
+    }
+    return review
   }
 
   /** 已在本地的包无需启动下载任务。 */
@@ -742,7 +781,25 @@ export class ResourceSetup {
       'revision_conflict',
       '角色或语音包已变化，请重新查看更新。'
     )
-    const previous = (await this.installations())[record.id]?.voiceDefinition?.forms
+    const turbo = selection.turboChoice
+    if (turbo)
+      requireValue(
+        recommendsTurbo(record) &&
+          matchesChoice(turbo, {
+            characterId: role.id,
+            packageId: record.id,
+            contentId: record.contentId
+          }),
+        'invalid_voice_selection'
+      )
+    const prior = (await this.installations())[record.id]
+    const previous = prior?.voiceDefinition?.forms
+    // 在角色管理里可以只更新一个人格。新旧包可能共用权重，不能据此让未应用的另一个人格也切换。
+    const applied = new Set()
+    if (prior?.contentId === record.contentId) {
+      for (const form of role.forms)
+        if (matchesTurboPackage(prior, role.id, form)) applied.add(form.id)
+    }
     for (const form of role.forms) {
       const old = previous?.[form.id] ?? previous?.default
       if (!form.voiceBaseline && form.voicePackageId === record.id && old)
@@ -752,8 +809,14 @@ export class ResourceSetup {
       const next = record.voiceDefinition.forms[form.id] ?? record.voiceDefinition.forms.default
       requireValue(next, 'form_missing')
       applyVoiceChanges(form, next, choice.items, record.id)
+      applied.add(form.id)
     }
     await this.characters.save(role)
+    record.reviewed = true
+    record.characterId = role.id
+    if (recommendsTurbo(record)) record.appliedFormIds = [...applied]
+    await this.activate(record)
+    if (turbo) await this.settings.applyTurboChoices([turbo])
   }
 
   /** 只估算本包独占且无其他硬链接的文件大小。 */
@@ -1149,6 +1212,23 @@ export class ResourceSetup {
         if (options.voiceUpdate) {
           requireValue(job.options.managed && options.selection.includes(options.voiceUpdate.id))
           job.voiceUpdate = copy(options.voiceUpdate)
+        }
+        if (options.turboChoices?.length) {
+          requireValue(
+            job.options.managed &&
+              options.selection.includes('gsv.v5turbo') &&
+              Array.isArray(options.turboChoices),
+            'invalid_voice_selection'
+          )
+          const available = await this.turboChoices(records)
+          requireValue(
+            options.turboChoices.every((choice) =>
+              available.some((item) => matchesChoice(choice, item) && item.before === choice.before)
+            ),
+            'revision_conflict',
+            '角色或语音包已变化，请重新查看更新。'
+          )
+          job.turboChoices = copy(options.turboChoices)
         }
         job.voicePreferenceRevision = (await this.settings.voicePreference()).revision
         job.voiceTargets = {}
@@ -2150,7 +2230,12 @@ export class ResourceSetup {
       const role = await this.characters.get(summary.id)
       if (!role) continue
       for (const form of role.forms) {
-        const selected = await selectVoice({ id: role.id, voice: form.voice }, global, this.assets)
+        const selected = await selectVoice(
+          { id: role.id, formId: form.id, voicePackageId: form.voicePackageId, voice: form.voice },
+          global,
+          this.assets,
+          () => installed
+        )
         const ready =
           gsvReady && (await this.speechMaterialsReady(role.id, selected.voice, installed))
         characters.push({
@@ -2329,14 +2414,13 @@ export class ResourceSetup {
       await this.queue.run('voice-changes', async () => {
         if (bind && job.voiceUpdate?.id === record.id) {
           record.characterId = component.targetCharacterId
-          record.reviewed = true
-          await this.applyReviewedVoice(
+          return this.applyReviewedVoice(
             await this.characters.get(record.characterId),
             record,
             job.voiceUpdate
           )
-        } else if (bind)
-          Object.assign(record, await this.bindVoice(component, voice.voiceDefinition))
+        }
+        if (bind) Object.assign(record, await this.bindVoice(component, voice.voiceDefinition))
         await this.activate(record)
       })
     } else await this.activate(record)
@@ -2369,6 +2453,13 @@ export class ResourceSetup {
       await bindGsv(this.settings, Object.assign({}, ...models.map((item) => item.refs)))
     if (runtime) await this.syncSpeechDevice(runtime.target)
     await this.activateRecords(records)
+    if (job.turboChoices?.length && records.some((record) => record.id === 'gsv.v5turbo')) {
+      const available = await this.turboChoices(await this.installations())
+      const applicable = job.turboChoices.filter((choice) =>
+        available.some((item) => matchesChoice(choice, item))
+      )
+      await this.settings.applyTurboChoices(applicable)
+    }
     for (const record of records) {
       job.completed.push(record.id)
       job.results.push({ kind: 'component', id: record.id, status: 'installed' })

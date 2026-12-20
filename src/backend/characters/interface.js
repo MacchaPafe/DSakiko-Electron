@@ -684,6 +684,7 @@ export class CharacterCatalog {
         states: Object.entries(states).map(([id, description]) => ({ id, description }))
       },
       voice: copy(form.voice),
+      voicePackageId: form.voicePackageId,
       replyVoiceEnabled: form.replyVoiceEnabled,
       problems
     }

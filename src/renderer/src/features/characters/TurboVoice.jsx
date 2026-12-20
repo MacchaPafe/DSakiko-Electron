@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
+import { turboAvailable, turboPatch, usesTurbo } from '../../../../shared/turbo-voice.js'
 import { SwitchRow } from '../settings/SwitchSetting.jsx'
 import { useSaveAction } from '../../components/ui/use-save-action.js'
 
 /** @param {object} props 本地角色和后端。 @returns {import('react').ReactElement|null} 不改变角色包和原权重的选项。 */
-export function TurboVoice({ client, characterId }) {
+export function TurboVoice({ client, characterId, recommended }) {
   const [settings, setSettings] = useState(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -20,20 +21,14 @@ export function TurboVoice({ client, characterId }) {
       current = false
     }
   }, [client, characterId])
-  const selected = settings?.v5TurboCharacters ?? []
-  const enabled = selected.includes(characterId)
-  const files = settings?.speechStartup?.gptSovits?.resources?.versions?.v5turbo
-  const available = Boolean(files?.baseSovits && files.vocoder)
+  const enabled = settings && usesTurbo(settings, characterId, recommended)
+  const available = settings && turboAvailable(settings)
   const { saving, problem, save } = useSaveAction(async (checked) => {
     const current = await client.settings.get()
-    const ids = new Set(current.v5TurboCharacters)
-    if (checked) ids.add(characterId)
-    else ids.delete(characterId)
     setSettings(
-      await client.settings.update(
-        { v5TurboCharacters: [...ids] },
-        { expectedRevision: current.revision }
-      )
+      await client.settings.update(turboPatch(current, [{ characterId, enabled: checked }]), {
+        expectedRevision: current.revision
+      })
     )
   })
   if (error) return <p role="alert">{error}</p>

@@ -1,6 +1,6 @@
 {
   "name": "dsakiko-electron",
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "private": true,
   "description": "数字小祥桌面客户端",
   "type": "module",

@@ -86,6 +86,7 @@
  * @property {'v2' | 'v3' | null} modelVersion 实际解析格式；无可用模型为 null。
  * @property {import('./presentation.js').ModelPresentation | null} presentation 经元数据检查的可选材料，不代表已成功加载。
  * @property {import('./presentation.js').PerformanceCatalog} performances 本次逻辑演出目录。
+ * @property {string} [voicePackageId] 当前形态绑定的语音包。
  * @property {FormVoice | null} voice 同次解析的声音配置快照，之后按句情绪选择，不读可变全局目录。
  * @property {import('./common.js').Problem[]} problems 未配置和已配置失效使用不同 code。
  */
