@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { platformHost } from '../../host/platform.js'
 import { Info, RefreshCw } from 'lucide-react'
 import { Choice } from '../../components/ui/Choice.jsx'
 import { Button } from '../../components/ui/button.jsx'
@@ -14,6 +15,8 @@ const limits = [0, 128, 256, 512, 1000, 2000].map((mb) => ({
  * @returns {import('react').ReactElement} 本机缓存用量和容量设置。
  */
 export function CacheSettings({ cache }) {
+  const android = Boolean(platformHost().computer)
+  const location = android ? '此设备' : '此浏览器'
   const [state, setState] = useState(null)
   const [action, setAction] = useState(null)
   const [problem, setProblem] = useState('')
@@ -24,9 +27,13 @@ export function CacheSettings({ cache }) {
       setState(await cache.overview())
       setProblem('')
     } catch {
-      setProblem('无法读取此浏览器的资源缓存。请检查网站存储权限后重试。')
+      setProblem(
+        android
+          ? '无法读取本机资源缓存，请稍后重试。'
+          : '无法读取此浏览器的资源缓存。请检查网站存储权限后重试。'
+      )
     }
-  }, [cache])
+  }, [cache, android])
   useEffect(() => {
     const stop = cache.subscribe(refresh)
     window.addEventListener('focus', refresh)
@@ -62,7 +69,7 @@ export function CacheSettings({ cache }) {
     next.confirm = limit ? '确认调整' : '关闭并清空'
     next.description = limit
       ? '将移除最久没用的文件，把缓存降至 ' + formatBytes(limit, 0) + ' 以内。'
-      : '关闭后将清空此浏览器的资源缓存。'
+      : '关闭后将清空' + location + '的资源缓存。'
     setAction(next)
   }
   function requestClear() {
@@ -72,7 +79,11 @@ export function CacheSettings({ cache }) {
       confirm: '确认清空',
       success: '已清空资源缓存。',
       description:
-        '清空此浏览器中 ' + formatBytes(state.usedBytes) + ' 的资源缓存？当前显示的角色不会受到影响。'
+        '清空' +
+        location +
+        '中 ' +
+        formatBytes(state.usedBytes) +
+        ' 的资源缓存？当前显示的角色不会受到影响。'
     })
   }
   function confirm() {
@@ -102,7 +113,7 @@ export function CacheSettings({ cache }) {
       <section>
         <div className="storage-summary">
           <div>
-            <p>此浏览器的 Live2D 模型和背景缓存</p>
+            <p>{location}的 Live2D 模型和背景缓存</p>
             <strong>
               {state ? formatBytes(state.usedBytes) : '—'}{' '}
               {limit > 0 && <small>/ {formatBytes(limit, 0)}</small>}
@@ -149,7 +160,11 @@ export function CacheSettings({ cache }) {
             <div className="settings-switch-row">
               <div className="settings-switch-copy">
                 <h4>清空资源缓存</h4>
-                <p>清理当前浏览器上的缓存，不会影响你的数据。</p>
+                <p>
+                  {android
+                    ? '清理本机缓存，保留配对信息和草稿。'
+                    : '清理当前浏览器上的缓存，不会影响你的数据。'}
+                </p>
               </div>
               <Button
                 variant="outline"

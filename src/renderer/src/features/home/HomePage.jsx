@@ -11,6 +11,7 @@ import {
 import { flushSync } from 'react-dom'
 import {
   Clapperboard,
+  SlidersHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   ChevronDown,
@@ -84,7 +85,7 @@ import './home.css'
 const storyControls =
   'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="menu"], [role="dialog"], [popover], .home-composer, .interaction-card, .story-rail'
 
-/** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
+/** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind:'chat-download',chat:object} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
 /** @typedef {HomeDialogContent & import('../../components/ui/use-dialog-navigation.js').DialogPage} HomeDialogPage */
 
 function downloadPage(category) {
@@ -110,6 +111,26 @@ function findReplayTurnId(snapshot) {
 export function HomePage({ client, setup, setupState, startupPending, onStartupReady }) {
   const [flow] = useState(() => new HomeFlow(client))
   const state = useSyncExternalStore(flow.subscribe, flow.getSnapshot)
+  useEffect(() => platformHost().offline?.observe(flow), [flow])
+  const ComputerMenu = platformHost().computer?.Menu
+  const offline = !!platformHost().offline && !setupState.connected
+  const OfflineStatus = platformHost().offline?.Status
+  const [networkHint, setNetworkHint] = useState('')
+  async function reconnectPhone() {
+    if (!platformHost().computer.retained) setNetworkHint('正在连接…')
+    try {
+      await platformHost().computer.reconnect()
+    } catch (e) {
+      setNetworkHint(e.message)
+    }
+  }
+  useEffect(() => {
+    if (!platformHost().offline) return
+    return client.observeConnection(({ connected, problem }) => {
+      if (connected) setNetworkHint('')
+      else if (problem) setNetworkHint((old) => (old === '正在连接…' ? '暂时找不到电脑' : old))
+    })
+  }, [client])
   const applicationUpdate = useApplicationUpdate()
   const [toolbarExpanded, setToolbarExpanded] = useState(false)
   const mobile = useMobileLayout()
@@ -130,7 +151,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     } else setSidebarHidden(!sidebarHidden)
     requestAnimationFrame(() => next.current?.focus({ preventScroll: true }))
   }
-  const [auto, setAuto] = useState(true)
+  const [auto, setAuto] = useState(
+    () => !mobile || platformHost().preferences.device.getItem('mobile.storyAuto') !== 'false'
+  )
   const {
     story,
     railOpen,
@@ -314,7 +337,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       )
         return point
     } catch {
-      /* 位置失效时从默认左下角开始。 */
+      /* 位置失效时使用舞台右上角的默认位置。 */
     }
     return null
   })
@@ -367,11 +390,16 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     setPickerPreview(null)
   }, [])
   const closeWardrobe = useCallback(() => setWardrobeTarget(null), [])
+  const [localLook, setLocalLook] = useState(null)
+  const [lookPanel, setLookPanel] = useState(null)
+  const preview = localLook?.target === state.target ? localLook : null
+  const LocalLooks = platformHost().offline?.Looks
   let currentBackground = state.draftBackground
   if (state.target.chatId)
     currentBackground = state.snapshot
       ? state.snapshot.chat.meta.settings.presentation.background
       : state.restoredStage?.background
+  if (preview && 'background' in preview) currentBackground = preview.background
   const backgroundKnown = state.target.chatId
     ? Boolean(state.snapshot || state.restoredStage)
     : !state.loading
@@ -387,7 +415,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [replaceTarget, setReplaceTarget] = useState(null)
   const isTheatre = state.target.tab === 'scripted-dialogue'
   const theatreChat = isTheatre && !state.snapshot?.participantIssue ? state.snapshot?.chat : null
-  const editor = theatreChat && stageEditor?.target === state.target ? stageEditor : null
+  const editor = !mobile && theatreChat && stageEditor?.target === state.target ? stageEditor : null
   const theatreRoles = (theatreChat?.characterIds ?? [])
     .map((id) => state.characters.find((item) => item.id === id))
     .filter(Boolean)
@@ -402,11 +430,69 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     isTheatre,
     revealPending,
     story,
+    mobile,
     auto
   })
+  useEffect(() => {
+    if (!LocalLooks || !stage.current) return
+    stage.current.preview = preview?.models
+    stage.current.progress(stage.current.player.getSnapshot())
+  }, [LocalLooks, preview, stage])
   const mobileNormal = mobile && !story
+  const mobilePage = mobile && !!rootDialog
+  useLayoutEffect(() => {
+    if (!mobilePage) return
+    const home = stageElement.current?.closest('.home-page')
+    if (!home) return
+    // 页面独占输入法的高度变化。固定下层视口，返回时一次恢复实际尺寸。
+    const bounds = home.getBoundingClientRect()
+    home.style.height = bounds.height + 'px'
+    home.style.top = bounds.top + 'px'
+    return () => {
+      home.style.removeProperty('height')
+      home.style.removeProperty('top')
+    }
+  }, [mobilePage, stageElement])
+  useEffect(() => {
+    if (!mobilePage) return
+    const controller = stage.current
+    controller?.setObscured(true, 'page')
+    return () => controller?.setObscured(false, 'page')
+  }, [mobilePage, stage])
+  const OfflineStorage = platformHost().offline?.Storage
+  function showChatDownload(chat) {
+    open({ kind: 'chat-download', title: '会话离线保存', layout: 'offline-chat-page', chat })
+  }
+  const downloadChat = mobile && OfflineStorage ? showChatDownload : undefined
   const pickerOpen =
     backgroundTarget === state.target || wardrobeTarget === state.target || !!editor?.panel
+  useEffect(() => {
+    if (startupPending || pickerOpen || deleting || voiceInstall || frames.length > 1) return
+    return platformHost().windowControls?.onPrepareRelease(() => {
+      if (document.querySelector('[data-keep-window], [data-dialog-busy]')) return false
+      if (
+        document.querySelector('dialog[open]') &&
+        !document.querySelector(
+          '.settings-content:is([data-section="application"], [data-section="devices"])'
+        )
+      )
+        return false
+      return flow.canReleaseWindow()
+    })
+  }, [flow, startupPending, pickerOpen, deleting, voiceInstall, frames.length])
+  useEffect(() => {
+    if (startupPending || deleting || voiceInstall) return
+    return platformHost().windowControls?.onOpenDevices(() => {
+      const devices = document.querySelector('.settings-content[data-section="devices"]')
+      if (devices && !devices.closest('[hidden], [inert]')) return
+      push({
+        kind: 'settings',
+        title: '设置',
+        layout: 'settings-dialog',
+        entry: { section: 'devices' }
+      })
+    })
+  }, [startupPending, deleting, voiceInstall, push])
   const sheet = useMobileSheet({
     active: mobileNormal,
     stageElement,
@@ -415,6 +501,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     tab: historyTab,
     line: stageState.lineKey,
     chatId: state.target.chatId,
+    toolsOpen: mobileTools,
     suspended: pickerOpen || clean
   })
   useMobileCamera(stage, mobile, stageState.speakerId, stageState.actors?.length === 2, story)
@@ -517,6 +604,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     if (isTheatre) saveFrame(index)
   }
   function resetModel() {
+    if (mobile) return stage.current?.resetMobileCamera?.()
     const index = editor?.selected ?? 0
     stage.current?.resetLayout(index)
     if (isTheatre) saveFrame(index)
@@ -632,6 +720,15 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     })
   }
   function sendMessage(onAccepted) {
+    if (offline || platformHost().computer?.offline) {
+      const stored = platformHost().drafts.getItem(
+        'dsakiko.home.draft.v1.' + inputKey(state.target)
+      )
+      setNetworkHint(
+        stored === flow.input().text ? '已保存草稿，连接后请手动发送' : '本机空间不足，草稿尚未保存'
+      )
+      return
+    }
     return flow.send((chatId) => {
       setScenarioPlan((plan) => {
         if (!plan || plan !== currentPlan) return plan
@@ -657,7 +754,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
   function enterStory() {
     if (mobile) {
-      storyDisplay.current = requestStoryDisplay()
+      if (!platformHost().enterStoryDisplay) storyDisplay.current = requestStoryDisplay()
       setMobileTools(false)
       messageInput()?.blur()
     }
@@ -684,7 +781,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     storyDisplay.current?.restore()
     storyDisplay.current = null
     setClean(false)
-    if (!auto) stage.current?.stopReplay()
+    if (mobile || !auto) stage.current?.stopReplay()
     stage.current?.player.setReplayAuto(true)
     stage.current?.setReadingLog(false)
     for (const popup of document.querySelectorAll(':popover-open')) popup.hidePopover()
@@ -701,7 +798,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     for (const frame of [...frames].reverse()) dismiss(frame.id)
     requestAnimationFrame(() => {
       if (document.activeElement !== messageInput())
-        stageElement.current?.querySelector('[aria-label="全窗口舞台"]')?.focus()
+        stageElement.current?.querySelector('.desktop-story')?.focus()
     })
   }
 
@@ -721,6 +818,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     closeBackground()
     closeWardrobe()
     setStageEditor(null)
+  }
+
+  function hideStoryInterface() {
+    toggleRail()
+    setClean(true)
   }
 
   function toggleEditor() {
@@ -757,6 +859,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
 
   function toggleStoryAuto(event) {
     setAuto(!auto)
+    if (mobile) platformHost().preferences.device.setItem('mobile.storyAuto', String(!auto))
     // 鼠标切换后让空格继续用于翻句；键盘操作工具栏时保留按钮焦点。
     if (event.detail) stageElement.current?.focus()
   }
@@ -764,11 +867,15 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function advanceStory() {
     // 长台词先在同一句内翻页，留一行衔接。原文、译文和播放时钟始终使用同一条记录。
     const body = mobile && stageElement.current?.querySelector('.mobile-story-body')
-    if (body && stageState.waiting && body.scrollTop + body.clientHeight < body.scrollHeight - 1) {
+    if (
+      body &&
+      (stageState.waiting || stage.current?.player.captionComplete()) &&
+      body.scrollTop + body.clientHeight < body.scrollHeight - 1
+    ) {
       body.scrollTop += Math.max(1, body.clientHeight - 22)
       return
     }
-    stage.current?.player.advanceReplay()
+    stage.current?.player.advanceReplay(mobile)
   }
 
   function startStagePress(event) {
@@ -790,6 +897,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
+      started: event.timeStamp,
       dismiss:
         mobile &&
         (pickerOpen ||
@@ -808,11 +916,14 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       stagePress.current = null
   }
 
+  // Android WebView 在画布捕获触摸后可能只派发 pointerup，不再合成 click。
+  // 手机剧情只监听一次松手，工具仍由各自的 click 处理。
   function clickStoryStage(event) {
     const press = stagePress.current
     stagePress.current = null
     if (
       press &&
+      (event.type !== 'pointerup' || event.pointerId === press.id) &&
       event.button === 0 &&
       !event.defaultPrevented &&
       Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 4 &&
@@ -820,23 +931,21 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
       !window.getSelection()?.toString()
     ) {
       if (!mobile) return advanceStory()
+      if (story && event.timeStamp - press.started > 550) return
       if (press.dismiss) {
         messageInput()?.blur()
         return
       }
       if (clean) return setClean(false)
       if (story) {
-        if (event.target.closest('.story-caption')) {
-          if (manualStage) advanceStory()
-          return
-        }
         if (writing) return setWriting(false)
-        if (railOpen) return toggleRail()
-        return setClean(true)
+        if (railOpen) toggleRail()
+        if (!historyOpen && !rootDialog && !deleting && !voiceInstall) advanceStory()
+        return
       }
       if (stage.current?.lastModelPress === press.id || event.target.closest('.home-subtitle'))
         return
-      setMobileTools(!mobileTools)
+      setMobileTools(false)
     }
   }
   function mobileReturn(target) {
@@ -1075,7 +1184,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const manualStage =
     story && replayingTurn && !auto && !historyOpen && !rootDialog && !voiceInstall && !deleting
   const replaying = replayingTurn || stageState.replayingLine
-  const liveAuto = !replaying && Boolean(state.sending || state.snapshot?.activeTurnId)
+  const liveAuto = !mobile && !replaying && Boolean(state.sending || state.snapshot?.activeTurnId)
   const stageLocked = story && replaying
   const editorVisible = writing || (!mobile && !stageState.text && !state.snapshot?.activeTurnId)
   const storyWritable = Boolean(
@@ -1351,6 +1460,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
   function renderDialogPage(page, { id, onDismiss, returnTo }) {
     switch (page.kind) {
+      case 'chat-download':
+        return <OfflineStorage offline={offline} chat={page.chat} onClose={onDismiss} />
       case 'persona-picker':
         return (
           <PersonaPicker
@@ -1365,6 +1476,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           <CharacterManager
             client={client}
             roles={state.characters}
+            OfflineStorage={OfflineStorage}
             initialId={page.initialId}
             initialTab={page.initialTab}
             initialPersonaId={page.initialPersonaId}
@@ -1532,6 +1644,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     <>
       <main
         className="home-page"
+        data-offline={offline || undefined}
         data-story={story || undefined}
         data-sidebar-hidden={(mobile ? !drawer : sidebarHidden) || undefined}
         data-drawer={(mobile && drawer) || undefined}
@@ -1562,6 +1675,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 <PanelLeftClose />
               </Button>
             </div>
+            {ComputerMenu && <ComputerMenu connected={setupState.connected} />}
+            {OfflineStatus && <OfflineStatus />}
+
             <TabList className="home-tabs" aria-label="对话类型">
               <Tab
                 value="single-character"
@@ -1608,6 +1724,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                     expandedRoleId={activeExpandedRoleId}
                     onExpandChange={setExpandedRoleId}
                     onDelete={setDeleting}
+                    onDownload={downloadChat}
                     onAffiliation={openAffiliation}
                   />
                 )}
@@ -1618,6 +1735,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                     <Button
                       variant="ghost"
                       className="home-new-theatre"
+                      disabled={offline}
                       onClick={() => setupTheatre(null)}
                     >
                       <Plus size={15} aria-hidden="true" />
@@ -1631,6 +1749,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                         selected={state.target.chatId === chat.id}
                         flow={flow}
                         onDelete={setDeleting}
+                        onDownload={downloadChat}
                         roles={state.characters}
                         client={client}
                         liveReply={state.snapshot?.chat.id === chat.id ? liveTheatreReply : null}
@@ -1653,6 +1772,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                       selected={state.target.chatId === chat.id}
                       flow={flow}
                       onDelete={setDeleting}
+                      onDownload={downloadChat}
                       roles={state.characters}
                       client={client}
                     />
@@ -1678,6 +1798,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   variant="ghost"
                   className="home-settings"
                   aria-haspopup="dialog"
+                  disabled={offline}
                   onClick={() => openCharacters()}
                 >
                   <Users size={16} />
@@ -1712,7 +1833,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           onPointerCancelCapture={() => {
             stagePress.current = null
           }}
-          onClick={manualStage || mobile ? clickStoryStage : undefined}
+          onPointerUpCapture={mobile && story ? clickStoryStage : undefined}
+          onPointerUp={mobileNormal ? clickStoryStage : undefined}
+          onClick={!mobile && manualStage ? clickStoryStage : undefined}
           aria-label="角色舞台"
           ref={stageElement}
           tabIndex={-1}
@@ -1727,6 +1850,23 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   <Clapperboard size={17} />
                   剧情
                 </button>
+                {!sheet.full && (
+                  <button
+                    className="mobile-stage-tools"
+                    aria-label="舞台工具"
+                    aria-expanded={mobileTools || pickerOpen}
+                    onClick={() => {
+                      if (pickerOpen) {
+                        closeWardrobe()
+                        closeBackground()
+                        setStageEditor(null)
+                        setMobileTools(false)
+                      } else setMobileTools((old) => !old)
+                    }}
+                  >
+                    <SlidersHorizontal size={19} />
+                  </button>
+                )}
               </div>
               <button type="button" className="mobile-grip" {...sheet.handle}>
                 <span />
@@ -1750,6 +1890,16 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             >
               <PanelLeftOpen />
             </Button>
+          )}
+          {LocalLooks && (lookPanel || preview) && (
+            <LocalLooks
+              panel={lookPanel}
+              onClose={() => setLookPanel(null)}
+              target={state.target}
+              actors={state.snapshot?.chat.characterIds ?? [state.target.characterId]}
+              preview={preview}
+              change={setLocalLook}
+            />
           )}
           <LaboratoryOverlays stage={stage} />
           <StageBackdrop
@@ -1792,7 +1942,20 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               )}
             </div>
           )}
-          {setupState.connectionProblem && (
+          {offline && !clean && !historyOpen && (
+            <button type="button" className="phone-network" onClick={reconnectPhone}>
+              {networkHint ||
+                platformHost().computer.problem ||
+                (state.snapshot?.local &&
+                !platformHost()
+                  .offline.history.current()
+                  .chats.find((c) => c.id === activeChatId)?.rows
+                  ? '未离线缓存'
+                  : '离线')}{' '}
+              · {platformHost().computer.retained ? '管理电脑' : '重新连接'}
+            </button>
+          )}
+          {!offline && setupState.connectionProblem && (
             <div className="home-connection" role="status">
               {setupState.connectionProblem}
             </div>
@@ -1808,7 +1971,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   ? '从左侧选择一场记录，或新建一场双人对话。'
                   : '挑选两位角色与相处情境，自动生成并演绎整场对话。'}
               </p>
-              <Button onClick={() => setupTheatre(null)}>
+              <Button disabled={offline} onClick={() => setupTheatre(null)}>
                 <Plus size={16} aria-hidden="true" />
                 {theatre.length ? '创建新小剧场' : '创建第一场小剧场'}
               </Button>
@@ -1832,6 +1995,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               client={client}
               expanded={railOpen}
               onExpand={toggleRail}
+              onHide={mobile ? hideStoryInterface : undefined}
               onExit={exitStory}
               onLog={showHistory}
               toolsOpen={toolsOpen}
@@ -1843,7 +2007,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               replaying={replaying}
               onReplay={toggleStoryReplay}
               onSetup={
-                theatreChat && !state.snapshot?.activeTurnId
+                !offline && theatreChat && !state.snapshot?.activeTurnId
                   ? () => setupTheatre(theatreChat)
                   : null
               }
@@ -1855,6 +2019,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               key={story ? 'story' : 'normal'}
               story={story}
               mobile={mobile}
+              adjusted={stageState.mobileAdjusted}
               onHide={() => {
                 setMobileTools(false)
                 setClean(true)
@@ -1862,11 +2027,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               expanded={mobile || toolbarExpanded}
               setExpanded={mobile ? setMobileTools : setToolbarExpanded}
               initialAnchor={story ? null : toolAnchor}
+              historyVisible={desktopPanel}
               onPlace={rememberToolAnchor}
               locked={stageLocked}
               onExpand={enterStory}
               onRestorePickerFocus={restorePickerFocus}
               target={state.target}
+              localPicker={offline ? setLookPanel : null}
               wardrobe={wardrobe}
               background={{
                 client,
@@ -1880,7 +2047,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 onApply: flow.chooseBackground,
                 onManage: () => showBackgrounds()
               }}
-              theatre={stageTools}
+              theatre={offline ? null : stageTools}
               onZoom={zoomModel}
               onReset={resetModel}
             />
@@ -1891,7 +2058,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 subtitles={subtitles}
                 state={stageState}
                 chat={subtitleChat}
-                manual={replayingTurn && !auto}
+                manual={(replayingTurn || mobile) && !auto}
                 advance={advanceStory}
                 mobile={mobile}
                 mobileReply={mobile && storyInputHandleVisible ? toggleEditor : undefined}
@@ -1920,6 +2087,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             {theatreChat && <ThinkingConflict flow={flow} />}
             {theatreChat && (
               <TheatreActions
+                offline={offline}
                 story={story}
                 snapshot={state.snapshot}
                 sending={state.sending}
@@ -1928,12 +2096,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 canReplay={Boolean(replayTurnId)}
                 replaying={Boolean(currentReplay && !currentReplay.error)}
                 canGenerate={
+                  !offline &&
                   hasConnection(state) &&
                   state.snapshot.admission.canGenerate &&
                   !flow.input().savingModel &&
                   !flow.reasoningState().conflict
                 }
-                modelControl={theatreModelControl}
+                modelControl={offline ? null : theatreModelControl}
                 cancel={() => setReplaceTarget(null)}
                 configure={() => setupTheatre(theatreChat)}
                 replay={() => playHistoryTurn(replayTurnId)}
@@ -1946,6 +2115,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 <InteractionCards active={activeInteraction} client={client} now={now} />
               ) : (
                 <Composer
+                  offline={offline}
+                  offlineHint={networkHint}
+                  reconnect={reconnectPhone}
                   mobile={mobile}
                   keepKeyboard={sheet.full}
                   onRecordingChange={onRecordingChange}

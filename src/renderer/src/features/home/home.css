@@ -791,7 +791,14 @@
 /* 记录面板、空态引导和可移动的舞台工具栏都可能盖住拖动区，需保留鼠标事件。 */
 [data-window-controls-overlay]
   .home-stage
-  :is(.history-panel, .theatre-empty-card, .stage-toolbar, .stage-wardrobe, .home-bottom) {
+  :is(
+    .history-panel,
+    .theatre-empty-card,
+    .desktop-story,
+    .stage-toolbar,
+    .stage-wardrobe,
+    .home-bottom
+  ) {
   app-region: no-drag;
 }
 .stage-scrim {
@@ -1152,6 +1159,25 @@
   gap: 8px;
   margin-top: 10px;
 }
+.desktop-story {
+  position: absolute;
+  z-index: 1;
+  height: 44px;
+  gap: 7px;
+  padding-inline: 16px;
+  border-radius: 24px;
+  background: var(--glass-toolbar);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 27.2px var(--shadow-ink);
+  transition-property: color, background-color;
+}
+.desktop-story:hover {
+  background: var(--background);
+}
+.desktop-story svg {
+  width: 18px;
+  height: 18px;
+}
 .stage-toolbar {
   display: flex;
   flex-direction: column;
@@ -1182,11 +1208,32 @@
 .stage-toolbar[data-reverse][data-orientation='horizontal'] {
   flex-direction: row-reverse;
 }
-.stage-toolbar[data-folded] .toolbar-toggle {
+.stage-toolbar[data-closing] > :not(.toolbar-toggle) {
+  pointer-events: none;
+  interactivity: inert;
+}
+.stage-toolbar .toolbar-toggle {
+  display: grid;
+  place-items: center;
   touch-action: none;
   cursor: grab;
 }
-.stage-toolbar[data-folded] .toolbar-toggle:active {
+.stage-toolbar .toolbar-toggle svg {
+  grid-area: 1 / 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage-toolbar .toolbar-toggle svg {
+    transition:
+      opacity 160ms ease,
+      rotate 200ms ease;
+  }
+}
+.toolbar-toggle[aria-expanded='true'] svg:first-child,
+.toolbar-toggle[aria-expanded='false'] svg:last-child {
+  opacity: 0;
+  rotate: -60deg;
+}
+.stage-toolbar .toolbar-toggle:active {
   cursor: grabbing;
 }
 .stage-toolbar[data-folded] .toolbar-toggle {
@@ -1445,7 +1492,7 @@
 .history-handle {
   position: absolute;
   z-index: 2;
-  right: 16px;
+  right: var(--history-handle-right, 16px);
   top: 34%;
   width: 32px;
   height: 64px;
@@ -1454,6 +1501,9 @@
 }
 .history-handle:hover {
   background: var(--background);
+}
+.desktop-story ~ .stage-wardrobe {
+  z-index: 3;
 }
 .history-panel {
   position: absolute;
@@ -2827,7 +2877,16 @@
   padding-bottom: 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
-.history-scroll > .history-turn:last-of-type {
+.history-window,
+.history-block {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  gap: inherit;
+  overflow-anchor: none;
+}
+.history-window .history-block:last-child > .history-turn:last-of-type {
   padding-bottom: 0;
   border-bottom: 0;
 }

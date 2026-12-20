@@ -119,6 +119,13 @@ function instrument() {
   const play = HTMLMediaElement.prototype.play
   HTMLMediaElement.prototype.play = function (...args) {
     counts.plays++
+    this.addEventListener(
+      'playing',
+      () => {
+        counts.playing = true
+      },
+      { once: true }
+    )
     return play.apply(this, args)
   }
   for (const [method, key] of [
@@ -262,18 +269,67 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
     await settle()
     const folded = btn('展开舞台工具')
     const opened = btn('收起舞台工具')
+    const storyEntry = btn('进入剧情模式')
+    const stage = page.locator('.home-stage')
+    const stageBounds = await stage.boundingBox()
     const rect = await folded.boundingBox()
+    const storyRect = await storyEntry.boundingBox()
+    expect(rect.x + rect.width).toBeCloseTo(stageBounds.x + stageBounds.width - 24, 0)
+    expect(rect.y - stageBounds.y).toBeLessThan(80)
+    expect(storyRect.x + storyRect.width).toBeLessThan(rect.x)
+    expect(storyRect.y + storyRect.height / 2).toBeCloseTo(rect.y + 20, 0)
+    await storyEntry.click()
+    await page.locator('.story-rail').waitFor()
+    await page.keyboard.press('Escape')
+    await folded.waitFor()
+    await expect.poll(() => storyEntry.evaluate((el) => el === document.activeElement)).toBe(true)
     await page.mouse.move(rect.x + 20, rect.y + 20)
     await page.mouse.down()
-    await page.mouse.move(rect.x + 64, 155, { steps: 6 })
+    await page.mouse.move(rect.x - 160, 155, { steps: 6 })
     await page.mouse.up()
     const moved = await folded.boundingBox()
     expect(moved.y).toBeCloseTo(135, 0)
     await folded.click()
     expect(await opened.boundingBox()).toEqual(moved)
-    await opened.click()
-    expect(await folded.boundingBox()).toEqual(moved)
     await page.mouse.move(moved.x + 20, moved.y + 20)
+    await page.mouse.down()
+    await page.mouse.move(moved.x - 56, moved.y + 36, { steps: 6 })
+    await page.mouse.up()
+    const dragged = await opened.boundingBox()
+    expect(dragged.x).toBeCloseTo(moved.x - 76, 0)
+    expect(dragged.y).toBeCloseTo(moved.y + 16, 0)
+    // 在动画结束、React 尚未移除多余按钮的交接帧检查裁剪，等收起后再截图会漏掉闪烁。
+    const closing = await opened.evaluate(async (button) => {
+      const bar = button.closest('.stage-toolbar')
+      button.click()
+      await new Promise(requestAnimationFrame)
+      const motion = bar
+        .getAnimations()
+        .find((animation) => animation.effect.getKeyframes().some((frame) => frame.clipPath))
+      const last = motion?.effect.getKeyframes().at(-1).clipPath
+      const easing = motion?.effect.getTiming().easing
+      if (motion) await motion.finished
+      return {
+        last,
+        easing,
+        clippedAtFinish:
+          bar.hasAttribute('data-folded') || getComputedStyle(bar).clipPath !== 'none'
+      }
+    })
+    // 两倍像素密度下合成层可能把绝对像素行程减半，不能仅以动画完成作为判断。
+    if (closing.last) {
+      expect(closing.last).toContain('%')
+      expect(closing.easing).toBe('linear')
+    }
+    expect(closing.clippedAtFinish).toBe(true)
+    const compactBar = page.locator('.stage-toolbar[data-folded]')
+    await compactBar.waitFor()
+    expect(await compactBar.evaluate((bar) => getComputedStyle(bar).clipPath)).toBe('none')
+    expect(await folded.boundingBox()).toEqual(dragged)
+    await folded.click()
+    await opened.click()
+    expect(await folded.boundingBox()).toEqual(dragged)
+    await page.mouse.move(dragged.x + 20, dragged.y + 20)
     await page.mouse.down()
     await page.mouse.move(rect.x + 20, rect.y + 20, { steps: 6 })
     await page.mouse.up()
@@ -338,7 +394,6 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
           .map((a) => a.finished)
       )
     )
-    const stage = page.locator('.home-stage')
     const settled = async (open) => {
       await expect
         .poll(() => stage.getAttribute('data-history-progress'))
@@ -369,7 +424,7 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
     await btn('收起聊天记录').click()
     await settled(false)
     await btn('展开舞台工具').click()
-    await btn('全窗口舞台').click()
+    await btn('进入剧情模式').click()
     await page.locator('.story-words').waitFor()
     await page.keyboard.press('Escape')
     await subtitle.waitFor()
@@ -379,13 +434,39 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
       await btn('展开聊天记录').click()
       if (i === 2) {
         await settled(true)
+        const historyBox = await page.locator('.history-panel').boundingBox()
+        const barBox = await page.locator('.stage-toolbar').boundingBox()
+        expect(barBox.x + barBox.width).toBeLessThan(historyBox.x)
         await mark('history')
       }
       await btn('收起聊天记录').click()
     }
     await btn('收起舞台工具').click()
     await settled(false)
+    expect(await folded.boundingBox()).toEqual(rect)
     await mark('stage')
+    // 连续改变舞台宽度时复用已分配的 WebGL 缓冲；停稳后恢复精确的像素尺寸。
+    const bufferChanges = await stage.evaluate(async (host) => {
+      const layer = host.querySelector('.home-canvas')
+      const canvas = layer.querySelector('canvas')
+      const initial = canvas.width
+      const initialStyle = layer.style.right
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+      const sizes = new Set()
+      for (let i = 1; i <= 10; i++) {
+        layer.style.right = i * 4 + 'px'
+        await frame()
+        sizes.add(canvas.width)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 180))
+      const smaller = canvas.width < initial
+      layer.style.right = initialStyle
+      await new Promise((resolve) => setTimeout(resolve, 180))
+      return { count: sizes.size, smaller, restored: initial === canvas.width }
+    })
+    expect(bufferChanges.smaller).toBe(true)
+    expect(bufferChanges.restored).toBe(true)
+    expect(bufferChanges.count).toBeLessThan(5)
     await page.keyboard.press('ControlOrMeta+,')
     const settings = page.getByRole('dialog', { name: '设置' })
     await settings.waitFor()
@@ -406,7 +487,28 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
     await settings.getByText('下次启动应用后生效').waitFor({ state: 'detached' })
     await btn('高画质').click()
     await expect.poll(savedQuality).toMatchObject({ preset: 'high' })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     await btn('应用').click()
+    const stars = settings.getByRole('switch', { name: '点击星光' })
+    const sound = settings.getByRole('switch', { name: '按钮音效' })
+    const flashes = settings.locator('canvas.tap-stars')
+    expect(await stars.getAttribute('aria-checked')).toBe('true')
+    expect(await sound.getAttribute('aria-checked')).toBe('false')
+    expect((await flashes.last().boundingBox()).width).toBe(160)
+    await stars.click()
+    await expect.poll(() => stars.getAttribute('aria-checked')).toBe('false')
+    await expect.poll(() => flashes.count(), { timeout: 3000 }).toBe(0)
+    expect(
+      await page.evaluate(async () => (await window.dsakikoHost.getUiPreferences()).tapStars)
+    ).toBe(false)
+    await btn('应用').click()
+    expect(await flashes.count()).toBe(0)
+    await stars.click()
+    await expect.poll(() => stars.getAttribute('aria-checked')).toBe('true')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await btn('应用').click()
+    expect(await flashes.count()).toBe(0)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     const themes = settings.getByRole('group', { name: '界面主题' })
     await themes.getByRole('button', { name: '浅色' }).click()
     await expect.poll(() => page.locator('html').getAttribute('data-theme')).toBe('light')
@@ -425,29 +527,63 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
     await expect.poll(bg).toBe('rgb(34, 36, 45)')
     await mark('settings-dark')
     const labs = settings.getByRole('button', { name: '实验室', exact: true })
-    const examples = process.env.DSAKIKO_LAB_UI === '1'
-    if (examples) {
-      await labs.click()
-      await settings.getByRole('switch', { name: '舞台帧率' }).click()
-      await page.locator('.lab-overlays span').waitFor()
-      await settings.getByRole('switch', { name: '启动计时' }).click()
-      await settings.getByText('重启后开启').waitFor()
-      expect(await page.locator('.lab-overlays span').count()).toBe(1)
-      await settings
-        .getByRole('switch', { name: '启动计时' })
-        .evaluate((el) =>
-          Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
-        )
-      if (output)
-        await page
-          .locator('.settings-layout')
-          .screenshot({ path: join(output, 'labs.png'), scale: 'css' })
-      await btn('立即重启').click()
-      await btn('确认重启').waitFor()
-      await btn('稍后').click()
-      await settings.getByRole('switch', { name: '舞台帧率' }).click()
-      await page.locator('.lab-overlays').waitFor({ state: 'detached' })
-    } else expect(await labs.count()).toBe(0)
+    await labs.click()
+    await settings.getByRole('article', { name: '角色手电筒' }).waitFor()
+    expect(await settings.locator('.lab-item').count()).toBe(1)
+    const flashlight = settings.getByRole('switch', { name: '角色手电筒' })
+    expect(await flashlight.getAttribute('aria-checked')).toBe('false')
+    await flashlight.click()
+    await btn('关闭设置').click()
+    await page.locator('.torch-tools').getByText('面部跟踪').waitFor()
+    const backgroundMask = btn('压暗背景')
+    const actorLight = btn('角色受光')
+    expect(await backgroundMask.getAttribute('aria-pressed')).toBe('false')
+    expect(await actorLight.getAttribute('aria-pressed')).toBe('true')
+    const light = page.locator('.torch-layer')
+    await page.locator('.torch-layer[hidden] + .home-canvas + .torch-points').waitFor()
+    await btn('显示定位点').click()
+    const chin = page.locator('.torch-markers [data-point=chin]')
+    await chin.waitFor()
+    expect(await page.locator('.torch-markers i').count()).toBe(5)
+    const head = await chin.boundingBox()
+    const aim = head.x + 30
+    await page.mouse.move(aim, head.y)
+    await page.keyboard.down('Shift')
+    await page.mouse.click(aim, head.y)
+    await page.keyboard.up('Shift')
+    expect(await btn('固定光源位置').getAttribute('aria-pressed')).toBe('true')
+    const position = () => light.evaluate((el) => el.style.getPropertyValue('--beam-x'))
+    await expect.poll(position).not.toBe('50%')
+    const frozen = await position()
+    await btn('切换到暖光').click()
+    await page.locator('.torch-layer[data-tone="warm"]').waitFor({ state: 'attached' })
+    expect(await position()).toBe(frozen)
+    await mark('flashlight')
+    await actorLight.click()
+    expect(await actorLight.getAttribute('aria-pressed')).toBe('false')
+    expect(await light.isVisible()).toBe(false)
+    expect(await chin.isVisible()).toBe(true)
+    await backgroundMask.click()
+    await light.waitFor()
+    expect(await actorLight.getAttribute('aria-pressed')).toBe('false')
+    await actorLight.click()
+    expect(await light.isVisible()).toBe(true)
+    expect(await actorLight.getAttribute('aria-pressed')).toBe('true')
+    await backgroundMask.click()
+    await light.waitFor({ state: 'hidden' })
+    expect(await position()).toBe(frozen)
+    await btn('手电筒电源').click()
+    await light.waitFor({ state: 'detached' })
+    await page.locator('.torch-points').waitFor({ state: 'detached' })
+    await btn('手电筒电源').click()
+    await chin.waitFor()
+    expect(await backgroundMask.getAttribute('aria-pressed')).toBe('false')
+    expect(await actorLight.getAttribute('aria-pressed')).toBe('true')
+    await page.keyboard.press('ControlOrMeta+,')
+    await labs.click()
+    await flashlight.click()
+    await light.waitFor({ state: 'detached' })
+    await page.locator('.torch-tools').waitFor({ state: 'detached' })
     await btn('关闭设置').click()
     await expect.poll(actorPixels).toBeGreaterThan(300)
     expect(await page.locator('.home-stage').evaluate((el) => el.scrollLeft)).toBe(0)
@@ -595,7 +731,6 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
     await page.locator('.subtitle-text').waitFor()
     await btn('展开聊天记录').click()
     await rows.nth(1).waitFor()
-    if (examples) await page.locator('.lab-overlays span').filter({ hasText: '启动' }).waitFor()
     const old = await rows.first().getAttribute('data-line-key')
     expect(await subtitle.getAttribute('data-line-key')).toBe(
       await rows.nth(1).getAttribute('data-line-key')
@@ -603,9 +738,11 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
     await btn('回放本轮回复').click()
     await expect.poll(() => page.evaluate(() => window.stageCounts.plays)).toBe(1)
     await expect.poll(() => subtitle.getAttribute('data-line-key')).toBe(old)
+    // play() 调用时媒体可能仍在缓冲，分析器也可能只读到静音。等到实际播放再比较采样。
+    await page.waitForFunction(() => window.stageCounts.playing, null, { timeout: 3000 })
     const wave = page.locator('.subtitle-signal svg[data-speech=active] path')
     const path = await wave.getAttribute('d')
-    await expect.poll(() => wave.getAttribute('d')).not.toBe(path)
+    await expect.poll(() => wave.getAttribute('d'), { timeout: 2000 }).not.toBe(path)
     const playing = await page.locator('.home-canvas canvas').first().elementHandle()
     if (await btn('收起聊天记录').isVisible()) await btn('收起聊天记录').click()
     await settled(false)
@@ -615,7 +752,7 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
     await btn('收起聊天记录').click()
     await settled(false)
     await btn('展开舞台工具').click()
-    await btn('全窗口舞台').click()
+    await btn('进入剧情模式').click()
     await mark('story')
     await page.keyboard.press('Escape')
     await subtitle.waitFor()
@@ -671,6 +808,24 @@ test('十角色主页在布局和历史切换时保留画布、逐句来源与�
         await btn('关闭角色管理').click()
       }
     }
+    // 模拟旧版本已保存的左下角开关，冷启动不能被新版默认位置替换。
+    await page.evaluate(() =>
+      window.dsakikoHost.setUiPreference('toolbarAnchor', {
+        x: 0.1,
+        y: 0.85,
+        orientation: 'vertical',
+        reverse: false
+      })
+    )
+    await page.reload()
+    await folded.waitFor()
+    const restored = await folded.boundingBox()
+    const legacyBounds = await stage.boundingBox()
+    expect(restored.x + 20).toBeCloseTo(legacyBounds.x + legacyBounds.width * 0.1, 0)
+    expect(restored.y + 20).toBeCloseTo(legacyBounds.y + legacyBounds.height * 0.85, 0)
+    await folded.click()
+    expect(await opened.boundingBox()).toEqual(restored)
+    expect((await btn('拖动舞台工具栏').boundingBox()).y).toBeLessThan(restored.y)
     expect(errors).toEqual([])
   } finally {
     if (output) await writeFile(join(output, 'report.json'), JSON.stringify(report, null, 2))

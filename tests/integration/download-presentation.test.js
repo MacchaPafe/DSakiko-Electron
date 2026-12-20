@@ -27,3 +27,13 @@ test('安装期间不允许暂停，服装按文件数或百分比显示', () =>
   expect(describeDownload({ ...job, item: { version: 'v3' } }).shortStatus).toBe('正在下载 40%')
   expect(describeDownload({ ...job, status: 'installing' }).pause).toBe(false)
 })
+
+test('V5 下载失败时保留任务实际来源和切换镜像入口', () => {
+  for (const [source, sourceLabel] of [
+    ['gsv-turbo', 'ModelScope'],
+    ['gsv-turbo-huggingface', 'Hugging Face']
+  ]) {
+    const job = { kind: 'download', status: 'failed', download: { source } }
+    expect(describeDownload(job)).toMatchObject({ sourceLabel, selectable: true, resume: true })
+  }
+})

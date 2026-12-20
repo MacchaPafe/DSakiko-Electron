@@ -1,3 +1,4 @@
+import { NativeNetwork, NativeSwitch } from './NativeNetwork.jsx'
 import { SwitchRow } from './SwitchSetting.jsx'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check, ChevronRight, Pencil, MonitorSmartphone, RefreshCw } from 'lucide-react'
@@ -69,7 +70,7 @@ function AddressChoice({ state, busy, change }) {
           )}
         </div>
       )}
-      {network.running && single && options.length > 1 && <p>切换地址会断开已有设备。</p>}
+      {network.running && single && options.length > 1 && <p>切换地址会断开已有网页连接。</p>}
     </div>
   )
 }
@@ -102,6 +103,16 @@ function ApprovalCard({ code, busy, change }) {
       <h4 role="status">
         <bdi>{pending.name}</bdi> 请求连接
       </h4>
+      {code.digits ? (
+        <>
+          <strong className="device-digits">
+            {code.digits.slice(0, 3)} {code.digits.slice(3)}
+          </strong>
+          <p>请核对手机上的数字。只有两边一致时才允许连接。</p>
+        </>
+      ) : (
+        <p>{pending.kind === 'native' ? '手机客户端' : '浏览器 WebUI'} · 请仅允许你刚发起的连接</p>
+      )}
       <div className="flex flex-wrap justify-center gap-2">
         <Button
           size="sm"
@@ -172,8 +183,14 @@ function AccessCard({ state, busy, change }) {
     ) : (
       '复制链接'
     )
-  const helpLabel = local ? '更改连接地址' : '遇到问题？'
+  const native = Boolean(network.endpoint)
+  const label = native ? '配对链接' : '访问链接'
+  const helpLabel = local && !native ? '更改连接地址' : '遇到问题？'
   let instruction = local ? '此链接仅限这台电脑使用' : ''
+  if (!local) {
+    instruction = native ? '使用手机客户端扫码连接' : '使用浏览器扫码连接'
+    if (code.shared) instruction = '使用手机客户端或浏览器扫码连接'
+  }
   if (status === 'approved') instruction = '已允许连接，二维码已刷新'
   return (
     <div className="device-access" data-details={details}>
@@ -207,13 +224,17 @@ function AccessCard({ state, busy, change }) {
             ? '要用手机扫码，请先选择电脑的局域网地址。'
             : '请确认手机和电脑连接了同一个 Wi-Fi。如果仍然无法连接，可以试试其他地址。'}
         </p>
-        <AddressChoice state={state} busy={busy} change={change} />
+        {native ? (
+          <p>可在「高级设置」中更换网络，或将配对链接粘贴到手机客户端。</p>
+        ) : (
+          <AddressChoice state={state} busy={busy} change={change} />
+        )}
         <div className="device-access-link">
-          <h4>访问链接</h4>
+          <h4>{label}</h4>
           <div className="device-link">
             <Input
               ref={input}
-              aria-label="访问链接"
+              aria-label={label}
               value={link}
               readOnly
               spellCheck={false}
@@ -234,18 +255,51 @@ function AccessCard({ state, busy, change }) {
 }
 
 function ConnectionPanel({ state, busy, change }) {
-  const { code, network } = state
-  if (!code)
-    return (
-      <div className="settings-card">
-        <AddressChoice state={state} busy={busy} change={change} />
-      </div>
-    )
-  if (code.pending) return <ApprovalCard code={code} busy={busy} change={change} />
-  return <AccessCard key={network.webOrigin} state={state} busy={busy} change={change} />
+  const [preferred, setPreferred] = useState('native')
+  const phone = state.native
+  const web = state.code
+  const native = phone.code
+  const pending = [state.nearby, web, native].find((item) => item?.pending)
+  if (pending) return <ApprovalCard key={pending.id} code={pending} busy={busy} change={change} />
+  const separate = web && native && !web.shared
+  const usePhone = !web || (separate && preferred === 'native')
+  const current = usePhone ? phone : state
+  if (!current.code) return null
+  return (
+    <div className="settings-stack">
+      {separate && (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="选择二维码">
+          <p className="mr-auto">手机客户端与浏览器使用不同二维码，请按需切换。</p>
+          <Button
+            size="sm"
+            variant={usePhone ? 'default' : 'outline'}
+            aria-pressed={usePhone}
+            onClick={() => setPreferred('native')}
+          >
+            手机客户端
+          </Button>
+          <Button
+            size="sm"
+            variant={!usePhone ? 'default' : 'outline'}
+            aria-pressed={!usePhone}
+            onClick={() => setPreferred('web')}
+          >
+            浏览器
+          </Button>
+        </div>
+      )}
+      <AccessCard
+        key={current.network.webOrigin ?? current.network.endpoint}
+        state={current}
+        busy={busy}
+        change={change}
+      />
+    </div>
+  )
 }
 
-function NetworkSettings({ network, busy, configure }) {
+function NetworkSettings({ state, busy, configure, change }) {
+  const { network } = state
   const [confirm, setConfirm] = useState(false)
   function toggle(enabled) {
     if (enabled && !network.confirmed) setConfirm(true)
@@ -255,20 +309,21 @@ function NetworkSettings({ network, busy, configure }) {
     setConfirm(false)
     configure({ enabled: true, confirmed: true })
   }
-  const { enabled, error, webPort, tlsPort } = network
+  const { enabled, error, webPort } = network
   let failure = '暂时无法使用这个地址，请检查网络或换一个地址。'
-  if (error === 'port_conflict') failure = '端口 ' + webPort + ' 或 ' + tlsPort + ' 正在使用中。'
+  if (error === 'port_conflict') failure = '端口 ' + webPort + ' 正在使用中。'
   if (error === 'address_unavailable')
     failure = '原地址 ' + network.address + ' 已不可用，请选择当前地址。'
   return (
-    <section className="settings-stack">
-      <div className="settings-card settings-switch-card">
+    <div className="settings-card device-switches">
+      <NativeSwitch state={state.native} busy={busy} change={change} />
+      <div>
         <SwitchRow
-          title="开启远程连接"
+          title="浏览器 WebUI"
           checked={enabled}
           disabled={busy || confirm}
           onCheckedChange={toggle}
-          hint="通过浏览器，在任何设备上使用数字小祥。"
+          hint="使用浏览器连接并使用数字小祥。请仅在可信的私人网络中开启。"
         />
         {confirm && (
           <div className="device-notice">
@@ -288,7 +343,7 @@ function NetworkSettings({ network, busy, configure }) {
         )}
         {error && (
           <div className="device-notice">
-            <p role="alert">{failure}远程连接尚未开启。</p>
+            <p role="alert">{failure}浏览器 WebUI 尚未开启。</p>
             <div className="flex gap-2">
               <Button size="sm" disabled={busy} onClick={() => configure({})}>
                 重试
@@ -307,12 +362,12 @@ function NetworkSettings({ network, busy, configure }) {
           </div>
         )}
       </div>
-    </section>
+    </div>
   )
 }
 
 function AdvancedSettings({ state, busy, change }) {
-  const { single, address, enabled } = state.network
+  const { single, address } = state.network
   let hint = '可以通过电脑连接的任何网络访问数字小祥。'
   if (single)
     hint =
@@ -325,15 +380,23 @@ function AdvancedSettings({ state, busy, change }) {
         <ChevronRight size={16} aria-hidden="true" />
         高级设置
       </summary>
-      <div className="settings-card settings-stack">
-        <SwitchRow
-          title="只允许通过所选地址连接"
-          checked={single}
-          disabled={busy || Boolean(state.code?.pending)}
-          onCheckedChange={(value) => change('configure', { single: value })}
-          hint={hint}
+      <div className="settings-stack">
+        <NativeNetwork
+          state={state.native}
+          busy={busy || Boolean(state.native.code?.pending)}
+          change={change}
         />
-        {!enabled && <AddressChoice state={state} busy={busy} change={change} />}
+        <div className="settings-card settings-stack">
+          <h4>浏览器 WebUI</h4>
+          <SwitchRow
+            title="只允许通过所选地址连接"
+            checked={single}
+            disabled={busy || Boolean(state.code?.pending)}
+            onCheckedChange={(value) => change('configure', { single: value })}
+            hint={hint}
+          />
+          {!state.network.enabled && <AddressChoice state={state} busy={busy} change={change} />}
+        </div>
       </div>
     </details>
   )
@@ -377,6 +440,7 @@ function DeviceName({ device, busy, change }) {
     return (
       <Input
         autoFocus
+        data-keep-window
         aria-label="设备名称"
         defaultValue={device.name}
         maxLength={64}
@@ -412,18 +476,23 @@ async function readDevices(manage, action, id) {
   // 地址在查看期间消失时，重新检查监听状态并直接显示可选地址。
   if (action === 'list' && next.network?.running && !next.network.webOrigin)
     next = await manage('refresh')
-  const { network } = next
-  if (!network?.webOrigin) return next
-  if (!next.invitation) {
-    try {
-      next = await manage('invite', network.address)
-    } catch (error) {
-      // 审批已经生效，即使换码失败也要展示最新设备列表，避免重复批准。
-      if (action === 'approve') return { ...next, inviteFailed: true }
-      throw error
-    }
+  const phoneApproved =
+    action === 'approve' && next.devices.some((d) => d.deviceId === id && d.kind === 'native')
+  try {
+    if (next.network?.webOrigin && !next.invitation && !next.native.invitation?.pending)
+      next = await manage('invite', next.network.address)
+    if (next.native?.network.endpoint && !next.native.invitation && !next.invitation?.pending)
+      next = await manage('inviteNative')
+  } catch (error) {
+    if (action === 'approve') return { ...next, inviteFailed: true }
+    throw error
   }
-  return { ...next, code: next.invitation, approved: action === 'approve' }
+  return {
+    ...next,
+    code: next.invitation,
+    approved: action === 'approve' && (!phoneApproved || next.invitation?.shared),
+    native: next.native && { ...next.native, code: next.native.invitation, approved: phoneApproved }
+  }
 }
 
 /** @returns {import('react').ReactElement} 只有桌面主窗口可以允许设备连接。 */
@@ -436,8 +505,38 @@ export function DeviceSettings() {
   const network = state?.network
   const configure = (patch) => change('configure', patch)
   const sequence = useRef(0)
+  const section = useRef(null)
+  const lifecycle = platformHost().lifecycle
+  const [visible, setVisible] = useState(() => lifecycle.getState().visible)
+  useLayoutEffect(() => lifecycle.subscribe((state) => setVisible(state.visible)), [lifecycle])
+  const discoverable = state?.native?.network.enabled && state.native.network.discovery
+  // 只有此页面在最前面时续期。隐藏或退出立即收回，进程意外退出由后端短租期兜底。
+  useLayoutEffect(() => {
+    if (!visible || !discoverable || !section.current) return
+    const element = section.current
+    let watching = false
+    function publish(active) {
+      if (!active && !watching) return
+      watching = active
+      void manage(active ? 'watchNearby' : 'leaveNearby').catch(() => {})
+    }
+    function update() {
+      publish(!element.closest('[hidden],[inert]'))
+    }
+    const observer = new MutationObserver(update)
+    for (let parent = element; parent; parent = parent.parentElement)
+      observer.observe(parent, { attributeFilter: ['hidden', 'inert'] })
+    const heartbeat = setInterval(update, 1500)
+    update()
+    return () => {
+      observer.disconnect()
+      clearInterval(heartbeat)
+      publish(false)
+    }
+  }, [manage, discoverable, visible])
   useEffect(() => {
-    if (busy || error || (state && !state.code)) return
+    if (!visible || busy || error || (state && !state.code && !state.native?.network.enabled))
+      return
     let disposed = false
     const version = sequence.current
     async function refresh() {
@@ -448,13 +547,17 @@ export function DeviceSettings() {
         if (!disposed && version === sequence.current) setError('暂时无法读取连接状态，请重试。')
       }
     }
-    const remaining = state ? Math.max(0, state.code.expiresAt - Date.now()) : 0
+    const expiry = Math.min(
+      state?.code?.expiresAt ?? Infinity,
+      state?.native?.code?.expiresAt ?? Infinity
+    )
+    const remaining = state ? Math.max(0, expiry - Date.now()) : 0
     const timer = setTimeout(refresh, Math.min(remaining, 800))
     return () => {
       disposed = true
       clearTimeout(timer)
     }
-  }, [state, busy, error, manage])
+  }, [state, busy, error, manage, visible])
 
   async function change(action, id) {
     const version = ++sequence.current
@@ -462,6 +565,11 @@ export function DeviceSettings() {
     setError('')
     try {
       const next = await readDevices(manage, action, id)
+      // 附近申请有独立的确认数字，不会轮换正在显示的二维码。
+      if (action === 'approve' && state?.nearby?.pending.deviceId === id) {
+        next.approved = false
+        next.native.approved = false
+      }
       if (version === sequence.current) {
         setState(next)
         if (next.inviteFailed) setError('已允许连接，但未能生成新二维码。请刷新后重试。')
@@ -475,8 +583,10 @@ export function DeviceSettings() {
   }
 
   return (
-    <>
-      {network && <NetworkSettings network={network} busy={busy} configure={configure} />}
+    <div ref={section} className="device-sections">
+      {network && (
+        <NetworkSettings state={state} busy={busy} configure={configure} change={change} />
+      )}
       {state?.legacy && (
         <section className="settings-card settings-stack">
           <h3>升级设备连接</h3>
@@ -486,11 +596,13 @@ export function DeviceSettings() {
           </Button>
         </section>
       )}
-      {network?.enabled && (
-        <section className="settings-stack">
-          <ConnectionPanel state={state} change={change} busy={busy} />
-        </section>
+      {network && <ConnectionPanel state={state} change={change} busy={busy} />}
+      {network?.enabled && !network.webOrigin && (
+        <div className="settings-card">
+          <AddressChoice state={state} busy={busy} change={change} />
+        </div>
       )}
+      {network && <AdvancedSettings state={state} busy={busy} change={change} />}
       {error && (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert">{error}</p>
@@ -507,7 +619,10 @@ export function DeviceSettings() {
               <div className="settings-card-title">
                 <div className="min-w-0 flex-1">
                   <DeviceName device={device} busy={busy} change={change} />
-                  <small>首次连接于 {new Date(device.createdAt).toLocaleString()}</small>
+                  <small>
+                    {device.kind === 'native' ? '手机客户端' : '浏览器'} · 首次连接于{' '}
+                    {new Date(device.createdAt).toLocaleString()}
+                  </small>
                 </div>
                 {removing !== device.deviceId && (
                   <Button
@@ -522,7 +637,9 @@ export function DeviceSettings() {
               </div>
               {removing === device.deviceId && (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <p className="mr-auto">撤销后，该设备将立刻无法访问数字小祥。</p>
+                  <p className="mr-auto">
+                    撤销后，该设备将无法继续连接。已下载的内容仍保留在设备上。
+                  </p>
                   <Button
                     size="sm"
                     variant="outline"
@@ -545,7 +662,6 @@ export function DeviceSettings() {
           ))}
         </section>
       )}
-      {network && <AdvancedSettings state={state} busy={busy} change={change} />}
-    </>
+    </div>
   )
 }

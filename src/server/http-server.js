@@ -8,7 +8,7 @@ import { URL } from 'node:url'
 import { setInterval, clearInterval } from 'node:timers'
 import { loggedOperation } from '../backend/core/operation-log.js'
 import http from 'node:http'
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { IMPORT_PURPOSES, LEASE_BATCH_SIZE } from '../shared/contracts/assets.js'
 import { API_METHODS } from '../shared/contracts/api.js'
@@ -59,7 +59,7 @@ async function body(request, acceptsFile, limit = 8 * 1024 * 1024) {
  * 启动仅监听本机的业务 HTTP/WS 服务；不导出任何任意方法调用或磁盘路径入口。
  * @param {import('../backend/create-core-backend.js').CoreBackend} backend 已装配的业务模块，内部能力不会自动暴露。
  * @param {{ port?: number, origins?: string[], token?: string, deviceRoot?:string, webRoot?:string, now?:()=>number, onDeviceError?:(error:Error)=>void }} [options] 明确允许的页面来源；端口缺省由系统分配。
- * @returns {Promise<{ baseUrl: string, token: string, manageDevices?: import('../shared/contracts/api.js').DesktopHost['manageDevices'], healthProbe: import('../shared/contracts/api.js').HostProbe, close: () => Promise<void> }>} 可信宿主 bootstrap、只读探测凭据与关闭能力。
+ * @returns {Promise<{ baseUrl: string, token: string, deviceStatus:()=>{phone:string,webUI:string,connected:number}|null, manageDevices?: import('../shared/contracts/api.js').DesktopHost['manageDevices'], healthProbe: import('../shared/contracts/api.js').HostProbe, close: () => Promise<void> }>} 可信宿主 bootstrap、只读探测凭据与关闭能力。
  */
 export async function startHttpServer(
   backend,
@@ -128,6 +128,17 @@ export async function startHttpServer(
       }
     const id = backend.recognition?.getState(deviceId).requestId
     if (id) backend.recognition.cancel(id, deviceId)
+  }
+  // 网卡离线只清理指向该地址的临时票据。保留其他网卡连接和设备的命令回执。
+  function disconnectEndpoints(endpoints) {
+    for (const [key, value] of tickets)
+      if (endpoints.has(value.session?.endpoint)) tickets.delete(key)
+    for (const [key, value] of previews) if (endpoints.has(value.serviceUrl)) previews.delete(key)
+    for (const [key, value] of grants)
+      if (endpoints.has(value.serviceUrl)) {
+        grants.delete(key)
+        void backend.assets.releaseWhenPossible(value.owner)
+      }
   }
   function originAllowed(request) {
     if (request.gateway)
@@ -384,6 +395,25 @@ export async function startHttpServer(
       if (entry && info.purpose === 'live2d' && args[0]?.modelManifest === true) {
         metadata = await backend.assets.modelMetadata(asset).catch(() => undefined)
       }
+      if (
+        !entry &&
+        args[0]?.offlineFile === true &&
+        ['avatar', 'chat-image', 'audio', 'attachment'].includes(info.purpose)
+      ) {
+        try {
+          const bytes = await backend.assets.read(asset)
+          metadata = {
+            file: {
+              digest: createHash('sha256').update(bytes).digest('hex'),
+              size: bytes.byteLength,
+              type: info.mediaType
+            }
+          }
+        } catch (error) {
+          await backend.assets.releaseWhenPossible(owner)
+          throw error
+        }
+      }
       if (!active(session)) {
         await backend.assets.releaseWhenPossible(owner)
         if (closing) throw failure('backend_closed', '后端已关闭。')
@@ -509,7 +539,7 @@ export async function startHttpServer(
         return
       }
       const exchange =
-        request.gateway && url.pathname.match(/^\/api\/v1\/auth\/(pair|challenge|session)$/)
+        request.gateway && url.pathname.match(/^\/api\/v1\/auth\/(pair|challenge|session|nearby)$/)
       if (exchange && request.method === 'POST') {
         requireValue(request.gateway.allow(), 'too_many_requests')
         const { command } = await body(request, false, 4096)
@@ -769,6 +799,7 @@ export async function startHttpServer(
         root: deviceRoot,
         webRoot,
         onRevoke: revoke,
+        onDisconnect: disconnectEndpoints,
         now,
         handleRequest,
         upgrade
@@ -805,6 +836,16 @@ export async function startHttpServer(
     baseUrl,
     token,
     manageDevices: devices?.manage.bind(devices),
+    deviceStatus() {
+      const status = devices?.status()
+      if (!status) return null
+      const ids = new Set()
+      for (const client of ws.clients) {
+        if (client.session && client.readyState === client.OPEN && active(client.session))
+          ids.add(client.session.deviceId)
+      }
+      return { ...status, connected: ids.size }
+    },
     healthProbe: { url: baseUrl + '/api/v1/health', token: healthToken, backendRunId },
     /** 停止接收命令并释放 HTTP/WS 连接；业务模块由宿主另外关闭。
      * @returns {Promise<void>} 监听已停止，传输资源已释放。

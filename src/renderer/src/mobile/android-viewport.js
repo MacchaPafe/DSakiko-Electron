@@ -3,6 +3,7 @@
  * @returns {Function|null} Android 浏览器的键盘遮挡和系统导航区。
  */
 export function installAndroidViewport(measure) {
+  if (document.documentElement.hasAttribute('data-android')) return null
   const meta = document.querySelector('meta[name="viewport"]')
   const edge = /EdgA\//.test(navigator.userAgent)
   const chrome = /Android.*Chrome\/[\d.]+ Mobile Safari\/[\d.]+$/.test(navigator.userAgent)

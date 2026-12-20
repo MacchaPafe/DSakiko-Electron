@@ -90,6 +90,7 @@ export class PythonSpeechTransport {
       language: request.language,
       priority: request.priority,
       speed: request.speed ?? DEFAULT_SPEECH_SPEED,
+      v5_speed: request.v5Speed,
       sentence_pause_ms: request.sentencePauseMs ?? DEFAULT_SPEECH_PAUSE_MS,
       voice: {
         gpt_weights_path: await this.assets.localPath(voice.gptWeights),

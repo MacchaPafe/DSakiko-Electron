@@ -11,7 +11,12 @@ function resourceDetails(option, isVoice) {
     .split(' / ')
     .filter((version) => version && !/^\d{4}-\d{2}-\d{2}$/.test(version))
   const details = [
-    option.id === 'gsv' && acceleratorLabel(option.accelerator),
+    option.id === 'gsv' && acceleratorLabel(option.accelerator, option.appleSilicon),
+    option.requiredBy?.length && '适用于' + option.requiredBy.join('、'),
+    option.id.startsWith('gsv.') &&
+      !option.ready &&
+      option.sizeKnown &&
+      formatBytes(option.downloadBytes),
     option.waiting && '已安装，等待生效',
     option.updateAvailable && '有可用更新',
     isVoice && option.installed && '推荐语音包',
@@ -107,7 +112,9 @@ function ResourceCard({
   }
   const canManageCharacterVoice = Boolean(isVoice && option.characterId && onManageCharacter)
   const canOpenSpeechSettings = Boolean(option.id === 'gsv' && gsvReady && onOpenSpeechSettings)
-  const canManageRuntimeStorage = Boolean(!isVoice && onManageStorage)
+  const canManageRuntimeStorage = Boolean(
+    !isVoice && !option.id.startsWith('gsv.') && onManageStorage
+  )
   // GSV 就绪后以「语音设置」作为主动作，将「前往卸载」收入更多菜单以与推荐语音包卡片对齐。
   const showRuntimeUninstallMenu = Boolean(
     option.ready && canOpenSpeechSettings && canManageRuntimeStorage && menuContainer
@@ -268,6 +275,16 @@ export function Resources({
   const catalog = setupState.managedCatalog
   const problem = setupState.managedCatalogProblem
   const hasCatalog = Boolean(catalog)
+  const speechOptions = catalog?.groups.find((group) => group.id === 'speech')?.options ?? []
+  const missing = speechOptions.filter(
+    (item) => item.requiredBy?.length && !item.installed && !item.ready && item.available
+  )
+  function completeVoices() {
+    onDownload(
+      missing.map((item) => item.id),
+      '补齐已有角色的语音资源'
+    )
+  }
   const job = setupState.job?.kind === 'download' ? setupState.job : null
 
   useEffect(() => {
@@ -306,6 +323,14 @@ export function Resources({
           group && (
             <section className="settings-stack" key={id}>
               <h3>{group.name}</h3>
+              {id === 'speech' && missing.length > 0 && (
+                <div className="settings-row-actions">
+                  <Button variant="outline" size="sm" onClick={completeVoices}>
+                    <Download size={16} />
+                    补齐已有角色的语音资源
+                  </Button>
+                </div>
+              )}
               {id === 'voices' && <p>在角色管理中可进一步修改角色的语音。</p>}
               {group.options.map((option) => (
                 <ResourceCard
@@ -348,11 +373,14 @@ export function ResourceDownloadConfirmation({
   useEffect(() => {
     let current = true
     async function read() {
-      const catalog = await client.setup.getCatalog({ selection: [target], managed: true })
-      const item = catalog.groups
-        .flatMap((group) => group.options)
-        .find((option) => option.id === target)
-      if (target.startsWith('voice.')) {
+      const ids = Array.isArray(target) ? target : [target]
+      const catalog = await client.setup.getCatalog({ selection: ids, managed: true })
+      const options = catalog.groups.flatMap((group) => group.options)
+      const matched = options.filter((option) => ids.includes(option.id))
+      const item = Array.isArray(target)
+        ? { name: matched.map((option) => option.name).join('、') }
+        : matched[0]
+      if (typeof target === 'string' && target.startsWith('voice.')) {
         const value = await client.setup.reviewVoiceUpdate(
           target,
           formId ?? null,
@@ -419,7 +447,7 @@ export function ResourceDownloadConfirmation({
   function close() {
     if (!pending) onClose()
   }
-  const accelerator = acceleratorLabel(detail?.item?.accelerator)
+  const accelerator = acceleratorLabel(detail?.item?.accelerator, detail?.item?.appleSilicon)
   return (
     <div className="settings-resource-download-content" data-dialog-busy={pending || undefined}>
       <header>
@@ -429,6 +457,7 @@ export function ResourceDownloadConfirmation({
         {detail?.item && detail.bytes != null && (
           <p role="status">
             {detail.item?.name}
+            {detail.item.sourceLabel && ' · ' + detail.item.sourceLabel}
             {accelerator && ' · ' + accelerator}
             {review?.version && ' · v' + review.version} · 预计下载 {formatBytes(detail.bytes)}
           </p>

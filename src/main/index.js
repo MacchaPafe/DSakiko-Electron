@@ -1,7 +1,7 @@
 import { installFeedback } from './feedback-host.js'
 import { loggedOperation, logEvent, logFault } from '../backend/core/operation-log.js'
 import { installSingleInstance } from './single-instance.js'
-import { app, dialog, ipcMain, Menu, nativeTheme, shell, Tray } from 'electron'
+import { app, dialog, ipcMain, Menu, nativeTheme, session, shell, Tray } from 'electron'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { problem, readJson, requireValue } from '../backend/core/support.js'
@@ -18,7 +18,9 @@ import { createCoreBackend } from '../backend/create-core-backend.js'
 import { startHttpServer } from '../server/http-server.js'
 import { SpeechProcess } from './processes/speech-process.js'
 import { createMainWindow } from './windows/main-window.js'
-import { installWindowCloseBehavior, publishWindowVisibility } from './windows/close-behavior.js'
+import { createBackground } from './windows/background.js'
+import { createStatusMenu } from './windows/status-menu.js'
+import { installWindowCloseBehavior } from './windows/close-behavior.js'
 import { createUiPreferences } from './ui-preferences.js'
 import { resolveApplicationBundlePath, StorageSpace } from './storage-space.js'
 import { createUpdateController } from './updates/controller.js'
@@ -36,7 +38,8 @@ let updates = null
 let directories
 let feedback
 let uiPreferences
-const instance = installSingleInstance(app, () => mainWindow, publishWindowVisibility)
+let background
+const instance = installSingleInstance(app, () => background.restore())
 
 /** IPC 是宿主权限入口，只信任当前主窗口顶层页面，不能接受子 frame 借用权限。 */
 function checkSender(event) {
@@ -140,6 +143,9 @@ async function startApplication() {
   })
   handleHost('host:devices', (action, id) => {
     requireValue(transport.manageDevices, 'device_service_unavailable', '设备连接服务不可用。')
+    // 即使页面还没收到隐藏通知，也不能由后台窗口继续为附近配对续期。
+    if (action === 'watchNearby' && (!mainWindow.isVisible() || mainWindow.isMinimized()))
+      return transport.manageDevices('leaveNearby')
     return transport.manageDevices(action, id)
   })
   uiPreferences = createUiPreferences(join(directories.appDataRoot, 'ui-preferences.json'))
@@ -337,7 +343,6 @@ async function startApplication() {
   // 在创建原生窗口之前确定配色，避免深色启动时窗口和网页之间闪白。
   const preferences = await uiPreferences.get().catch(() => ({}))
   nativeTheme.themeSource = preferences.theme ?? 'system'
-  mainWindow = createMainWindow()
   handleHost('host:open-web-source', (href) => {
     const url = new URL(href)
     requireValue(
@@ -357,7 +362,7 @@ async function startApplication() {
   const storage = new StorageSpace({
     directories,
     backend,
-    session: mainWindow.webContents.session,
+    session: session.defaultSession,
     applicationBundle: resolveApplicationBundlePath({
       isPackaged: app.isPackaged,
       platform: process.platform,
@@ -385,14 +390,46 @@ async function startApplication() {
   })
   const closeBehavior = installWindowCloseBehavior({
     app,
-    window: mainWindow,
+    hide: (window) => background.hide(window),
     dialog,
-    Menu,
-    Tray,
-    icon: join(resourcesRoot, 'icon.png'),
     settings: backend.settings,
     platform: process.platform,
     isQuitting: () => quitting
+  })
+  background = createBackground({
+    app,
+    platform: process.platform,
+    getWindow: () => mainWindow,
+    createWindow: (bounds) => openWindow(bounds, closeBehavior),
+    createTray: (restore) =>
+      createStatusMenu({
+        app,
+        Menu,
+        Tray,
+        restore,
+        platform: process.platform,
+        icon: join(
+          resourcesRoot,
+          process.platform === 'darwin' ? 'statusTemplate.png' : 'icon.png'
+        ),
+        status: transport.deviceStatus
+      }),
+    preferences: preferences.background,
+    save: (value) => uiPreferences.set('background', value),
+    isQuitting: () => quitting
+  })
+  handleHost('host:background-settings', () => background.read())
+  handleHost('host:set-background', (key, value) => background.set(key, value))
+  handleHost('host:take-window-session', () => background.takeSession())
+  ipcMain.on('host:release-window', (event, request, entries) => {
+    // 迟到的答复可能已经来自上一扇窗口。
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      event.sender === mainWindow.webContents &&
+      event.senderFrame === event.sender.mainFrame
+    )
+      background.release(mainWindow, request, entries)
   })
   handleHost('host:get-window-close-behavior', () => {
     return closeBehavior.getBehavior()
@@ -425,39 +462,59 @@ async function startApplication() {
   void updates
     .start()
     .catch((error) => logFault(error, { source: 'main', operation: 'updates.start', notify: true }))
-  // 解压与页面加载并行；失败留给欢迎页重试，不阻止窗口打开。
-  void backend.onboarding
-    .prepareStartupPreview()
-    .catch((error) => backend.assets.reportMaintenance(error))
-  mainWindow.once('ready-to-show', () => {
-    instance.windowReady()
-    void warmupSpeech().catch((error) =>
-      logFault(error, { source: 'main', operation: 'speech.warmup' })
-    )
-  })
-  async function warmupSpeech() {
-    if (await backend.setup.gsvReady()) {
-      const enabled = await backend.settings.get('speechStartup.warmupOnStartup')
-      if (enabled && !quitting) await backend.speech.warmup()
-    }
+  const forceWindow = process.argv.includes('--show')
+  const forceBackground = process.argv.includes('--background')
+  let startup
+  if (forceBackground) startup = true
+  if (forceWindow) startup = false
+  background.start(startup)
+  instance.ready()
+  void warmupSpeech().catch((error) =>
+    logFault(error, { source: 'main', operation: 'speech.warmup' })
+  )
+}
+
+async function warmupSpeech() {
+  if (await backend.setup.gsvReady()) {
+    const enabled = await backend.settings.get('speechStartup.warmupOnStartup')
+    if (enabled && !quitting) await backend.speech.warmup()
   }
-  const loadPage = () =>
-    !app.isPackaged && process.env.ELECTRON_RENDERER_URL
-      ? mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-      : mainWindow.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)))
+}
+
+// 只有窗口私有的监听随界面重建。后端、传输、更新器、IPC 注册和语音预热均只初始化一次。
+let previewPrepared = false
+function openWindow(bounds, closeBehavior) {
+  const window = createMainWindow(bounds)
+  mainWindow = window
+  closeBehavior.attach(window)
+  window.once('closed', () => {
+    if (window === mainWindow) mainWindow = null
+  })
+  if (!previewPrepared) {
+    previewPrepared = true
+    void backend.onboarding
+      .prepareStartupPreview()
+      .catch((error) => backend.assets.reportMaintenance(error))
+  }
+  const loadPage = () => {
+    if (quitting || window !== mainWindow || window.isDestroyed()) return Promise.resolve()
+    return !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+      ? window.loadURL(process.env.ELECTRON_RENDERER_URL)
+      : window.loadFile(fileURLToPath(new URL('../renderer/index.html', import.meta.url)))
+  }
   const recover = (operation, fields, error) => {
-    if (!quitting)
+    if (!quitting && window === mainWindow && !window.isDestroyed())
       void feedback
         .recover(operation, fields, loadPage, error)
         .catch((error) => logFault(error, { source: 'main', operation: 'window.recovery' }))
   }
-  mainWindow.webContents.on('render-process-gone', (_event, details) =>
+  window.webContents.on('render-process-gone', (_event, details) =>
     recover('window.crash', { reason: details.reason, exitCode: details.exitCode })
   )
-  mainWindow.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
+  window.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
     if (mainFrame && code !== -3) recover('window.load', { code })
   })
-  mainWindow.webContents.on('console-message', ({ level, sourceId, lineNumber, message }) => {
+  window.webContents.on('console-message', ({ level, sourceId, lineNumber, message }) => {
     if (level !== 'warning' && level !== 'error') return
     // Chromium、React 和第三方库可能把正文打印到控制台，只采集代码位置与级别。
     const error = {
@@ -472,16 +529,21 @@ async function startApplication() {
       level: level === 'warning' ? 'WARN' : 'ERROR'
     })
   })
-  mainWindow.webContents.on('preload-error', (_event, _path, error) =>
+  window.webContents.on('preload-error', (_event, _path, error) =>
     recover('window.preload', {}, error)
   )
-  mainWindow.webContents.on('did-finish-load', () =>
+  window.webContents.on('did-finish-load', () =>
     logEvent('main', 'ready', { operation: 'window.load' })
   )
-  await loadPage().catch((error) => {
+  void loadPage().catch((error) => {
     if (error.code !== 'ERR_ABORTED') recover('window.load', {}, error)
   })
+  return window
 }
+// 最后一扇桌面窗口按需释放后，应用仍需为已连接设备提供服务。
+app.on('window-all-closed', () => {
+  if (!quitting && !background) app.quit()
+})
 // 语音先拒绝新任务并完成音频交接；此时保留心跳，避免 Python 抢先清理输出。
 app.on('before-quit', (event) => {
   if (!instance.primary || cleanupFinished) return
@@ -489,6 +551,7 @@ app.on('before-quit', (event) => {
   if (quitting) return
   quitting = true
   logEvent('main', 'stopping', { operation: 'application' })
+  background?.dispose()
   updates?.stop()
   backend?.settings.accounts.cancel()
   // 退出时先结束渲染进程，避免页面把随后关闭的 WebSocket 当成意外断线。

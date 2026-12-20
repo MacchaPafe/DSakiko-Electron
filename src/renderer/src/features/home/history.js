@@ -215,6 +215,7 @@ export function historyGroups(
                 text: line.text,
                 translation: line.translation?.trim() ? line.translation : null,
                 audio: line.audio ?? null,
+                ...(line.missingAudio && { missingAudio: true }),
                 kind: 'assistant',
                 line: { turnId: turn.id, messageId: message.id, partId: part.id, lineId: line.id },
                 canSynthesize: Boolean(line.formId && line.text?.trim())

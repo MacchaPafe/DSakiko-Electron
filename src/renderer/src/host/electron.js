@@ -24,7 +24,7 @@ function storage(view, key) {
   }
 }
 
-function windowControls(bridge, browser) {
+function windowControls(bridge, browser, session) {
   function observeWindowControls(onChange) {
     const overlay = browser.windowControlsOverlay
     overlay?.addEventListener('geometrychange', onChange)
@@ -50,6 +50,22 @@ function windowControls(bridge, browser) {
     return { kind: platform === 'darwin' ? 'keep-running' : 'quit' }
   }
   return {
+    getBackgroundSettings: bridge.getBackgroundSettings,
+    setBackgroundSetting: bridge.setBackgroundSetting,
+    onOpenDevices: bridge.onOpenDevices,
+    onPrepareRelease(canRelease) {
+      return bridge.onPrepareRelease(() => {
+        if (!session || !canRelease()) return null
+        // 不复制临时令牌、实验状态或其他页面数据。应用退出即丢弃这份内存快照。
+        const entries = []
+        for (let i = 0; i < session.length; i++) {
+          const key = session.key(i)
+          if (key?.startsWith('dsakiko.home.draft.v1.') || key?.startsWith('reading.'))
+            entries.push([key, session.getItem(key)])
+        }
+        return entries
+      })
+    },
     subscribe: observeWindowControls,
     getPlacement: windowControlsPlacement,
     getClosePolicy,
@@ -69,9 +85,18 @@ export function createElectronPlatform(view, createClient, createTransport) {
   const browser = view.navigator
   const cache = storage(view, 'localStorage')
   const clientId = clientIdentity(cache)
+  const session = storage(view, 'sessionStorage')
+  let restored
+  async function restoreSession() {
+    if (!session) return
+    const entries = await bridge.takeWindowSession()
+    for (const [key, value] of entries ?? []) session.setItem(key, value)
+  }
   return {
     connection: {
       async connect() {
+        restored ??= restoreSession()
+        await restored
         const connection = await bridge.getBackendConnection()
         return createClient({
           transport: createTransport(connection),
@@ -94,12 +119,12 @@ export function createElectronPlatform(view, createClient, createTransport) {
       read: bridge.getUiPreferences,
       write: bridge.setUiPreference
     }),
-    session: storage(view, 'sessionStorage'),
+    session,
     cache,
     shortcutModifier: /^mac/i.test(browser.userAgentData?.platform ?? browser.platform)
       ? 'meta'
       : 'ctrl',
-    windowControls: windowControls(bridge, browser),
+    windowControls: windowControls(bridge, browser, session),
     updates: { run: bridge.appUpdate, subscribe: bridge.onAppUpdate },
     clipboard: { writeText: (text) => browser.clipboard.writeText(text) },
     media: { requestMicrophone: () => browser.mediaDevices.getUserMedia({ audio: true }) },

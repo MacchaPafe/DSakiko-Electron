@@ -11,10 +11,10 @@ export function formatBytes(bytes, fractionDigits = null) {
   return `${number} ${units[index]}`
 }
 
-/** @param {'cpu'|'cuda'|undefined} accelerator 当前任务选择的推理设备。 @returns {string|null} 可展示的运行环境名称。 */
-export function acceleratorLabel(accelerator) {
+/** @param {'cpu'|'cuda'|undefined} accelerator 运行包类型。 @param {boolean} [appleSilicon] 是否为苹果芯片通用运行包。 @returns {string|null} 可展示的运行环境名称。 */
+export function acceleratorLabel(accelerator, appleSilicon = false) {
   if (accelerator === 'cuda') return 'NVIDIA GPU'
-  if (accelerator === 'cpu') return 'CPU'
+  if (accelerator === 'cpu') return appleSilicon ? 'CPU / Apple MPS' : 'CPU'
   return null
 }
 
@@ -50,12 +50,15 @@ export function statusLabel(status) {
 export function taskRows(job) {
   const groups = new Map()
   for (const component of job.download?.components ?? []) {
-    const id = component.id.startsWith('gsv.') ? 'gsv' : component.id
+    const id = ['gsv.models', 'gsv.runtime'].includes(component.id) ? 'gsv' : component.id
     if (!groups.has(id)) groups.set(id, [])
     groups.get(id).push(component)
   }
   const names = {
     gsv: 'GPT-SoVITS',
+    'gsv.v2ProPlus': 'V2 Pro / Pro Plus',
+    'gsv.v4': 'V4',
+    'gsv.v5turbo': 'V5 Turbo',
     'voice.sakiko': '祥子',
     'voice.anon': '爱音',
     'voice.soyo': '素世',
@@ -69,7 +72,8 @@ export function taskRows(job) {
       const active = components.find((item) => !['ready', 'waiting'].includes(item.status))
       if (active) status = active.status
     }
-    const accelerator = id === 'gsv' ? acceleratorLabel(job.download?.accelerator) : null
+    const accelerator =
+      id === 'gsv' ? acceleratorLabel(job.download?.accelerator, job.download?.appleSilicon) : null
     const name = names[id] ?? '资源组件'
     return { id, name: accelerator ? name + ' · ' + accelerator : name, status }
   })

@@ -5,6 +5,12 @@ import ipaddr from 'ipaddr.js'
 const virtualNetwork =
   /^(?:utun|tun|tap|wg|veth|docker|virbr|vmnet|vboxnet|br-|tailscale|zt\w{5}|vethernet)|clash|mihomo|wintun|wireguard|virtualbox|vmware/i
 
+/** @param {{name:string,address:string}} item 实际监听地址。 @returns {boolean} 仅在常规局域网发布电脑名，其他接口仍可直连。 */
+export function canDiscover({ name, address }) {
+  if (!name || !address || virtualNetwork.test(name)) return false
+  return ['private', 'uniqueLocal'].includes(ipaddr.parse(address).range())
+}
+
 function classify(ip, name) {
   const range = ip.range()
   if (['loopback', 'unspecified', 'multicast', 'broadcast', 'ipv4Mapped'].includes(range))
@@ -25,9 +31,10 @@ function classify(ip, name) {
  * 枚举本机地址，优先显示实际可用的入口。同一地址出现多次时保留评分更高的网卡。
  * @param {string[]} listening 服务实际绑定的地址，不能由渲染进程声明。
  * @param {ReturnType<typeof networkInterfaces>} [networks] 当前系统网卡快照。
+ * @param {boolean} [uniqueInterface] 按网卡发布时排除分属多张网卡的相同地址。
  * @returns {Array<{address:string,name:string,label:string,available:boolean}>} 按可用性、网络类型和名称排序。
  */
-export function deviceAddresses(listening, networks) {
+export function deviceAddresses(listening, networks, uniqueInterface = false) {
   if (!networks) {
     try {
       networks = networkInterfaces()
@@ -35,6 +42,7 @@ export function deviceAddresses(listening, networks) {
       networks = {}
     }
   }
+  const ambiguous = new Set()
   const addresses = new Map()
   addresses.set('127.0.0.1', { address: '127.0.0.1', name: '', label: '仅本机', score: 60 })
   for (const [name, entries] of Object.entries(networks)) {
@@ -44,10 +52,13 @@ export function deviceAddresses(listening, networks) {
       const kind = classify(ip, name)
       if (!kind) continue
       const id = ip.toString()
-      if (addresses.has(id) && addresses.get(id).score >= kind.score) continue
+      const previous = addresses.get(id)
+      if (previous && previous.name !== name) ambiguous.add(id)
+      if (previous && previous.score >= kind.score) continue
       addresses.set(id, { address: id, name, ...kind })
     }
   }
+  if (uniqueInterface) for (const id of ambiguous) addresses.delete(id)
   return [...addresses.values()]
     .map((item) => ({
       ...item,

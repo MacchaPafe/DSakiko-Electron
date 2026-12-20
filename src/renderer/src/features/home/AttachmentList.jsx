@@ -46,6 +46,7 @@ export function AttachmentList({ draft, disabled = false }) {
           <span title={item.error ?? item.name}>
             {item.name}
             {item.state === 'importing' && ' · 导入中'}
+            {item.state === 'missing' && ' · 请移除后重新选择'}
             {item.state === 'failed' && ' · ' + item.error}
           </span>
           {item.state === 'failed' && (

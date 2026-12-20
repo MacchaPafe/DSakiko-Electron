@@ -64,6 +64,8 @@
  * @property {string | null} formId 生成时固定的形态；仅资源缺失的导入记录可为 null，修复前不能猜形态合成。
  * @property {string} text 合法的完整台词，不随演出进度裁剪。
  * @property {string | null} translation 翻译。
+ * @property {keyof typeof import('../reply-voice.js').deliveryNames} [delivery] 合成语气，重合成沿用原值。
+ * @property {string} [voiceStyle] 当前形态的声线标识，重合成沿用原值。
  * @property {string | null} emotion 原情绪语义，重合成不重新推断。
  * @property {SpokenContent} spoken 固定发声语义；修改正文时由受限编辑操作同步更新。
  * @property {import('./presentation.js').PerformanceSelection} performance 逻辑动作与表情。
@@ -151,7 +153,7 @@
 /**
  * 保存本轮采用的配置和历史回传材料。重生成时重新解析当前配置。
  * @typedef {object} TurnMeta
- * @property {import('./presentation.js').Scene} [replayScene] 本轮姓名牌、模型与舞台快照，随对话保留资源引用。
+ * @property {{version:2,slots:Array<{id:string,displayName:string,outfit?:object}>}} [replayScene] 历史姓名和剧场服装标识，不引用模型文件。
  * @property {import('./characters.js').CharacterContext} [characterContext] 该轮人物资料快照，用于历史回放和压缩后重建。
  * @property {RuntimeControlsSnapshot} [runtimeControls] 原样回放的历史控制块，旧存档可缺失。
  * @property {string | null} requestId 受理去重身份；导入的旧记录可为 null。

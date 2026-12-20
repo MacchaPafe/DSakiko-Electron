@@ -83,7 +83,7 @@ export class Performance {
     this.storyCaptions = false
     this.autoReplay = true
     this.readingLog = false
-    /** @type {{materials: import('../../../shared/contracts/presentation.js').ReplayMaterials, silent: boolean, index: number, phase: 'selecting'|'loading'|'playing'|'waiting'|'gap', refresh: Promise<object|null>|null, revealed: boolean, offsetMs?: number, deadline?: number, remaining?: number, manualPauseStartedAt?: number}|null} 句间停顿和句内时钟各自保留剩余时间。 */
+    /** @type {{materials: import('../../../shared/contracts/presentation.js').ReplayMaterials, silent: boolean, index: number, phase: 'selecting'|'loading'|'playing'|'waiting'|'gap', refresh: Promise<object|null>|null, revealed: boolean, offsetMs?: number, deadline?: number, remaining?: number, manualPauseStartedAt?: number, turnId?: string, complete?: boolean, requested?: boolean, loaded?: boolean, signature?: string|null}|null} 句间停顿和句内时钟各自保留剩余时间。 */
     this.replaySession = null
     this.replayTimer = null
     this.replayEnded = null
@@ -160,13 +160,17 @@ export class Performance {
   /**
    * 订阅当前客户端要展示的后端计划。
    * @param {string} sequenceId 要跟随的后端计划。
+   * @param {boolean} [preserveReplay] 同一会话从本机副本恢复时保留回放位置。
    * @returns {void} 切换订阅不影响其他客户端。
    */
-  follow(sequenceId) {
+  follow(sequenceId, preserveReplay = false) {
     this.stopObserving?.()
     this.sequenceId = sequenceId
     this.latest = null
-    this.resumeLive()
+    if (!preserveReplay) {
+      this.finishedTurn = null
+      this.resumeLive()
+    }
     if (!sequenceId) return
     this.stopObserving = this.client.performance.observe(sequenceId, (update) => {
       if (this.closed || this.sequenceId !== sequenceId) return
@@ -177,12 +181,140 @@ export class Performance {
       )
         progress = { ...progress, current: null, transition: null, holdDialoguePose: false }
       this.latest = { progress, receivedAt: this.now() }
-      if (this.mode === 'live') this.adopt(this.latest)
-      else this.publish()
+      if (this.mode === 'live') {
+        this.adopt(this.latest)
+        if (this.independent) this.captureStory()
+      } else this.publish()
     })
   }
+  /** @param {boolean} enabled 仅手机剧情使用独立阅读位置。
+   * @param {object|null} snapshot 当前会话，聊天与演出订阅可能先后到达。
+   * @returns {void} 已经开始的句子接管原有声音和时间，不重播。 */
+  readStory(enabled, snapshot) {
+    this.independent = enabled
+    this.storySnapshot = enabled ? snapshot : null
+    if (!enabled) {
+      const wasAhead = this.finishedTurn
+      this.finishedTurn = null
+      if (this.backgroundPause) {
+        this.backgroundPause = false
+        this.setReadingLog(false)
+      }
+      if (wasAhead || this.replaySession?.turnId) this.resumeLive()
+      return
+    }
+    if (this.mode === 'live') this.captureStory()
+    else if (this.replaySession?.turnId) this.extendStory()
+  }
+
+  captureStory() {
+    const current = this.latest?.progress.current
+    const turnId = current?.guide.lineRef?.turnId
+    if (
+      !turnId ||
+      turnId === this.finishedTurn ||
+      !this.visible ||
+      this.readingLog ||
+      !this.storySnapshot
+    )
+      return
+    const { scene, defaultPerformances } = this.latest.progress
+    this.mode = 'replay'
+    this.replaySession = {
+      turnId,
+      index: 0,
+      phase: 'playing',
+      revealed: false,
+      silent: false,
+      materials: { scene, defaultPerformances, guides: [current.guide] }
+    }
+    const remaining = Math.max(0, current.durationMs - this.getSnapshot().elapsedMs)
+    this.replayTimer = setTimeout(() => this.finishReplayGuide(), remaining)
+    this.extendStory()
+  }
+
+  // Sequence 会移除已经播完的 Guide。按存档引用定位当前句，只替换还未展示的后缀。
+  extendStory() {
+    const session = this.replaySession
+    const snapshot = this.storySnapshot
+    if (!snapshot || !session?.turnId) return
+    const turnId = session.turnId
+    const turn = snapshot.chat.turns.find((t) => t.id === turnId)
+    if (!turn) {
+      if (session.loaded) this.resumeLive()
+      return
+    }
+    const signature = JSON.stringify([
+      snapshot.history.hash,
+      snapshot.synthesizingLines,
+      snapshot.activeTurnId
+    ])
+    if (signature === session.signature) return
+    session.signature = signature
+    const target = { kind: 'turn', turnId }
+    void this.client.conversations
+      .getReplayMaterials(snapshot.chat.id, target)
+      .then(({ guides }) => {
+        if (this.replaySession !== session || session.signature !== signature) return
+        const current = session.materials.guides[session.index].lineRef
+        const at = guides.findIndex(
+          ({ lineRef: ref }) =>
+            ref?.lineId === current.lineId &&
+            ref.turnId === current.turnId &&
+            ref.messageId === current.messageId &&
+            ref.partId === current.partId
+        )
+        if (at < 0) {
+          if (snapshot.activeTurnId !== turnId) this.resumeLive()
+          return
+        }
+        session.loaded = true
+        const pending = new Set(snapshot.synthesizingLines)
+        const ready = []
+        for (const guide of guides.slice(at + 1)) {
+          if (pending.has(guide.lineRef.lineId)) break
+          ready.push(guide)
+        }
+        session.materials.guides.splice(session.index + 1, Infinity, ...ready)
+        session.complete = snapshot.activeTurnId !== turnId
+        if (
+          session.phase === 'waiting' &&
+          (session.requested || this.autoReplay) &&
+          !this.readingLog
+        )
+          void this.nextReplayGuide()
+        else if (
+          !this.readingLog &&
+          session.phase === 'waiting' &&
+          session.complete &&
+          !ready.length
+        )
+          this.finishStory()
+      })
+      .catch(() => {
+        if (this.replaySession !== session || session.signature !== signature) return
+        session.signature = null
+        if (snapshot.activeTurnId !== turnId) this.resumeLive()
+      })
+  }
+
+  /** @returns {boolean} 翻动长台词前应先让本句文字全部出现。 */
+  captionComplete() {
+    const { progress, revealedCharacters } = this.getSnapshot()
+    return (
+      !!progress?.current &&
+      revealedCharacters >= dialogueMarkdown(progress.current.guide.text).count
+    )
+  }
+
   /** 相同 guide 的新锚点只校准字幕，不重复启动音频；其他客户端的播放状态不参与判断。 */
   adopt(latest) {
+    // 手机先读完一轮时，后端仍可能在播放这一轮前面的台词。
+    const { current: live, transition } = latest.progress
+    if (this.finishedTurn && (live ?? transition)?.guide.lineRef?.turnId === this.finishedTurn) {
+      this.publish()
+      return
+    }
     this.anchor = latest
     if (!this.visible || this.readingLog) {
       this.publish()
@@ -221,8 +353,24 @@ export class Performance {
     this.playingId = null
     this.output?.stop?.()
     this.output?.setVisible?.(visible)
+    if (visible && this.backgroundPause) {
+      this.backgroundPause = false
+      this.setReadingLog(false)
+      return
+    }
+    if (this.independent && this.replaySession) {
+      // 手机短暂切后台时复用记录页的暂停逻辑，用户已经打开记录时不替其关闭。
+      if (!visible && !this.readingLog) {
+        this.backgroundPause = true
+        this.setReadingLog(true)
+      }
+      return
+    }
     if (!visible && this.mode === 'replay') this.resumeLive()
-    else if (visible && this.latest) this.adopt(this.latest)
+    else if (visible && this.latest) {
+      this.adopt(this.latest)
+      if (this.independent) this.captureStory()
+    }
   }
   /**
    * 按时间锚点推算当前本地播放与字幕位置。
@@ -295,7 +443,10 @@ export class Performance {
    * @returns {void} 回放计时与后端 Turn 生命周期独立。
    */
   replay(materials, { kind = 'turn', silent = false, onEnd = null } = {}) {
-    if (this.mode === 'replay') this.resumeLive()
+    if (this.replaySession?.turnId) {
+      clearTimeout(this.replayTimer)
+      this.playEpoch++
+    } else if (this.mode === 'replay') this.resumeLive()
     this.mode = 'replay'
     this.replayEnded = onEnd
     if (!this.readingLog) this.output?.stop?.()
@@ -336,8 +487,16 @@ export class Performance {
       session.refresh = null
       if (replacement) session.materials = replacement
     }
+    if (session.turnId && !session.complete && !session.materials.guides[session.index + 1]) {
+      session.requested = true
+      session.revealed = true
+      this.waitForReplayAdvance()
+      this.publish()
+      return
+    }
+    session.requested = false
     session.index += 1
-    if (!session.materials.guides[session.index]) return this.resumeLive()
+    if (!session.materials.guides[session.index]) return this.finishStory()
     session.revealed = false
     this.startReplayVoice(0)
   }
@@ -394,13 +553,25 @@ export class Performance {
     } else show(guide.audio?.durationMs)
   }
 
+  // 本轮读完后仍接收最新位置，直到退出剧情或下一轮开始才重新跟随。
+  finishStory() {
+    if (this.replaySession?.turnId) {
+      this.finishedTurn = this.replaySession.turnId
+      this.anchor = {
+        ...this.anchor,
+        frozenAt: this.anchor.receivedAt + this.anchor.progress.current.durationMs
+      }
+    }
+    this.resumeLive()
+  }
+
   finishReplayGuide() {
     const session = this.replaySession
     this.output?.stop?.()
     const next = session.materials.guides[session.index + 1]
-    if (!next) return this.resumeLive()
+    if (!next && (!session.turnId || session.complete)) return this.finishStory()
     session.revealed = true
-    if (this.autoReplay) this.scheduleReplayGap(next.pauseBeforeMs ?? 0)
+    if (this.autoReplay && next) this.scheduleReplayGap(next.pauseBeforeMs ?? 0)
     else {
       this.waitForReplayAdvance()
       this.publish()
@@ -445,10 +616,11 @@ export class Performance {
     }
   }
 
-  /** @returns {void} 手动模式先补全字，再按需切断语音并翻句。 */
-  advanceReplay() {
+  /** @param {boolean} [allowAuto] 手机自动阅读也可点按。 @returns {void} 先补全字，再按需切断语音并翻句。 */
+  advanceReplay(allowAuto = false) {
     const session = this.replaySession
-    if (!session || this.autoReplay || this.readingLog) return
+    if (!session || (this.autoReplay && !allowAuto) || this.readingLog) return
+    if (allowAuto && session.phase === 'gap') return void this.nextReplayGuide()
     if (session.phase === 'waiting') return void this.nextReplayGuide()
     if (session.phase !== 'playing') return
     const { progress, revealedCharacters } = this.getSnapshot()
@@ -477,11 +649,12 @@ export class Performance {
       if (session && this.anchor) this.anchor.frozenAt = this.now()
     } else if (!session) {
       if (this.latest) this.adopt(this.latest)
+      if (this.independent) this.captureStory()
     } else if (session.phase === 'gap') {
       if (this.autoReplay) this.scheduleReplayGap(session.remaining)
       else this.waitForReplayAdvance()
     } else if (session.phase === 'waiting') {
-      if (this.autoReplay) void this.nextReplayGuide()
+      if (this.autoReplay || session.requested) void this.nextReplayGuide()
     } else if (session.phase !== 'selecting') this.startReplayVoice(session.offsetMs)
     this.publish()
   }

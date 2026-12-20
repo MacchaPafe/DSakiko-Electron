@@ -15,7 +15,7 @@ import { scanLegacyDirectory } from '../../src/backend/setup/legacy.js'
 import { prepareRuntime, extractArchive } from '../../src/backend/setup/installers.js'
 import { supportsCu128 } from '../../src/backend/setup/windows-cuda.js'
 import { problemError } from '../../src/shared/problems.js'
-import { writeJson } from '../../src/backend/core/support.js'
+import { fingerprint, writeJson } from '../../src/backend/core/support.js'
 import { chatSettings } from '../../src/backend/core/defaults.js'
 import { startHttpServer } from '../../src/server/http-server.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
@@ -45,6 +45,33 @@ async function fixture({ builtinDirectory, ...options } = {}) {
   cleanups.push(() => backend.close())
   return { root, roots, backend }
 }
+test('苹果芯片运行包升级保留设备偏好，切换设备时通知语音服务', async () => {
+  const { backend } = await fixture({ setupOptions: { platform: 'darwin', arch: 'arm64' } })
+  const { settings, setup, speech } = backend
+  const device = 'speechStartup.gptSovits.device'
+  expect((await setup.getFeatureState()).appleSilicon).toBe(true)
+  const changed = vi.spyOn(speech, 'markRuntimeChanged')
+  await settings.set(device, 'cpu')
+  changed.mockClear()
+  for (const choice of ['auto', 'mps', 'cpu']) {
+    await settings.set(device, choice)
+    expect(changed).toHaveBeenCalledOnce()
+    changed.mockClear()
+    await setup.syncSpeechDevice('darwin-arm64-cpu')
+    expect(await settings.get(device)).toBe(choice)
+    expect(changed).not.toHaveBeenCalled()
+  }
+  await setup.syncSpeechDevice('win32-x64-cuda')
+  expect(await settings.get(device)).toBe('cuda')
+  await setup.syncSpeechDevice('win32-x64-cpu')
+  expect(await settings.get(device)).toBe('cpu')
+})
+
+test('Windows 主机不展示 Apple MPS 选择', async () => {
+  const { backend } = await fixture({ setupOptions: { platform: 'win32', arch: 'x64' } })
+  expect((await backend.setup.getFeatureState()).appleSilicon).toBe(false)
+})
+
 async function put(root, name, data) {
   const file = path.join(root, name)
   await mkdir(path.dirname(file), { recursive: true })
@@ -514,18 +541,27 @@ test('确认后源文件改变使计划失败，损坏与更早格式都给出�
   ).toBe(true)
 })
 
-test('分组只展示五个选择，运行包未发布时不能伪造整组安装成功', async () => {
+test('分组展示公共资源和可选架构，运行包未发布时不能伪造整组安装成功', async () => {
   const { backend } = await fixture({ setupOptions: { platform: 'darwin', arch: 'arm64' } })
   const catalog = await backend.setup.getCatalog()
   expect(catalog.groups).toHaveLength(3)
   expect(catalog.groups.flatMap((group) => group.options).map((item) => item.id)).toEqual([
     'asr',
     'gsv',
+    'gsv.v2ProPlus',
+    'gsv.v4',
+    'gsv.v5turbo',
     'voice.anon',
     'voice.soyo',
     'voice.sakiko'
   ])
   expect(catalog.groups[0].options[0].available).toBe(false)
+  const turboSource = (data) =>
+    data.groups.flatMap((group) => group.options).find((item) => item.id === 'gsv.v5turbo')
+      .sourceLabel
+  expect(turboSource(catalog)).toBe('ModelScope')
+  await backend.settings.update({ downloads: { voice: 'huggingface' } })
+  expect(turboSource(await backend.setup.getCatalog())).toBe('Hugging Face')
   await expect(
     backend.setup.createPlan({ kind: 'download', selection: ['asr'] })
   ).rejects.toMatchObject({ problem: { code: 'runtime_not_published' } })
@@ -633,14 +669,15 @@ test('角色语音容量排除公共引擎，多选总量仍包含依赖且只�
   const soyoBytes = voiceBytes('voice.soyo')
   const catalog = await backend.setup.getCatalog({ selection: ['gsv', 'voice.anon', 'voice.soyo'] })
   const options = catalog.groups.flatMap((group) => group.options)
-  const gsvBytes = options.find((item) => item.id === 'gsv').downloadBytes
+  const gsvBytes =
+    options.find((item) => item.id === 'gsv').downloadBytes + voiceBytes('gsv.v2ProPlus')
   expect(anonBytes).toBeGreaterThan(0)
   expect(soyoBytes).toBeGreaterThan(0)
   expect(gsvBytes).toBeGreaterThan(123)
   expect(options.find((item) => item.id === 'voice.anon')).toMatchObject({
     downloadBytes: anonBytes,
     sizeKnown: true,
-    requiresSelection: 'gsv'
+    requiresSelection: 'gsv.v2ProPlus'
   })
   expect(options.find((item) => item.id === 'voice.soyo').downloadBytes).toBe(soyoBytes)
   expect(catalog.selectionDownloadBytes).toBe(gsvBytes + anonBytes + soyoBytes)
@@ -1811,4 +1848,174 @@ test('正常初始化导入 Python 厂商字典中的连接和所选模型', asy
     connectionId: connections[0].id,
     modelId: 'existing'
   })
+})
+
+test('旧整包可复用，追加 Turbo 只下载两份文件，不影响 v4 和 Pro Plus', async () => {
+  const payloads = new Map()
+  const fetch = vi.fn(
+    async (url) => new Response(payloads.get(new URL(url).pathname.split('/').pop()))
+  )
+  const { backend, root } = await fixture({
+    setupOptions: {
+      platform: 'darwin',
+      arch: 'arm64',
+      runtimes: { 'gsv.darwin-arm64-cpu': { available: true, files: [], version: 'test' } }
+    },
+    fetch
+  })
+  const { setup, assets, settings } = backend
+  const catalog = setup.catalog
+  const components = await catalog.components()
+  const original = components.filter((item) =>
+    ['gsv.models', 'gsv.v4', 'gsv.v2ProPlus'].includes(item.id)
+  )
+  const oldFiles = original.flatMap((item) => item.files)
+  const refs = {}
+  const owner = await assets.createTemporaryOwner('draft')
+  for (const file of oldFiles) {
+    const local = await put(root, 'previous/' + file.path, file.path)
+    refs[file.path] = (
+      await assets.importAsset({ kind: 'local-file', path: local }, owner, 'model')
+    ).asset
+  }
+  await setup.activate({
+    id: 'gsv.runtime',
+    version: 'test',
+    target: 'darwin-arm64-cpu',
+    status: 'ready',
+    refs: {}
+  })
+  await setup.activate({
+    id: 'gsv.models',
+    version: original[0].version,
+    status: 'ready',
+    refs,
+    contentId: fingerprint(
+      oldFiles.map(({ path, sha256 }) => [path, sha256]).sort((a, b) => a[0].localeCompare(b[0]))
+    )
+  })
+  await setup.bindInstalledResources()
+  const before = await settings.get('speechStartup.gptSovits.resources')
+  const initial = await setup.getCatalog({
+    managed: true,
+    selection: ['gsv.v5turbo', 'gsv.v4', 'gsv.v2ProPlus']
+  })
+  const choices = initial.groups.find((group) => group.id === 'speech').options
+  expect(choices.filter((item) => item.ready).map((item) => item.id)).toEqual([
+    'gsv',
+    'gsv.v2ProPlus',
+    'gsv.v4'
+  ])
+  expect(initial.selectionDownloadBytes).toBe(824167307)
+  const turbo = components.find((item) => item.id === 'gsv.v5turbo')
+  for (const file of turbo.files) {
+    const bytes = Buffer.from(file.path)
+    payloads.set(path.basename(file.path), bytes)
+    file.sha256 = createHash('sha256').update(bytes).digest('hex')
+    file.sizeBytes = bytes.length
+  }
+  vi.spyOn(catalog, 'components').mockImplementation(async () => structuredClone(components))
+  const plan = await setup.createPlan({
+    kind: 'download',
+    managed: true,
+    selection: ['gsv.v5turbo']
+  })
+  await setup.start(plan.id)
+  expect(await done(setup, plan.id)).toMatchObject({ status: 'succeeded' })
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+    turbo.files.map(
+      (file) =>
+        'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/' + file.path
+    )
+  )
+  const after = await settings.get('speechStartup.gptSovits.resources')
+  expect(after).toMatchObject(before)
+  expect(after.versions.v5turbo.vocoder.id).not.toBe(before.versions.v4.vocoder.id)
+  expect(after.versions.v5turbo.baseSovits.id).toBeTruthy()
+  expect(
+    (await setup.getCatalog({ managed: true, selection: ['gsv.v5turbo'] })).selectionDownloadBytes
+  ).toBe(0)
+})
+
+test('自建角色的权重标志会提示依赖，试听采用临时底模，保留角色包和参考原文', async () => {
+  const { backend, root } = await fixture({ setupOptions: { platform: 'darwin', arch: 'arm64' } })
+  const { assets, characters, settings, setup, speech, conversations } = backend
+  const owner = await assets.createTemporaryOwner('draft')
+  const files = {}
+  for (const [name, bytes] of Object.entries({
+    'a.ckpt': 'gpt',
+    'custom.pth': '08role',
+    'turbo.pth': 'PKv5turbo',
+    'vocoder.pth': 'voc',
+    'ref.wav': 'audio'
+  })) {
+    const file = await put(root, 'test/' + name, bytes)
+    files[name] = (
+      await assets.importAsset(
+        { kind: 'local-file', path: file },
+        owner,
+        name.endsWith('wav') ? 'audio' : 'model'
+      )
+    ).asset
+  }
+  const id = 'my-local-id'
+  const voice = {
+    gptWeights: files['a.ckpt'],
+    sovitsWeights: files['custom.pth'],
+    defaultReference: { text: '立希', audio: files['ref.wav'], language: 'ja' },
+    emotions: {}
+  }
+  const role = await characters.save({
+    id,
+    bangDreamId: 'anon',
+    name: '我的角色',
+    revision: 0,
+    defaultFormId: 'default',
+    knowledgeMappings: [],
+    extensions: {},
+    forms: [
+      {
+        id: 'default',
+        displayName: '我的角色',
+        description: '',
+        models: [],
+        avatar: null,
+        themeColor: null,
+        defaultModelId: null,
+        voice
+      }
+    ]
+  })
+  const catalog = await setup.getCatalog({ managed: true })
+  expect(
+    catalog.groups.flatMap((group) => group.options).find((item) => item.id === 'gsv.v5turbo')
+      .requiredBy
+  ).toEqual(['我的角色'])
+  const v5turbo = { baseSovits: files['turbo.pth'], vocoder: files['vocoder.pth'] }
+  await settings.update({
+    speechStartup: { gptSovits: { resources: { shared: {}, versions: { v5turbo } } } },
+    v5TurboCharacters: [id],
+    speech: { speed: 0.85, v5Speed: 1.1 },
+    japaneseReadings: [{ text: '立希', reading: 'りっきーちゃん', characterId: id }]
+  })
+  const submit = vi.spyOn(speech, 'submit').mockResolvedValue('preview')
+  vi.spyOn(speech, 'waitForResult').mockResolvedValue({
+    status: 'succeeded',
+    audio: { asset: files['ref.wav'] }
+  })
+  const release = vi.spyOn(speech, 'releaseTask').mockResolvedValue(undefined)
+  const result = await conversations.previewReading(id, '立希、休もっか？')
+  expect(Buffer.from(result, 'base64').toString()).toBe('audio')
+  expect(submit.mock.calls[0][0]).toMatchObject({
+    text: '立希、休もっか？',
+    speed: 0.85,
+    v5Speed: 1.1,
+    speaker: { id, bangDreamId: 'anon' },
+    voice: { referenceText: '立希', sovitsWeights: v5turbo.baseSovits },
+    japaneseReadings: [{ characterId: id }]
+  })
+  expect(release).toHaveBeenCalledWith('preview')
+  expect(await characters.get(id)).toEqual(role)
+  await assets.releaseOwner(owner)
 })

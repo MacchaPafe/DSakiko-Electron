@@ -8,11 +8,11 @@ import { join } from 'node:path'
 import { test, expect } from 'vitest'
 import { launchElectron, root } from './electron.js'
 import { parseDeviceLink } from '../../src/shared/contracts/device-auth.js'
-import { request, signer } from '../device-client.js'
+import { signer, request } from '../device-client.js'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   requestPairing,
-  createDeviceSession,
-  createDeviceExchange
+  createDeviceSession
 } from '../../src/renderer/src/backend/device-session.js'
 
 test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换码', async () => {
@@ -41,9 +41,13 @@ test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换�
       window.dsakikoHost.manageDevices('configure', { address: '127.0.0.1' })
     )
     expect(initial.network.enabled).toBe(false)
+    expect(initial.native.network.enabled).toBe(false)
+    await page.evaluate(() =>
+      window.dsakikoHost.manageDevices('configureNative', { interfaces: [''] })
+    )
     await click('设置')
     await click('连接设备')
-    await page.getByRole('switch', { name: '开启远程连接' }).waitFor()
+    await page.getByRole('switch', { name: '浏览器 WebUI' }).waitFor()
     expect(await page.getByText('这台电脑', { exact: true }).count()).toBe(0)
     expect(await page.getByRole('heading', { name: '已允许连接的设备' }).count()).toBe(0)
     const list = () => page.evaluate(() => window.dsakikoHost.manageDevices('list'))
@@ -57,7 +61,7 @@ test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换�
     expect(await field.count()).toBe(0)
     await page.getByText(/127\.0\.0\.1 只能在这台电脑上使用/).waitFor()
     await advanced.click()
-    await page.getByRole('switch', { name: '开启远程连接' }).click()
+    await page.getByRole('switch', { name: '浏览器 WebUI' }).click()
     await click('了解风险并开启')
     await expect
       .poll(async () => {
@@ -158,10 +162,17 @@ test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换�
     await page.getByRole('button', { name: '已复制' }).waitFor()
     expect(await page.evaluate((expected) => window.testCopied === expected, link)).toBe(true)
     const invite = parseDeviceLink(link)
-    const ca = JSON.parse(await readFile(join(data, 'devices', 'identity.json'), 'utf8')).cert
-    const exchange = createDeviceExchange(invite.endpoint, (url, options) =>
-      request(ca, url, options)
-    )
+    expect(invite.kind).toBe('web')
+    const exchange = async (action, input) => {
+      const result = await fetch(invite.endpoint + '/api/v1/auth/' + action, {
+        method: 'POST',
+        headers: { Origin: invite.endpoint, 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      })
+      const { problem, value } = await result.json()
+      if (problem) throw Object.assign(new Error(problem.message), problem)
+      return value
+    }
     const key = await signer()
     const { deviceId } = await requestPairing(exchange, key, invite, '配对测试手机')
     await page.getByText('配对测试手机', { exact: true }).waitFor()
@@ -175,6 +186,15 @@ test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换�
     expect(await page.getByRole('button', { name: '复制链接' }).isEnabled()).toBe(true)
     const device = page.locator('.settings-card').filter({ hasText: '配对测试手机' })
     await device.getByRole('button', { name: '撤销', exact: true }).waitFor()
+    await advanced.click()
+    const spacing = await page
+      .locator('.device-advanced')
+      .evaluate(
+        (node) =>
+          node.nextElementSibling.getBoundingClientRect().top - node.getBoundingClientRect().bottom
+      )
+    expect(spacing).toBeGreaterThanOrEqual(18)
+    await advanced.click()
     const session = () =>
       createDeviceSession({ exchange, signer: key, deviceId, serverId: invite.serverId })
     expect(await session().getToken()).toBeTruthy()
@@ -184,18 +204,46 @@ test('连接卡片翻面、复制、跨页保留、自动刷新和审批后换�
     await expect(session().getToken()).rejects.toMatchObject({ code: 'unauthorized' })
 
     expect((await field.inputValue()) === nextLink).toBe(true)
-    const child = spawn(process.execPath, [join(root, 'scripts/manual/connect-device.mjs')])
+    const native = page.getByRole('region', { name: '手机客户端连接' })
+    const toggle = native.getByRole('switch', { name: '手机客户端' })
+    await toggle.click()
+    await expect
+      .poll(async () => {
+        const { network, addresses } = (await list()).native
+        return network.running || addresses.some((item) => item.error === 'port_conflict')
+      })
+      .toBe(true)
+    if (!(await list()).native.network.running) await native.getByText('使用其他端口').click()
+    await expect.poll(async () => (await field.inputValue()).includes('#pair3.')).toBe(true)
+    expect(await qr.count()).toBe(1)
+    const phoneLink = await field.inputValue()
+    expect(parseDeviceLink(phoneLink, 'native').kind).toBe('native')
+    expect(parseDeviceLink(phoneLink).kind).toBe('web')
+    await verifyNearby(page, click, data, phoneLink)
+    expect(await field.inputValue()).toBe(phoneLink)
+    const helper = join(root, 'scripts/manual/connect-device.mjs')
+    const wrong = spawn(process.execPath, [helper])
+    const stopped = once(wrong, 'close')
+    const { fingerprint } = parseDeviceLink(phoneLink, 'native')
+    wrong.stdin.end(phoneLink.replace(fingerprint, 'A'.repeat(43)) + '\n')
+    expect((await stopped)[0]).toBe(1)
+    expect((await list()).native.invitation.pending).toBeNull()
+    const child = spawn(process.execPath, [helper])
     try {
       const finished = once(child, 'close')
-      child.stdin.end(nextLink + '\n')
+      child.stdin.end(phoneLink + '\n')
       await page.getByText('本机连接测试', { exact: true }).waitFor()
       await click('允许连接')
       expect((await finished)[0]).toBe(0)
-      await expect.poll(async () => (await field.inputValue()) !== nextLink).toBe(true)
+      await expect.poll(async () => (await field.inputValue()) !== phoneLink).toBe(true)
+      expect((await field.inputValue()).includes('#pair3.')).toBe(true)
+      if (process.env.WEBUI_TEST_BROWSER) await verifyBrowser(page, click, field)
+      await toggle.click()
+      await expect.poll(async () => (await field.inputValue()).includes('#web2.')).toBe(true)
+      expect(await qr.count()).toBe(1)
     } finally {
       child.kill()
     }
-    if (process.env.WEBUI_TEST_BROWSER) await verifyBrowser(page, click, field)
   } finally {
     await desktop?.close()
     await rm(directory, { recursive: true, force: true })
@@ -299,42 +347,17 @@ async function verifyBrowser(page, click, field) {
     for (const surface of [web, page])
       await surface.locator(selector).waitFor({ state: 'attached' })
     await web.getByRole('button', { name: '知道了', exact: true }).click()
-    if (process.env.DSAKIKO_LAB_UI === '1') {
-      await settings.click()
-      await web.getByRole('button', { name: '实验室', exact: true }).click()
-      await web.getByRole('button', { name: '详细设置' }).click()
-      await web.getByRole('button', { name: '右上', exact: true }).click()
-      await web.getByRole('button', { name: '返回实验室' }).click()
-      await web.getByRole('switch', { name: '舞台帧率' }).click()
-      await web.locator('.lab-overlays span').waitFor()
-      await web.getByRole('switch', { name: '启动计时' }).click()
-      await web.getByRole('button', { name: '立即刷新' }).click()
-      await web.getByRole('button', { name: '确认刷新' }).click()
-      await web.locator('.lab-overlays span').filter({ hasText: '启动' }).waitFor()
-      await web.locator('.lab-overlays span').filter({ hasText: 'FPS' }).waitFor()
-      expect(
-        await web
-          .locator('.lab-overlays span')
-          .filter({ hasText: 'FPS' })
-          .getAttribute('data-position')
-      ).toBe('right')
-      expect(await page.locator('.lab-overlays').count()).toBe(0)
-      expect(
-        await page.evaluate(
-          async () => (await window.dsakikoHost.getUiPreferences())['labOptions.frame-meter']
-        )
-      ).toBeUndefined()
-      expect(
-        await page.evaluate(
-          async () => (await window.dsakikoHost.getUiPreferences())['lab.frame-meter']
-        )
-      ).toBeUndefined()
-    }
-    const toggle = page.getByRole('switch', { name: '开启远程连接' })
+    await settings.click()
+    await web.getByRole('navigation', { name: '设置分类' }).waitFor()
+    expect(await web.getByRole('button', { name: '实验室', exact: true }).count()).toBe(0)
+    await web.keyboard.press('Escape')
+    const toggle = page.getByRole('switch', { name: '浏览器 WebUI' })
     await toggle.click()
-    await page.locator('.device-access').waitFor({ state: 'detached' })
+    await field.waitFor({ state: 'detached' })
+    const standalone = page.locator('input[aria-label="配对链接"]')
+    expect(parseDeviceLink(await standalone.inputValue()).kind).toBe('native')
     await toggle.click()
-    await page.locator('.device-access').waitFor()
+    await expect.poll(async () => (await field.inputValue()).includes('#pair3.')).toBe(true)
     await client.conversations.createChat({
       title: '重连检查',
       characterIds: ['anon'],
@@ -384,4 +407,43 @@ async function verifyBrowser(page, click, field) {
     client.close()
     await browser.close()
   }
+}
+
+// 从真实桌面视图切走再切回来，检查页面门控，不直接调用管理端的续期操作。
+async function verifyNearby(page, click, data, link) {
+  const { endpoint, serverId, fingerprint } = parseDeviceLink(link, 'native')
+  const { cert } = JSON.parse(await readFile(join(data, 'devices', 'identity.json'), 'utf8'))
+  const post = async (step, body = {}) => {
+    const response = await request(cert, endpoint + '/api/v1/auth/nearby', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ step, serverId, fingerprint, ...body })
+    })
+    const { value, problem } = await response.json()
+    if (problem) throw new Error(problem.code)
+    return value
+  }
+  const ready = async () => (await post('hello')).ready
+  await expect.poll(ready).toBe(true)
+  await click('应用')
+  await expect.poll(ready).toBe(false)
+  await click('连接设备')
+  await expect.poll(ready).toBe(true)
+  const key = await signer()
+  const name = '附近测试手机'
+  const nonce = randomBytes(32).toString('base64url')
+  const parts = [serverId, fingerprint, key.publicKey, name, nonce]
+  const digest = (fields) => createHash('sha256').update(JSON.stringify(fields)).digest()
+  const commitment = digest(['dsakiko/nearby/commit/v1', ...parts]).toString('base64url')
+  const { id, challenge } = await post('begin', { publicKey: key.publicKey, name, commitment })
+  const transcript = [...parts, id, challenge]
+  const signature = await key.sign(JSON.stringify(['dsakiko/nearby/proof/v1', ...transcript]))
+  await post('confirm', { id, nonce, signature })
+  const digits = String(
+    digest(['dsakiko/nearby/compare/v1', ...transcript]).readUInt32BE(0) % 1000000
+  ).padStart(6, '0')
+  await page.getByText(name, { exact: true }).waitFor()
+  expect((await page.locator('.device-digits').innerText()).replace(/ /g, '')).toBe(digits)
+  await click('拒绝')
+  await page.locator('.device-digits').waitFor({ state: 'detached' })
 }

@@ -174,10 +174,7 @@ export class StageActor {
           bounds: access.bounds ?? presentation.bounds,
           manifest: access.manifest,
           stageDirection: this.layoutScope ? this.direction : null,
-          getLayout: (version) =>
-            this.layoutScope
-              ? (this.savedFrame ?? defaultStageLayout(version))
-              : this.layouts.get(layoutKey, version)
+          getLayout: (version) => this.preferredLayout(version, layoutKey, key)
         })
         if (!replaced || !current()) return false
         if (this.lease !== lease) this.release(this.lease)
@@ -230,9 +227,41 @@ export class StageActor {
     this.layoutScope = scope
     this.savedFrame = value
     if (scope && this.surface?.model) {
-      this.surface.stageLayout = value ?? defaultStageLayout(this.surface.adapter.version)
-      this.surface.fit()
+      this.restoreLayout()
+      if (this.mobileLayouts) this.changed()
     }
+  }
+
+  // 同个资源可能由两位演员使用，也可能在不同剧场、不同服装下复用。
+  mobileKey(model = this.modelKey, outfit = this.state.shownOutfitKey) {
+    return this.layoutScope ? JSON.stringify([this.layoutScope, outfit]) : model
+  }
+
+  preferredLayout(version, model = this.modelKey, outfit = this.state.shownOutfitKey) {
+    if (this.mobileLayouts) return this.mobileLayouts.get(this.mobileKey(model, outfit), version)
+    if (this.layoutScope) return this.savedFrame ?? defaultStageLayout(version)
+    return this.layouts.get(model, version)
+  }
+
+  restoreLayout() {
+    if (!this.surface?.model || !this.modelKey || this.closed) return
+    this.surface.stageLayout = this.preferredLayout(this.surface.adapter.version)
+    this.surface.fit()
+  }
+
+  hasMobileFrame() {
+    if (!this.surface?.model || !this.mobileLayouts) return false
+    const saved = this.mobileLayouts.values.get(this.mobileKey())
+    return !!saved && !this.isDefaultLayout(saved)
+  }
+
+  isDefaultLayout(layout) {
+    const base = defaultStageLayout(this.surface.adapter.version)
+    return (
+      Math.abs(layout.scale - base.scale) < 0.001 &&
+      Math.abs(layout.offsetX - base.offsetX) < 0.1 &&
+      Math.abs(layout.offsetY - base.offsetY) < 0.1
+    )
   }
 
   present(slot, plan, guideId, restartMotion, idle, localAction = null) {
@@ -437,7 +466,14 @@ export class StageActor {
   }
   applyLayout(value) {
     if (!this.surface?.model || !this.modelKey) return
-    this.surface.stageLayout = this.layouts.set(this.modelKey, value)
+    if (this.mobileLayouts) {
+      const key = this.mobileKey()
+      // 最近操作的角色排到末尾，达到本机镜头数量上限时优先淘汰更早的条目。
+      this.mobileLayouts.values.delete(key)
+      if (this.isDefaultLayout(value))
+        this.surface.stageLayout = defaultStageLayout(this.surface.adapter.version)
+      else this.surface.stageLayout = this.mobileLayouts.set(key, value)
+    } else this.surface.stageLayout = this.layouts.set(this.modelKey, value)
     this.surface.fit()
   }
   zoom(factor) {

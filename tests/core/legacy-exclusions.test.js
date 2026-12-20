@@ -219,10 +219,18 @@ test('只导入公共清单及角色引用，微小角色权重也硬链接，�
   expect(plan.transfer.hardlinkFiles).toBe(4)
   await finish(backend, plan.id)
   const completed = await backend.setup.readJob(plan.id)
+  expect(completed.refs).toEqual({})
+  expect((await backend.assets.state()).owners['setup:' + plan.id] ?? []).toEqual([])
+  const sources = JSON.parse(
+    await readFile(
+      path.join(roots.appDataRoot, 'setup', 'sources', completed.scan.identity + '.json'),
+      'utf8'
+    )
+  )
   for (const [key, file] of Object.entries(completed.files)) {
     if (file.entry) continue
     const source = await stat(path.join(root, file.name))
-    const destination = await stat(await backend.assets.localPath(completed.refs[key]))
+    const destination = await stat(await backend.assets.localPath(sources[key].ref))
     const linked = source.dev === destination.dev && source.ino === destination.ino
     expect(linked, file.name).toBe(file.mode === 'hardlink')
   }
@@ -326,4 +334,38 @@ test('清单显式声明只读权重，不用后缀判断，未列入的同目�
   expect(files).toHaveLength(2)
   expect(files.find((file) => file.name.endsWith('.safetensors')).hardlink).toBe(true)
   expect(files.find((file) => file.name.endsWith('.bin')).hardlink).toBe(false)
+})
+
+test('启动时交接旧任务，已完成的孤立副本可回收，暂停任务保留续传引用', async () => {
+  const { backend } = await fixture()
+  for (const status of ['succeeded', 'paused']) {
+    const id = 'legacy-' + status
+    const { asset } = await backend.assets.importAsset(
+      { kind: 'bytes', name: 'old.wav', mediaType: 'audio/wav', bytes: Buffer.from('old') },
+      'setup:' + id,
+      'audio'
+    )
+    const job = {
+      id,
+      kind: 'legacy',
+      status,
+      refs: { old: asset },
+      options: { include: {} },
+      files: {},
+      results: [],
+      completed: [],
+      warnings: [],
+      items: {}
+    }
+    await writeFile(backend.setup.jobFile(id), JSON.stringify(job))
+    await backend.setup.initialize()
+    const index = await backend.assets.state()
+    if (status === 'succeeded') {
+      expect(index.assets[asset.id]).toBeUndefined()
+      expect((await backend.setup.readJob(id)).refs).toEqual({})
+    } else {
+      expect(index.owners['setup:' + id]).toContain(asset.id)
+      expect((await backend.setup.readJob(id)).refs.old).toEqual(asset)
+    }
+  }
 })

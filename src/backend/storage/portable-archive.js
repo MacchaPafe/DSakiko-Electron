@@ -1,3 +1,4 @@
+import { isDelivery, isVoiceStyleKey } from '../../shared/reply-voice.js'
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 import { createHash } from 'node:crypto'
 import { uuid, requireValue, merge } from '../core/support.js'
@@ -160,6 +161,8 @@ function exportChat(original, includeAudio) {
             text: line.text,
             translation: line.translation ?? '',
             emotion: line.emotion ?? 'happiness',
+            ...(isDelivery(line.delivery) && { delivery: line.delivery }),
+            ...(isVoiceStyleKey(line.voiceStyle) && { voiceStyle: line.voiceStyle }),
             performance: line.performance,
             audio_path: includeAudio && line.audio ? ref('audio', line.audio.asset.id) : 'NO_AUDIO'
           })
@@ -305,6 +308,8 @@ function pythonFields(row) {
     'audio_path',
     'attachments',
     'emotion',
+    'delivery',
+    'voiceStyle',
     'performance'
   ])
     delete extra[key]
@@ -391,6 +396,12 @@ function importChat(entry, media, roles, warnings) {
     line.translation = row.translation || null
     line.performance ??= row.performance ?? { motion: 'auto', expression: 'auto' }
     if (!Object.hasOwn(line, 'emotion')) line.emotion = row.emotion ?? null
+    const delivery = line.delivery ?? row.delivery
+    if (isDelivery(delivery)) line.delivery = delivery
+    else delete line.delivery
+    const voiceStyle = line.voiceStyle ?? row.voiceStyle
+    if (isVoiceStyleKey(voiceStyle)) line.voiceStyle = voiceStyle
+    else delete line.voiceStyle
     if (changed || !line.spoken)
       line.spoken = {
         ...line.spoken,

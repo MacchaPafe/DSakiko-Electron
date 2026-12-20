@@ -75,7 +75,7 @@ function limiter() {
  * @param {object} options 监听设置、私有 TLS 身份及共用请求入口。
  * @returns {Promise<object>} 只有持久化成功后才能启用整组监听。
  */
-export async function bindDevices({ config, identity, handleRequest, upgrade, webRoot }) {
+export async function bindDevices({ hosts, port, tls, identity, handleRequest, upgrade, webRoot }) {
   const servers = []
   const sockets = new Set()
   const allow = limiter()
@@ -132,15 +132,9 @@ export async function bindDevices({ config, identity, handleRequest, upgrade, we
     return listener.address().port
   }
   try {
-    const hosts = config.single ? [...new Set(['127.0.0.1', config.address])] : ['0.0.0.0']
-    let { webPort, tlsPort } = config
-    for (const address of hosts) {
-      webPort = await bind(address, webPort, false)
-      tlsPort = await bind(address, tlsPort, true)
-    }
+    for (const address of hosts) port = await bind(address, port, tls)
     return {
-      webPort,
-      tlsPort,
+      port,
       close,
       activate() {
         active = true

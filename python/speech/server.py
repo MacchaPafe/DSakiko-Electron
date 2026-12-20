@@ -53,6 +53,13 @@ def resource_path(value: object, assets_root: Path) -> str:
     return str(path)
 
 
+def speech_speed(value: object) -> float:
+    """两档语速使用相同的数值约束。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise RequestError("invalid_request", "语速必须为有限正数")
+    return float(value)
+
+
 def request_from_json(body: Dict[str, object], assets_root: Path) -> SpeechRequest:
     """校验文件路径和语言，避免 HTTP 入口变成任意本机文件读取。"""
     voice = object_value(body.get("voice"))
@@ -64,9 +71,8 @@ def request_from_json(body: Dict[str, object], assets_root: Path) -> SpeechReque
     supported = {"zh", "ja", "en", "ko", "yue", "all_zh", "all_ja", "all_ko", "all_yue", "auto", "auto_yue"}
     if language not in supported or reference_language not in supported:
         raise RequestError("invalid_request", "不支持的合成语言")
-    speed_value = body.get("speed", DEFAULT_SPEECH_SPEED)
-    if isinstance(speed_value, bool) or not isinstance(speed_value, (int, float)) or not math.isfinite(speed_value) or speed_value <= 0:
-        raise RequestError("invalid_request", "语速必须为有限正数")
+    speed = speech_speed(body.get("speed", DEFAULT_SPEECH_SPEED))
+    v5_speed = speech_speed(body["v5_speed"]) if "v5_speed" in body else None
     text = text_value(body.get("text"))
     if len(text) > 5000:
         raise RequestError("invalid_request", "单条语音文本过长")
@@ -81,7 +87,16 @@ def request_from_json(body: Dict[str, object], assets_root: Path) -> SpeechReque
         if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(temperature) or temperature <= 0:
             raise RequestError("invalid_request", "temperature 必须为有限正数")
         sampling = SpeechSampling(integer_value(values.get("top_k"), 1), float(top_p), float(temperature), integer_value(values.get("seed"), -1), integer_value(values.get("sample_steps"), 1))
-    return SpeechRequest(text, language, VoiceProfile(paths[0], paths[1], paths[2], text_value(voice.get("reference_text")), reference_language), integer_value(body.get("priority")), float(speed_value), integer_value(body.get("sentence_pause_ms", DEFAULT_SPEECH_PAUSE_MS)), sampling)
+    return SpeechRequest(
+        text=text,
+        language=language,
+        voice=VoiceProfile(paths[0], paths[1], paths[2], text_value(voice.get("reference_text")), reference_language),
+        priority=integer_value(body.get("priority")),
+        speed=speed,
+        v5_speed=v5_speed,
+        sentence_pause_ms=integer_value(body.get("sentence_pause_ms", DEFAULT_SPEECH_PAUSE_MS)),
+        sampling=sampling,
+    )
 
 
 async def serve(args: argparse.Namespace) -> None:
@@ -94,7 +109,7 @@ async def serve(args: argparse.Namespace) -> None:
     architecture = text_value(startup["architecture"])
     device = text_value(startup["device"])
     precision = text_value(startup["precision"])
-    if device not in ("cpu", "cuda", "mps") or precision not in ("float32", "float16"):
+    if device not in ("auto", "cpu", "cuda", "mps") or precision not in ("float32", "float16"):
         raise ValueError("GPT-SoVITS 设备或精度无效")
     if precision == "float16" and device != "cuda":
         raise ValueError("仅 CUDA 语音运行环境支持 FP16。")

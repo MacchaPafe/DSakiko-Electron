@@ -223,3 +223,65 @@ test('舞台替换失效的模型地址，换装后不再接受旧模型重建',
   expect(client.assets.releaseAccess).toHaveBeenCalledWith('a')
   actor.dispose()
 })
+
+test('手机按剧场、演员、服装隔离站位，退出手机布局时还原桌面站位', async () => {
+  const { StageActor } = await import('../../src/renderer/src/features/home/stage-actor.js')
+  const { StageLayouts, defaultStageLayout } =
+    await import('../../src/renderer/src/performance/stage-layout.js')
+  const actor = new StageActor({}, () => {}, {})
+  actor.surface = { model: {}, adapter: { version: 'v3' }, fit() {} }
+  actor.modelKey = 'model'
+  actor.state.shownOutfitKey = 'same-package'
+  actor.mobileLayouts = new StageLayouts()
+  const desktop = { scale: 2, offsetX: 90, offsetY: 13 }
+  const local = { scale: 1.25, offsetX: 5, offsetY: 23 }
+  actor.frame('story-a/left/spring', desktop)
+  expect(actor.layout()).toEqual(defaultStageLayout('v3'))
+  actor.applyLayout(local)
+  expect(actor.hasMobileFrame()).toBe(true)
+  for (const scope of ['story-b/left/spring', 'story-a/right/spring', 'story-a/left/summer']) {
+    actor.frame(scope, desktop)
+    expect(actor.hasMobileFrame()).toBe(false)
+    expect(actor.layout()).toEqual(defaultStageLayout('v3'))
+  }
+  actor.frame('story-a/left/spring', desktop)
+  expect(actor.layout()).toEqual(local)
+  actor.mobileLayouts = null
+  actor.restoreLayout()
+  expect(actor.layout()).toEqual(desktop)
+})
+
+test('小剧场选取实际触点覆盖的网格，两者重叠时选最近的角色', async () => {
+  const { actorAt } = await import('../../src/renderer/src/mobile/stage-gestures.js')
+  function actor(left, visible) {
+    const coreModel = {
+      getDrawableCount: () => 1,
+      getDrawableDynamicFlagIsVisible: () => visible,
+      getDrawableOpacity: () => 1,
+      getDrawableVertices: () => [-40, -40, 40, -40, 0, 40],
+      getDrawableVertexIndices: () => [0, 1, 2]
+    }
+    return {
+      modelKey: 'm',
+      surface: {
+        app: { screen: { width: 200, height: 100 } },
+        bounds: { left: 0, top: 0, width: 100, height: 100 },
+        model: {
+          scale: { x: 1 },
+          toLocal: ({ x, y }) => ({ x: x - left, y }),
+          toModelPosition: ({ x, y }) => ({ x: x - left, y }),
+          internalModel: { coreModel, originalWidth: 100, originalHeight: 100, pixelsPerUnit: 1 }
+        }
+      }
+    }
+  }
+  const stage = {
+    element: { getBoundingClientRect: () => ({ left: 10, top: 0, width: 100, height: 50 }) },
+    actors: [actor(0, false), actor(14, true)]
+  }
+  const point = { x: 35, y: 25 }
+  expect(actorAt(stage, point)).toBe(stage.actors[1])
+  stage.actors[0] = actor(0, true)
+  expect(actorAt(stage, point)).toBe(stage.actors[0])
+  expect(actorAt(stage, { x: 108, y: 42 })).toBeUndefined()
+})

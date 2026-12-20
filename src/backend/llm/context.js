@@ -59,6 +59,8 @@ export function dialogueProjection(lines, context) {
     text: line.text,
     translation: line.translation,
     emotion: line.emotion,
+    ...(line.delivery && { delivery: line.delivery }),
+    ...(line.voiceStyle && { voiceStyle: line.voiceStyle }),
     ...(line.performance &&
     (line.performance.motion !== 'auto' || line.performance.expression !== 'auto')
       ? { performance: copy(line.performance) }

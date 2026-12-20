@@ -54,7 +54,7 @@ export class HomeFlow {
     client,
     {
       storage = optionalPlatform()?.preferences.backend,
-      draftStorage = optionalPlatform()?.session,
+      draftStorage = optionalPlatform()?.drafts ?? optionalPlatform()?.session,
       randomId = () => randomUuid()
     } = {}
   ) {
@@ -316,7 +316,29 @@ export class HomeFlow {
       } catch {
         /* 禁用存储不影响编辑。 */
       }
+      const storage = optionalPlatform()?.drafts
+      const fileKey = () => DRAFT_PREFIX + (input.chatId ? 'chat:' + input.chatId : key) + '.files'
+      if (storage) {
+        try {
+          const files = JSON.parse(storage.getItem(fileKey()) ?? '[]')
+          if (Array.isArray(files))
+            for (const name of files)
+              input.attachments.items.push({ id: this.randomId(), name, state: 'missing' })
+        } catch {
+          /* 不可用的本机记录不影响编辑。 */
+        }
+      }
       input.attachments.subscribe(() => {
+        if (storage && !this.closed) {
+          try {
+            const names = input.attachments.items.map((file) => file.name)
+            if (!input.pending) optionalPlatform()?.offline?.history.edited(key, null)
+            if (names.length) storage.setItem(fileKey(), JSON.stringify(names))
+            else storage.removeItem(fileKey())
+          } catch {
+            /* 禁用存储时保留内存中的附件。 */
+          }
+        }
         if (this.inputs.get(inputKey(this.state.target)) === input) this.update({})
       })
       this.inputs.set(key, input)
@@ -514,6 +536,15 @@ export class HomeFlow {
         : !fromSubscription)
     )
       return
+    if (
+      current?.activeTurnId &&
+      current.runtimeId === snapshot.runtimeId &&
+      snapshot.activeTurnId !== current.activeTurnId &&
+      snapshot.executions?.some(
+        (run) => run.turnId === current.activeTurnId && run.state === 'finished'
+      )
+    )
+      optionalPlatform()?.alerts?.completed()
     this.recoverMissingEdits(snapshot.chat.id, snapshot.chat.turns)
     this.update({ snapshot, restoredStage: null, recoveredDrafts: this.recoveryList() })
   }
@@ -616,7 +647,28 @@ export class HomeFlow {
       }
     )
   }
+  /** @returns {boolean} 附件租约、重试身份和未提交的编辑依赖当前页面，不能只恢复正文。 */
+  canReleaseWindow() {
+    if (this.closed || this.state.loading || this.activeEdits.size || this.recoveries.size)
+      return false
+    for (const [key, input] of this.inputs) {
+      if (
+        input.pending ||
+        input.intent ||
+        input.background ||
+        input.outfit ||
+        input.attachments.items.length ||
+        input.savingModel ||
+        input.savingReplyVoice
+      )
+        return false
+      if (input.text && this.draftStorage?.getItem(DRAFT_PREFIX + key) !== input.text) return false
+    }
+    return true
+  }
+
   setDraft = (text) => {
+    optionalPlatform()?.offline?.history.edited(inputKey(this.state.target), text)
     this.input().text = text
     this.saveText(inputKey(this.state.target), text)
     this.update({ draft: text })
@@ -863,6 +915,7 @@ export class HomeFlow {
         requestId: this.randomId()
       }
     const intent = input.intent
+    const ledger = optionalPlatform()?.offline?.history
     input.pending = true
     this.update({ sending: true, problem: null, ...this.pendingState() })
     try {
@@ -877,6 +930,7 @@ export class HomeFlow {
           intent.model && !modelExists(this.state.connections, chatGeneration)
             ? { ...options, generation: intent.model }
             : options
+        if (ledger) await ledger.record(key, chatId, intent, draft, turnOptions, submission)
         await this.client.conversations.createTurn(chatId, submission, turnOptions, expectedHistory)
       } else {
         const settings = {}
@@ -891,19 +945,23 @@ export class HomeFlow {
             [target.characterId]: { formId, modelOverrides: intent.overrides }
           }
         }
+        const chatOptions = {
+          title: (text.trim() || files[0]?.name || '新对话').slice(0, 40),
+          characterIds: [target.characterId],
+          mode: 'single-character',
+          ...(intent.userPersonaId ? { userPersonaId: intent.userPersonaId } : {}),
+          ...(Object.keys(settings).length ? { settings } : {})
+        }
+        if (ledger)
+          await ledger.record(key, chatId, intent, draft, options, submission, chatOptions)
         const result = await this.client.conversations.createChatWithTurn(
-          {
-            title: (text.trim() || files[0]?.name || '新对话').slice(0, 40),
-            characterIds: [target.characterId],
-            mode: 'single-character',
-            ...(intent.userPersonaId ? { userPersonaId: intent.userPersonaId } : {}),
-            ...(Object.keys(settings).length ? { settings } : {})
-          },
+          chatOptions,
           submission,
           options
         )
         chatId = result.chatId
       }
+      ledger?.finish(intent.requestId)
       for (const file of files) input.attachments.remove(file)
       if (!target.chatId) {
         this.clearBackground(input)
@@ -938,12 +996,17 @@ export class HomeFlow {
         this.rememberOther({ ...target, chatId })
       await this.refreshChats()
     } catch (error) {
+      if (ledger) {
+        ledger.settle(intent.requestId)
+        void ledger.check()
+      }
       if (error.code === 'history_changed') {
         input.intent = null
         this.acceptConflict(error)
       }
       if (inputKey(this.state.target) === key) this.update({ problem: error.message })
     } finally {
+      ledger?.settle(intent.requestId)
       input.pending = false
       const pending = this.pendingState()
       if (this.input() === input) this.update({ sending: false, draft: input.text, ...pending })
@@ -986,6 +1049,10 @@ export class HomeFlow {
     const next = available ?? chats.filter((c) => !deleted.has(c.id))
     ++this.chatListEpoch
     for (const id of deleted) {
+      optionalPlatform()?.offline?.history.archive(
+        'chat:' + id,
+        chats.find((c) => c.id === id)?.title
+      )
       this.recoverMissingEdits(id, [])
       const input = this.inputs.get('chat:' + id)
       this.inputs.delete('chat:' + id)

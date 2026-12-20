@@ -62,3 +62,61 @@ node scripts/release/cleanup.mjs --dispatch --apply --abandon 123456789-1
 ```
 
 `--abandon` 提前作废一个未开始发布的候选。只传 `--dispatch --abandon` 可以先看影响范围，执行时仍会保护线上或其他候选共用的对象。
+
+## Android 整包更新
+
+Android 和桌面共享仓库，各自有版本、候选、发布记录和更新索引。内测使用 `0.2.0-beta.1` 等版本。下面的准备只需做一次。如果已有用于分发的密钥，应沿用原件。
+
+### 首次准备签名
+
+在可信的本地机器上，从仓库根目录运行。使用 JDK 21 和 Node.js，已配置外置环境的 Mac 可以在命令前加 `dsakiko-android`。脚本只在仓库外新建目录，不联网，不打印密码，也不会覆盖已有目录。
+
+```sh
+keys="$HOME/.dsakiko-android-signing"
+node scripts/release/android-keys.mjs "$keys"
+```
+
+目录中有以下四个文件。
+
+| 文件          | 用途                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------ |
+| `release.p12` | APK 签名库，别名 `dsakiko`。后续版本沿用同一签名身份。                                     |
+| `password`    | 签名库和该别名使用的随机口令。                                                             |
+| `index.pem`   | 独立的更新索引签名私钥。已经安装的 APK 持有对应公钥。                                      |
+| `public.env`  | 证书指纹 `ANDROID_SIGNER_SHA256` 和索引公钥 `ANDROID_INDEX_PUBLIC_KEY`，供构建和发布校验。 |
+
+**先加密备份整个目录，并确认能恢复。** 私钥和口令文件可直接读取，应保存在只有本人可访问的加密存储中。避免放在仓库、公开网盘或临时开发卷。丢失 APK 签名身份会影响已有用户的覆盖安装。索引私钥丢失也会影响旧版内置更新。参见 [Android 应用签名](https://developer.android.com/studio/publish/app-signing)。
+
+Android 与桌面端一样，使用仓库级 Actions Secrets。无需创建 GitHub Environment。Android 候选工作流仅允许在默认分支手动运行，签名密钥分别传给 APK 构建和索引签名步骤。发布、回收任务均不读取签名私钥。
+
+分支条件只约束这份工作流。拥有仓库写入权限的协作者可以通过其他工作流使用仓库密钥，应限制写入权限并审查工作流与构建脚本的变更。参见 [GitHub Actions 安全使用指南](https://docs.github.com/en/actions/reference/security/secure-use)。
+
+以下操作会写入 GitHub 配置，执行前确认仓库和备份。可以使用已登录的 GitHub CLI，或在 Settings → Secrets and variables → Actions 中设置相同的两个仓库变量与五个仓库密钥。使用 PKCS12 时两项口令取自同一个文件。不要把私钥或口令放进参数、聊天、更新日志或构建产物。
+
+```sh
+keys="$HOME/.dsakiko-android-signing"
+repo=MacchaPafe/DSakiko-Electron
+gh variable set -R "$repo" -f "$keys/public.env"
+base64 < "$keys/release.p12" | tr -d '\r\n' | gh secret set ANDROID_SIGNING_BASE64 -R "$repo"
+gh secret set ANDROID_STORE_PASSWORD -R "$repo" < "$keys/password"
+gh secret set ANDROID_KEY_PASSWORD -R "$repo" < "$keys/password"
+gh secret set ANDROID_KEY_ALIAS -R "$repo" --body dsakiko
+gh secret set ANDROID_INDEX_PRIVATE_KEY -R "$repo" < "$keys/index.pem"
+```
+
+R2 沿用仓库变量 `R2_ENDPOINT`、`R2_BUCKET` 和仓库密钥 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。确认 `updates.dsakiko.com/android/` 对应该存储桶的 `android/`，更新索引不得被强制缓存。发布任务可选用已有的 `DSAKIKO_RELEASE_TAG_TOKEN`，遇到历史标签权限问题按上文处理。
+
+### 构建与实机验收
+
+1. 将工作流和对应源码合入默认分支。可在 `docs/release-notes/android/<版本号>.md` 写更新说明，正文上限 32000 字节。手机按纯文本显示，宜使用简短段落。缺省时应用不显示说明，GitHub 自动生成发布说明。
+2. 手动运行 [Android · 构建发布候选](../.github/workflows/android-build-candidate.yml)，填写版本。只验证构建或安装时勾选「仅供冒烟测试」。每次预留新的 `versionCode`，包含放弃的尝试。工作流注入版本名与版本码，本地开发默认值仍来自 [version.properties](../android/version.properties)。
+3. 在运行摘要中核对提交、候选编号、版本码和摘要。候选上传到 `android/candidates/<run_id>-<run_attempt>/`，保留 30 天。Actions 也保存独立下载产物。**候选不会推送到普通渠道，知道地址的人可以下载。** 签名包只供受信任的验收者使用。
+4. 首次验收可以先用 `0.2.0-beta.1` 构建一个冒烟包，手动安装到手机。再用同版本构建普通候选，版本码会更高。两次都使用同一套正式密钥。包名为 `org.dsakiko.android`，与 `.debug` 分开安装和保存数据。
+5. 在手机「设置 → 应用」连续点击 Android 版本五次，选择「扫码检查候选」。未连接电脑时也可以打开「其他连接方式 → 应用更新」。扫描运行摘要的二维码或选取二维码截图。核对编号和版本码，下载后手动确认安装。检查取消安装、默认安装器、升级后的配对、草稿和离线资源。测试后可退出本机开发者模式。
+6. 扫码只接受编号，固定从候选目录加载签名索引和 APK，无 GitHub 回退。普通检查仍使用 Beta 或稳定渠道，先访问 CDN，再回退 GitHub。下载后核对摘要、包名、版本与签名身份。安装通过 ACTION_VIEW 交给默认安装器，不预查安装授权。「安装遇到问题？」可手动打开来源设置、另存或重新下载。
+
+### 发布、重试与回收
+
+- 验收通过后才运行 [Android · 发布已验收候选](../.github/workflows/android-publish-candidate.yml)，只填完整候选编号。工作流核对构建来源和签名快照，使用同一个 APK，创建 `android-v<版本>` 标签与 GitHub 草稿。回读附件校验后公开，保留桌面端 Latest。Beta 只更新 `android/beta/index.json`，稳定版同时更新 `android/stable/index.json`。先写共享的 `update-index` 分支，再刷新 R2 索引。
+- 发布中断时查看 `android/published.json`。存在 `pending` 时只重试该编号，原候选受回收保护。已发布的同一候选可安全重试。若校验发现同名不同内容、降级或错误标签，应先查明原因，勿覆盖线上文件。永久保留 `android/version-codes/` 的编号记录。
+- [Android · 清理过期候选](../.github/workflows/android-cleanup.yml) 每天北京时间 03:47 自动运行。手动运行默认预览，勾选后才删除。只清理整组已超过 30 天且没有待恢复发布的 Android 候选，保留已发布 APK、发布记录、版本码和桌面端资源。

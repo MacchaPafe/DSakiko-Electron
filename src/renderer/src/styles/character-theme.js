@@ -297,6 +297,8 @@ function surfacePalette(seed, adaptive) {
   const light = deriveCharacterTheme(seed)
   if (!light || !adaptive) return light
   const dark = deriveCharacterTheme(seed, 'dark')
+  if (globalThis.document?.documentElement?.hasAttribute?.('data-legacy-dark')) return dark
+  if (globalThis.document?.documentElement?.hasAttribute?.('data-legacy-light')) return light
   const result = { ...light }
   for (const key of ['primary', 'primaryForeground', 'soft', 'border']) {
     result[key] = 'light-dark(' + light[key] + ', ' + dark[key] + ')'

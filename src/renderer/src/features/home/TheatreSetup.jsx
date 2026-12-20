@@ -372,6 +372,7 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
  * @returns {import('react').ReactElement} 毛玻璃材质的小剧场底部控制栏。
  */
 export function TheatreActions({
+  offline = false,
   story = false,
   snapshot,
   sending,
@@ -424,7 +425,7 @@ export function TheatreActions({
             variant="ghost"
             className="theatre-action-btn"
             hidden={story}
-            disabled={active || sending}
+            disabled={offline || active || sending}
             onClick={configure}
           >
             <SlidersHorizontal size={14} aria-hidden="true" />
@@ -455,7 +456,7 @@ export function TheatreActions({
         <div className="theatre-actions-trailing">
           {!story && modelControl}
           {active ? (
-            <Button size="sm" onClick={stop}>
+            <Button size="sm" disabled={offline} onClick={stop}>
               <Square size={14} aria-hidden="true" />
               停止本场
             </Button>

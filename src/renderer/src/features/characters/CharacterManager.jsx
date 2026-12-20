@@ -38,6 +38,7 @@ function keepNameInput(saved, submitted) {
 
 /** @param {object} props 角色目录、主页导航和资源服务。 @returns {import('react').ReactElement} 单层浮窗中的角色管理页面。 */
 export function CharacterManager({
+  OfflineStorage,
   client,
   roles,
   initialId,
@@ -1252,6 +1253,7 @@ export function CharacterManager({
                         </section>
 
                         <ReplyVoice
+                          characterId={base?.id}
                           key={formId}
                           client={client}
                           form={form}
@@ -1266,6 +1268,9 @@ export function CharacterManager({
                   </div>
                 </div>
 
+                {mobile && !isNew && OfflineStorage && (
+                  <OfflineStorage key={base.id} roleId={base.id} />
+                )}
                 {!isNew && (
                   <section className="role-card role-danger-zone">
                     <div className="role-row">

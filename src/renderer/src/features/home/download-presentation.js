@@ -30,6 +30,8 @@ function describeProgress(job, media) {
 
 const downloadSources = {
   'gsv-huggingface': 'Hugging Face',
+  'gsv-turbo': 'ModelScope',
+  'gsv-turbo-huggingface': 'Hugging Face',
   'voices-r2': 'R2',
   voices: 'ModelScope',
   gsv: 'ModelScope',
@@ -82,7 +84,7 @@ export function describeDownload(job) {
     selectable:
       background ||
       (outfit && job.item.version === 'v3') ||
-      ['gsv', 'gsv-huggingface'].includes(source),
+      ['gsv', 'gsv-huggingface', 'gsv-turbo', 'gsv-turbo-huggingface'].includes(source),
     sourceLabel: downloadSources[source]
   }
 }

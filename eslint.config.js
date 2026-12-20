@@ -14,6 +14,7 @@ export default [
       '.scratch/**',
       '.runtime-build/**',
       'out/**',
+      'android/**/build/**',
       'dist/**',
       'test-results/**',
       'coverage/**',

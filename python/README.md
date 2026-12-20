@@ -44,6 +44,6 @@ pnpm install --frozen-lockfile
 python3 -m unittest discover -s python/tests -v
 ```
 
-测试无需第三方推理包，覆盖调度器状态、预算和 HTTP 协议，使用临时数据目录，不修改角色资源。旧 `verify-speech.mjs` 依赖原型角色发现逻辑，已随旧业务后端移除。新的 Node 语音适配回归位于 `tests/core/infrastructure.test.js`，不加载真实权重，不能替代真实推理验收。
+基础测试无需第三方推理包，覆盖调度器状态、预算和 HTTP 协议，使用临时数据目录，不修改角色资源。缺少 PyTorch 等依赖时会跳过对应的推理测试。要检查模型加载、Turbo 分段和调度器导入，请用上面的语音运行环境执行同一命令。真实模型验收还需要通过 `DSAKIKO_TEST_SPEECH_CONFIG` 指定测试清单。旧 `verify-speech.mjs` 依赖原型角色发现逻辑，已随旧业务后端移除。新的 Node 语音适配回归位于 `tests/core/infrastructure.test.js`，不加载真实权重，不能替代真实推理验收。
 
 接口设计仍见 [调度接口](speech/README.md)。`speech/interface.py` 保留为设计审查文件，实际入口是 `server.py`；Node 的 `backend/speech/python-transport.js` 负责协议转换、控制和持久音频交接，`backend/speech/interface.js` 统一轮询与等待取消，不维护第二份调度队列。

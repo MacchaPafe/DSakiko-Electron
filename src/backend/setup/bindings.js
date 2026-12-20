@@ -20,6 +20,8 @@ const sharedFiles = {
   'G2PWModel/char_bopomofo_dict.json': ['g2pw', 'characterBopomofo']
 }
 const versionFiles = {
+  'gsv-v5-pretrained/s2Gv5turbo.pth': ['v5turbo', 'baseSovits'],
+  'gsv-v5-pretrained/vocoder.pth': ['v5turbo', 'vocoder'],
   'gsv-v4-pretrained/s2Gv4.pth': ['v4', 'baseSovits'],
   'gsv-v4-pretrained/vocoder.pth': ['v4', 'vocoder'],
   'v2Pro/s2Gv2ProPlus.pth': ['v2ProPlus', 'baseSovits'],
@@ -46,6 +48,8 @@ export async function bindGsv(settings, refs) {
         resources.versions[version].speakerEncoder = ref
       }
   }
+  // v1、v2 自带声学权重，具备公共前端后即可由多架构 worker 选择。
+  if (Object.keys(resources.shared).length) Object.assign(resources.versions, { v1: {}, v2: {} })
   const current = await settings.get()
   await settings.set(
     'speechStartup.gptSovits.resources',

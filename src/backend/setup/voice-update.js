@@ -1,7 +1,9 @@
 import { fingerprint, requireValue } from '../core/support.js'
 import {
   configuredVoice,
+  deliveryNames,
   emotionNames,
+  isVoiceStyleKey,
   missingVoiceMaterials,
   setReplyVoice
 } from '../../shared/reply-voice.js'
@@ -11,7 +13,17 @@ function parts(voice) {
     gptWeights: voice?.gptWeights,
     sovitsWeights: voice?.sovitsWeights,
     defaultReference: voice?.defaultReference,
-    ...voice?.emotions
+    ...voice?.emotions,
+    // 声线说明、默认音频和逐语气材料配套更新，避免只更新说明后指向旧录音。
+    ...Object.fromEntries(
+      Object.entries(voice?.voiceStyles ?? {}).map(([key, style]) => ['style:' + key, style])
+    ),
+    ...Object.fromEntries(
+      Object.entries(voice?.deliveries ?? {}).map(([key, reference]) => [
+        'delivery:' + key,
+        reference
+      ])
+    )
   }
 }
 
@@ -28,14 +40,34 @@ const names = {
   gptWeights: 'GPT 模型',
   sovitsWeights: 'SoVITS 模型',
   defaultReference: '默认参考',
-  ...emotionNames
+  ...emotionNames,
+  ...Object.fromEntries(
+    Object.entries(deliveryNames).map(([key, name]) => ['delivery:' + key, name + '语气'])
+  )
 }
 
 /** @param {object} form 当前形态。 @param {object} incoming 新包材料。 @param {object} baseline 上次包内各项的指纹。 @returns {object[]} 有变化的更新项及默认选择。 */
 export function voiceChanges(form, incoming, baseline, assetName = (asset) => asset.id) {
-  function describe(material) {
+  function describe(material, other) {
     if (!material) return '未配置'
     if (material.id) return assetName(material)
+    if (material.defaultReference) {
+      const count = Object.keys(material.deliveries ?? {}).length
+      const info = [material.name, '默认参考及 ' + count + ' 种语气']
+      if (other) {
+        const changed = Object.entries(deliveryNames)
+          .filter(
+            ([tag]) =>
+              fingerprint(material.deliveries?.[tag] ?? null) !==
+              fingerprint(other.deliveries?.[tag] ?? null)
+          )
+          .map(([, label]) => label)
+        if (fingerprint(material.defaultReference) !== fingerprint(other.defaultReference))
+          changed.unshift('默认')
+        if (changed.length) info.push('涉及' + changed.join('、'))
+      }
+      return [...info, material.description].join(' · ')
+    }
     return (
       [material.audio && assetName(material.audio), material.text, material.language]
         .filter(Boolean)
@@ -51,12 +83,12 @@ export function voiceChanges(form, incoming, baseline, assetName = (asset) => as
     const modified = baseline[key] ? baseline[key] !== before : Boolean(current[key])
     changes.push({
       key,
-      label: names[key] ?? key,
+      label: names[key] ?? '声线 · ' + (next[key] ?? current[key])?.name,
       before,
       modified,
       removed: !next[key],
-      currentMaterial: describe(current[key]),
-      newMaterial: describe(next[key])
+      currentMaterial: describe(current[key], next[key]),
+      newMaterial: describe(next[key], current[key])
     })
   }
   return changes
@@ -70,11 +102,29 @@ export function applyVoiceChanges(form, incoming, choices, packageId) {
   const next = parts(incoming)
   let changed = false
   for (const { key, before } of choices) {
-    requireValue(Object.hasOwn(names, key), 'invalid_voice_selection')
+    const styleKey =
+      typeof key === 'string' && key.startsWith('style:') && key.slice('style:'.length)
+    requireValue(
+      Object.hasOwn(names, key) ||
+        (isVoiceStyleKey(styleKey) && (Object.hasOwn(next, key) || Object.hasOwn(current, key))),
+      'invalid_voice_selection'
+    )
     if (fingerprint(current[key] ?? null) !== before) continue
-    const group = Object.hasOwn(emotionNames, key) ? materials.emotions : materials
-    if (next[key]) group[key] = structuredClone(next[key])
-    else delete group[key]
+    let group = materials
+    let field = key
+    if (Object.hasOwn(emotionNames, key)) group = materials.emotions
+    if (styleKey) {
+      materials.voiceStyles ??= {}
+      group = materials.voiceStyles
+      field = styleKey
+    }
+    if (key.startsWith('delivery:')) {
+      materials.deliveries ??= {}
+      group = materials.deliveries
+      field = key.slice('delivery:'.length)
+    }
+    if (next[key]) group[field] = structuredClone(next[key])
+    else delete group[field]
     changed = true
   }
   const enabled = form.replyVoiceEnabled ?? Boolean(form.voice || (!form.voiceExplicit && changed))

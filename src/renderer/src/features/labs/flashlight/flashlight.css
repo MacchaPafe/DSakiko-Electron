@@ -1,0 +1,85 @@
+.torch-layer,
+.torch-points {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.torch-layer {
+  --beam-color: 175 219 255;
+  background: radial-gradient(
+    circle var(--beam-radius) at var(--beam-x) var(--beam-y),
+    rgb(var(--beam-color) / 8%),
+    rgb(var(--beam-color) / 4%) 40%,
+    rgb(21 29 56 / 22%) 64%,
+    rgb(9 13 32 / 64%) 95%,
+    rgb(8 12 29 / 71%) 125%
+  );
+}
+.torch-layer[data-tone='warm'] {
+  --beam-color: 255 198 109;
+}
+.torch-markers {
+  display: none;
+}
+.torch-points[data-points] .torch-markers {
+  display: block;
+}
+.torch-markers i {
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid white;
+  border-radius: 50%;
+  background: #098b93;
+  box-shadow:
+    0 0 0 1px #12304f99,
+    0 1px 5px #00183373;
+}
+.torch-markers [data-point='chin'] {
+  background: #e77c35;
+}
+.torch-tools {
+  pointer-events: auto;
+  app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  margin: 0 auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--glass-toolbar);
+  color: var(--foreground);
+  box-shadow: 0 4px 18px #09153022;
+  backdrop-filter: blur(16px);
+  font-size: 12px;
+}
+.torch-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 9px;
+  min-height: 30px;
+  border-radius: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.torch-tools button:hover {
+  background: var(--secondary);
+}
+.torch-tools button[aria-pressed='true'] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.torch-tools input {
+  width: clamp(56px, 9cqw, 104px);
+  margin: 0 7px;
+  accent-color: var(--primary);
+  cursor: ew-resize;
+}

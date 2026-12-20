@@ -196,6 +196,7 @@ test('正式 Speech 接口转换请求，并发查询同一任务只导入一次
     language: 'Chinese',
     priority: 1,
     speed: 1.2,
+    v5Speed: 0.95,
     sentencePauseMs: 400,
     pronunciationOverrides: [{ text: '祥子', reading: '小祥' }],
     voice: {
@@ -212,6 +213,7 @@ test('正式 Speech 接口转换请求，并发查询同一任务只导入一次
     text: '小祥你好',
     language: 'zh',
     speed: 1.2,
+    v5_speed: 0.95,
     sentence_pause_ms: 400,
     voice: { gpt_weights_path: '/managed/gpt', reference_language: 'ja' },
     sampling: { top_k: 15, top_p: 0.9, temperature: 0.7, seed: 42, sample_steps: 32 }

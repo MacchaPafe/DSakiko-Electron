@@ -78,10 +78,13 @@ class ResourceManifestTests(unittest.TestCase):
             self.assertNotEqual(Path(resources.bert.config).parent, Path(resources.bert.weights).parent)
             with self.assertRaisesRegex(ValueError, "vocoder"):
                 GptSovitsResources.parse(manifest, "v4")
+            with self.assertRaisesRegex(ValueError, "vocoder"):
+                GptSovitsResources.parse(manifest, "v5turbo")
             with self.assertRaisesRegex(ValueError, "speakerEncoder"):
                 GptSovitsResources.parse(manifest, "v2ProPlus")
             manifest["vocoder"] = resources.bert.weights
             self.assertEqual(GptSovitsResources.parse(manifest, "v4").vocoder, resources.bert.weights)
+            self.assertEqual(GptSovitsResources.parse(manifest, "v5turbo").vocoder, resources.bert.weights)
             with self.assertRaisesRegex(ValueError, "base_sovits"):
                 resources.require("base_sovits")
 

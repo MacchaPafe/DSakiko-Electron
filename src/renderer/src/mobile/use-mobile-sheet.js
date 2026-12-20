@@ -22,6 +22,7 @@ export function useMobileSheet({
   line,
   chatId,
   tab,
+  toolsOpen,
   suspended
 }) {
   const [snap, setSnap] = useState(() => (active ? initial() : null))
@@ -58,19 +59,24 @@ export function useMobileSheet({
     const root = stageElement.current
     const bottom = root.querySelector('.home-bottom')
     const panel = root.querySelector('.history-panel')
+    const canvas = root.querySelector('.home-canvas')
+    const grip = root.querySelector('.mobile-grip')
+    const toolbar = root.querySelector('.stage-toolbar')
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-    let flight, frame, stops
+    let flight, frame, stops, dimensions, lastProgress
     function render(height) {
       const [low, half, high] = stops
       const h = Math.max(low, Math.min(high, height))
       position.current = h
       const p = Math.min(1, (h - low) / Math.max(1, half - low))
       const extra = half === high ? p : Math.max(0, (h - half) / (high - half))
-      root.style.setProperty('--sheet-height', h + 'px')
-      root.style.setProperty('--sheet-progress', String(p))
-      root.style.setProperty('--sheet-full', String(extra))
-      root.style.setProperty('--camera-scale', String(1 - p * (high < 570 ? 0.29 : 0.16)))
+      // 高频变量只交给使用它们的元素，避免整棵消息列表逐帧继承新的镜头参数。
+      grip?.style.setProperty('--sheet-height', h + 'px')
+      toolbar?.style.setProperty('--sheet-height', h + 'px')
+      if (lastProgress !== p)
+        canvas.style.setProperty('--camera-scale', String(1 - p * (high < 570 ? 0.29 : 0.16)))
       if (panel) {
+        panel.style.setProperty('--sheet-full', String(extra))
         // 先按半屏排版，裁切显露底板。跨过半屏后才增加阅读区域高度。
         panel.style.height = Math.max(half, h) + 'px'
         panel.style.clipPath =
@@ -82,14 +88,19 @@ export function useMobileSheet({
           (1 - extra) * 20 +
           'px 0 0)'
         panel.style.opacity = String(Math.min(1, p * 2))
-        flight?.render(p)
+        if (lastProgress !== p) flight?.render(p)
       }
+      lastProgress = p
       stage.current?.setObscured(!tracking && !suspended && h === high && target !== 0)
     }
     function measure() {
+      const height = root.clientHeight
+      const next = [height, root.clientWidth, bottom.offsetHeight, composer?.offsetHeight].join('/')
+      if (next === dimensions) return
+      dimensions = next
       cancelAnimationFrame(frame)
       flight?.clear()
-      const height = root.clientHeight
+      lastProgress = undefined
       // 输入法本身会逐帧改变可见高度。沿用当前档位立即重排，避免反复从旧高度启动回弹。
       const resizing = viewportHeight.current !== height
       viewportHeight.current = height
@@ -111,10 +122,16 @@ export function useMobileSheet({
       }
       const end = stops[target]
       const from = position.current ?? end
-      const begin = performance.now()
+      let previous
+      let elapsed = 0
+      const released = wasDragged.current && !stops.includes(from)
       function tick(now) {
-        const t = Math.max(0, Math.min(1, (now - begin) / 280))
-        render(t === 1 ? end : from + (end - from) * (1 - (1 - t) ** 3))
+        // 记录首次绘制偶尔跨过多帧，避免一次追赶过长的距离。拖动本身直接跟手。
+        if (previous !== undefined) elapsed += Math.min(32, now - previous)
+        previous = now
+        const t = Math.min(1, elapsed / 280)
+        const eased = released ? 1 - (1 - t) ** 3 : t * t * (3 - 2 * t)
+        render(t === 1 ? end : from + (end - from) * eased)
         if (t < 1) frame = requestAnimationFrame(tick)
         else if (!target) setRetained(false)
       }
@@ -124,26 +141,34 @@ export function useMobileSheet({
       }
       if (resizing || !present || reduced || from === end || (target === 0 && from <= low)) {
         render(end)
-        if (!target) setRetained(false)
-      } else tick(begin)
+        // 点按松手后 click 才会选定档位，保留刚排版好的列表到下一帧。
+        if (!target && present) frame = requestAnimationFrame(() => setRetained(false))
+      } else {
+        render(from)
+        frame = requestAnimationFrame(tick)
+      }
     }
     motion.current = {
-      render,
+      dragTo(height) {
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => render(height))
+      },
       get stops() {
         return stops
       }
     }
+    const composer = root.querySelector('.home-composer-group')
     measure()
-    // 首次回调时小剧场的操作栏可能刚挂载，必须按实际高度再测量。
     const observer = new ResizeObserver(measure)
     observer.observe(root)
     observer.observe(bottom)
-    const composer = root.querySelector('.home-composer-group')
     if (composer) observer.observe(composer)
     return () => {
       observer.disconnect()
       cancelAnimationFrame(frame)
       flight?.clear()
+      canvas.style.removeProperty('--camera-scale')
+      toolbar?.style.removeProperty('--sheet-height')
       panel?.style.removeProperty('clip-path')
       motion.current = null
     }
@@ -157,6 +182,7 @@ export function useMobileSheet({
     tab,
     line,
     chatId,
+    toolsOpen,
     target,
     suspended
   ])
@@ -179,16 +205,18 @@ export function useMobileSheet({
       id: event.pointerId
     }
     event.currentTarget.setPointerCapture(event.pointerId)
+    // 趁手指刚按住把手就准备列表，第一段拖动无需等待消息和头像挂载。
+    if (!snap) setTracking(true)
   }
   function move(event) {
     const start = drag.current
     if (!start || start.id !== event.pointerId) return
     const delta = start.y - event.clientY
     if (Math.abs(delta) < 5 && !wasDragged.current) return
+    if (!wasDragged.current && snap) setTracking(true)
     wasDragged.current = true
     start.height = start.origin + delta
-    setTracking(true)
-    motion.current?.render(start.height)
+    motion.current?.dragTo(start.height)
   }
   function finish(event) {
     const start = drag.current

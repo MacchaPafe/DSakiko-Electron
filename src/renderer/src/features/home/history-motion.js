@@ -41,8 +41,15 @@ function measureFlight(panel, source, key) {
   const y = to.top + 8 - anchor.top - (from.top - anchor.top) * scale
   const list = panel.querySelector('.history-scroll')
   const top = list.scrollTop
+  // 只在滚动事件中核对落点，避免逐帧在写入面板样式后强制同步排版。
+  let moved = false
+  function checkScroll() {
+    moved = Math.abs(list.scrollTop - top) > 2
+  }
+  list.addEventListener('scroll', checkScroll)
   line.dataset.landing = 'true'
   const clear = () => {
+    list.removeEventListener('scroll', checkScroll)
     delete line.dataset.landing
     line.style.removeProperty('opacity')
     source.style.removeProperty('transform')
@@ -51,8 +58,7 @@ function measureFlight(panel, source, key) {
   return {
     clear,
     render(p) {
-      if (!line.isConnected || source.dataset.lineKey !== key || Math.abs(list.scrollTop - top) > 2)
-        return false
+      if (!line.isConnected || source.dataset.lineKey !== key || moved) return false
       const travel = clamp(p / landing)
       const t = 1 - (1 - travel) ** 1.5
       // 面板逐渐接替台词的深色衬底，浅色主题下避免带着黑影落入气泡。
@@ -84,6 +90,7 @@ export function createHistoryMotion(stage, { key, reduced, mobile = false }) {
   const panel = stage.querySelector('.history-panel')
   const source = stage.querySelector('.home-subtitle')
   const canvas = stage.querySelector('.home-canvas')
+  const bottom = stage.querySelector('.home-bottom')
   let flight = !reduced && panel && key ? measureFlight(panel, source, key) : null
   const available = panel.offsetLeft / Math.max(1, stage.clientWidth)
   const crowded = canvas.classList.contains('two-actors') && available < 0.55
@@ -91,7 +98,7 @@ export function createHistoryMotion(stage, { key, reduced, mobile = false }) {
     ? 0
     : Math.min(stage.clientWidth * 0.24, (stage.clientWidth - panel.offsetLeft) / 2)
   function render(p) {
-    stage.style.setProperty('--caption-shade', 1 - p)
+    bottom?.style.setProperty('--caption-shade', 1 - p)
     if (canvas && !mobile)
       canvas.style.transform = p
         ? 'translate3d(' + -shift * p + 'px,0,0) scale(' + (1 - 0.12 * p) + ')'
@@ -122,7 +129,7 @@ export function createHistoryMotion(stage, { key, reduced, mobile = false }) {
     panel?.style.removeProperty('opacity')
     panel?.style.removeProperty('transform')
     panel?.style.removeProperty('--other-lines')
-    stage.style.removeProperty('--caption-shade')
+    bottom?.style.removeProperty('--caption-shade')
     delete stage.dataset.historyProgress
   }
   return { render, clear }

@@ -124,6 +124,7 @@ test.each([true, false])('Chrome 只在全屏开孔重复扣宽时调整视口�
   const meta = { content: original }
   const probe = { style: {}, offsetHeight: supported ? 0 : 1 }
   const page = {
+    documentElement: { hasAttribute: () => false },
     querySelector: () => meta,
     createElement: () => probe,
     body: { append: vi.fn() },
@@ -161,6 +162,15 @@ test.each([true, false])('Chrome 只在全屏开孔重复扣宽时调整视口�
     }
     measure(true, true, false)
     expect(meta.content).toBe(original)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('Android 宿主已处理系统栏和输入法，不再安装 Chrome 浏览器的视口修正', () => {
+  vi.stubGlobal('document', { documentElement: { hasAttribute: (key) => key === 'data-android' } })
+  try {
+    expect(installAndroidViewport(vi.fn())).toBeNull()
   } finally {
     vi.unstubAllGlobals()
   }

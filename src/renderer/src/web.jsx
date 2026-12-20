@@ -132,6 +132,8 @@ async function start(url) {
   if (url) {
     try {
       invite = parseDeviceLink(url)
+      if (invite.kind !== 'web' || invite.endpoint !== window.location.origin)
+        throw new Error('请使用网页邀请。')
     } catch {
       show('访问链接不完整，请从电脑重新复制。')
       return

@@ -131,6 +131,9 @@ export function Composer({
   story,
   onFocus,
   diagnosticsControl = null,
+  offline = false,
+  offlineHint,
+  reconnect,
   fakeScenarioControl = null,
   savingFakeScenario = false,
   fakeConnection = null
@@ -142,31 +145,32 @@ export function Composer({
     state.target.tab === 'scripted-dialogue' ||
     Boolean(state.snapshot?.participantIssue) ||
     !state.target.characterId
-  const active = Boolean(state.snapshot?.activeTurnId)
+  const active = !offline && Boolean(state.snapshot?.activeTurnId)
   const input = flow.input()
   const files = input.attachments
   const [editing, setEditing] = useState(null)
   const [recording, setRecording] = useState(false)
   const conflict = flow.reasoningState().conflict
-  const canSend =
-    configured &&
-    !readonly &&
-    !state.sending &&
-    !savingFakeScenario &&
-    !input.savingModel &&
-    !input.savingReplyVoice &&
-    !active &&
-    !conflict &&
-    (Boolean(state.draft.trim()) || files.items.length > 0) &&
-    files.items.every((f) => f.state === 'ready') &&
-    (!state.target.chatId || state.snapshot?.admission.canGenerate)
+  const canSend = offline
+    ? !readonly && !!state.draft.trim() && !state.sending
+    : configured &&
+      !readonly &&
+      !state.sending &&
+      !savingFakeScenario &&
+      !input.savingModel &&
+      !input.savingReplyVoice &&
+      !active &&
+      !conflict &&
+      (Boolean(state.draft.trim()) || files.items.length > 0) &&
+      files.items.every((f) => f.state === 'ready') &&
+      (!state.target.chatId || state.snapshot?.admission.canGenerate)
   const commands = useComposerCommands({
     state,
     flow,
     options: commandOptions,
     diagnosticOptions,
     input: textarea,
-    available: !readonly && !compact
+    available: !offline && !readonly && !compact
   })
 
   const [toolsFor, setToolsFor] = useState(null)
@@ -275,6 +279,7 @@ export function Composer({
     })
   }
   let placeholder = '和角色说点什么…'
+  if (offline) placeholder = '离线草稿 · 连接后可发送'
   if (readonly) placeholder = '此对话仅供阅读'
   const snapshot = state.snapshot
   const saveFailed = snapshot?.persistence.state === 'failed'
@@ -337,7 +342,15 @@ export function Composer({
           )}
         </div>
       )}
-      {missingModel(state) && (
+      {offline && offlineHint && (
+        <div role="status" className="composer-problem">
+          {offlineHint}{' '}
+          <Button size="sm" variant="ghost" onClick={reconnect}>
+            连接电脑
+          </Button>
+        </div>
+      )}
+      {!offline && missingModel(state) && (
         <div className="composer-problem" role="status">
           原模型已不可用，请重新选择模型。
         </div>
@@ -378,11 +391,11 @@ export function Composer({
       <AttachmentList draft={files} disabled={state.sending} />
       <div
         className="home-composer"
-        data-mobile-tools={tools || undefined}
+        data-mobile-tools={(!offline && tools) || undefined}
         data-resting={!expanded || undefined}
         ref={composer}
       >
-        {mobile && (
+        {mobile && !offline && (
           <Button
             variant="ghost"
             size="icon"
@@ -430,29 +443,31 @@ export function Composer({
           onDismiss={commands.dismissConfirmation}
         />
         <div className="home-composer-toolbar">
-          <div className="home-composer-leading">
-            <AddAttachments
-              draft={files}
-              disabled={readonly || state.sending}
-              onAdded={mobile ? restoreFocus : undefined}
-            />
-            <ToolMenu
-              enabled={flow.enabledTools()}
-              onChange={changeTools}
-              active={active}
-              disabled={readonly || state.sending}
-            />
-            {diagnosticsControl}
-            {identityControl}
-            {status && (
-              <span className="composer-status" role="status">
-                {status}
-              </span>
-            )}
-          </div>
+          {!offline && (
+            <div className="home-composer-leading">
+              <AddAttachments
+                draft={files}
+                disabled={readonly || state.sending}
+                onAdded={mobile ? restoreFocus : undefined}
+              />
+              <ToolMenu
+                enabled={flow.enabledTools()}
+                onChange={changeTools}
+                active={active}
+                disabled={readonly || state.sending}
+              />
+              {diagnosticsControl}
+              {identityControl}
+              {status && (
+                <span className="composer-status" role="status">
+                  {status}
+                </span>
+              )}
+            </div>
+          )}
           <div className="home-composer-actions">
-            {modelControl}
-            {!readonly && (
+            {!offline && modelControl}
+            {!offline && !readonly && (
               <Button
                 type="button"
                 variant="ghost"
@@ -470,7 +485,7 @@ export function Composer({
               </Button>
             )}
 
-            {platformHost().media && (
+            {!offline && platformHost().media && (
               <VoiceInput
                 onBusyChange={setRecording}
                 onRecordingChange={onRecordingChange}

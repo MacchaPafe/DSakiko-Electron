@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { Readable } from 'node:stream'
+import { extname } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
 /** @param {string} key 环境变量名。 @returns {string} 非空部署配置。 */
@@ -67,11 +68,8 @@ export async function getObject(key, file) {
 /** @param {string} key 对象路径。 @param {string} file 本地文件。 @param {boolean} immutable 带版本的对象是否必须保持不可变。 @returns {Promise<void>} 上传完成。 */
 export async function putObject(key, file, immutable = true) {
   const checksum = await digest(file)
-  const contentType = file.endsWith('.json')
-    ? 'application/json'
-    : file.endsWith('.xml')
-      ? 'application/xml'
-      : 'application/octet-stream'
+  const types = { '.json': 'application/json', '.xml': 'application/xml', '.png': 'image/png' }
+  const contentType = types[extname(file)] ?? 'application/octet-stream'
   const put = (condition) =>
     s3('put-object', key, [
       '--body',

@@ -1,12 +1,12 @@
 /**
- * @typedef {'asr'|'gsv'|'voice.anon'|'voice.soyo'|'voice.sakiko'} ResourceChoice
+ * @typedef {'asr'|'gsv'|'gsv.v2ProPlus'|'gsv.v4'|'gsv.v5turbo'|'voice.anon'|'voice.soyo'|'voice.sakiko'} ResourceChoice
  * @typedef {{characters?: boolean, connections?: boolean, chats?: boolean, gsv?: boolean}} LegacySelection
  * @typedef {{key:string, before:string}} VoiceUpdateItem 已确认更新的材料及确认时的指纹。
  * @typedef {{id:string, characterId:string, contentId:string, forms:Array<{id:string, items:VoiceUpdateItem[]}>}} VoiceUpdateSelection 绑定角色、发布版本与形态的语音包更新选择。
  * @typedef {{kind: 'legacy', scanId: string, include?: LegacySelection} | {kind: 'download', selection: ResourceChoice[], preparationId?: string|null, accelerator?: 'auto'|'cpu'|'cuda', managed?: boolean, voiceUpdate?: VoiceUpdateSelection}} SetupPlanRequest
  */
 
-/** @typedef {{asrReady: boolean, gsvReady: boolean, characters: Array<{characterId: string, formId: string, ready: boolean, autoEnabled: boolean}>}} SetupFeatures 主页语音能力，公共引擎和各人格的声音分别记录。 */
+/** @typedef {{asrReady: boolean, gsvReady: boolean, appleSilicon: boolean, characters: Array<{characterId: string, formId: string, ready: boolean, autoEnabled: boolean}>}} SetupFeatures 主页语音能力，公共引擎和各人格的声音分别记录。 */
 
 /**
  * @typedef {object} SetupSnapshot
@@ -23,7 +23,7 @@
  * @property {object|null} progress 当前文件或组件的进度。
  * @property {object[]} results 已提交项目。
  * @property {Record<string, {status: string, total: number, completed: number, problem?: import('./common.js').Problem|null}>|null} items 旧版导入的分类提交状态。
- * @property {{bytes: number, totalBytes: number, accelerator?: 'cpu'|'cuda', cpuFallbackBytes?: number|null, bytesPerSecond: number|null, remainingSeconds: number|null, components: Array<{id: string, status: string, problem: import('./common.js').Problem|null}>}|null} download 下载任务的累计进度、安装阶段与可用的 CPU 回退。
+ * @property {{bytes: number, totalBytes: number, appleSilicon?: boolean, accelerator?: 'cpu'|'cuda', cpuFallbackBytes?: number|null, bytesPerSecond: number|null, remainingSeconds: number|null, components: Array<{id: string, status: string, problem: import('./common.js').Problem|null}>}|null} download 下载任务的累计进度、安装阶段与可用的 CPU 回退。
  * @property {object[]} warnings 缺失或未转换项目，不包含连接凭据。
  * @property {import('./common.js').Problem|null} problem 可展示的失败信息。
  */

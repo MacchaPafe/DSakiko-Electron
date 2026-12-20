@@ -1,3 +1,4 @@
+import { isDelivery } from '../../shared/reply-voice.js'
 import { loggedOperation, logFault } from '../core/operation-log.js'
 import path from 'node:path'
 import { characterContext, dialogueProjection, speakerNames } from './context.js'
@@ -43,6 +44,7 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
 
 /**
  * @typedef {object} AgentCharacter
+ * @property {Array<{id:string, name:string, description:string}>} [voiceStyles] 当前形态可选择的声线。
  * @property {string} id 角色 ID。
  * @property {string} formId 当前形态 ID。
  * @property {string} name 跨形态角色名。
@@ -56,7 +58,7 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
 
 /** @typedef {Pick<AgentCharacter, 'id' | 'modelVersion' | 'performances'>} AgentPerformance */
 
-/** @typedef {Pick<import('../../shared/contracts/conversation.js').CharacterLine, 'id' | 'speakerId' | 'speakerLabel' | 'formId' | 'text' | 'translation' | 'emotion' | 'performance'>} ContextLine 用于构建历史上下文的角色台词摘要。 */
+/** @typedef {Pick<import('../../shared/contracts/conversation.js').CharacterLine, 'id' | 'speakerId' | 'speakerLabel' | 'formId' | 'text' | 'translation' | 'emotion' | 'delivery' | 'voiceStyle' | 'performance'>} ContextLine 用于构建历史上下文的角色台词摘要。 */
 
 /**
  * 用于构建模型提示词的单条上下文消息。
@@ -91,6 +93,8 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
  * @property {string} text 台词正文。
  * @property {string | null} translation 台词翻译。
  * @property {string | null} emotion 情绪标签。
+ * @property {keyof typeof import('../../shared/reply-voice.js').deliveryNames} [delivery] 可选的朗读语气。
+ * @property {string} [voiceStyle] 可选的声线。
  * @property {import('../../shared/contracts/presentation.js').PerformanceSelection} performance 模型选择的动作与表情。
  */
 
@@ -573,6 +577,10 @@ export class Agent {
         text: line.text,
         translation,
         emotion: line.emotion,
+        ...(isDelivery(line.delivery) && { delivery: line.delivery }),
+        ...(character.voiceStyles?.some((style) => style.id === line.voiceStyle) && {
+          voiceStyle: line.voiceStyle
+        }),
         performance
       }
     })

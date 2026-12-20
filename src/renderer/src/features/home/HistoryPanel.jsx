@@ -1,7 +1,7 @@
 import { SpeechSignalView } from './SpeechSignal.jsx'
 import { useHistoryPreview } from './use-history-preview.js'
 import { MutedPreviewNotice } from './MutedPreviewNotice.jsx'
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   Check,
@@ -18,6 +18,7 @@ import { Button } from '../../components/ui/button.jsx'
 
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
 import { ReminderList } from './Reminders.jsx'
+import { HistoryList } from './HistoryList.jsx'
 import { HistoryTurn } from './HistoryTurn.jsx'
 import { formatFirstStepSummary } from '../diagnostics/format-usage.js'
 import { dialogueKey, historyGroups } from './history.js'
@@ -57,6 +58,7 @@ function Sources({ items }) {
 
 function FileDownloads({ client, files }) {
   const [error, setError] = useState('')
+  const local = optionalPlatform()?.computer?.offline && optionalPlatform().offline
   async function download(file) {
     let access
     try {
@@ -76,6 +78,25 @@ function FileDownloads({ client, files }) {
       if (access) void client.assets.releaseAccess(access.leaseId).catch(() => {})
     }
   }
+  if (local)
+    return (
+      <div className="history-files">
+        {files.map((file) => {
+          const image = local.getSnapshot().index.images.find((item) => item.id === file.asset.id)
+          if (!image || !file.mediaType?.startsWith('image/'))
+            return <small key={file.asset.id}>{file.name} · 未下载</small>
+          return (
+            <img
+              key={file.asset.id}
+              alt={file.name}
+              src={local.localUrl(image.file)}
+              loading="lazy"
+              style={{ maxWidth: '100%', maxHeight: 240 }}
+            />
+          )
+        })}
+      </div>
+    )
   return (
     <div className="history-files">
       {files.map((file) => (
@@ -249,7 +270,8 @@ function HistoryMessage({
             {playing ? <Square /> : <Volume2 />}
           </Button>
         )}
-        {actions}
+        {row.missingAudio && <small>语音未下载</small>}
+        {!optionalPlatform()?.computer?.offline && actions}
       </div>
       <div
         className={theatre ? 'history-message-body history-theatre-line' : 'history-message-body'}
@@ -291,6 +313,22 @@ function HistoryMessage({
       )}
     </article>
   )
+}
+
+function readingStorage() {
+  const host = optionalPlatform()
+  return host?.drafts ?? (host?.windowControls && host.session)
+}
+
+function savedReading(reading, chatId) {
+  if (!reading || !chatId) return null
+  if (reading.current?.chatId === chatId) return reading.current
+  try {
+    const saved = JSON.parse(readingStorage()?.getItem('reading.' + chatId) ?? 'null')
+    return saved?.chatId === chatId ? saved : null
+  } catch {
+    return null
+  }
 }
 
 // 记录首条可见消息及其行内偏移。旋转、重排或重开面板时，按消息身份恢复。
@@ -373,7 +411,9 @@ export function HistoryPanel({
       const style = getComputedStyle(element)
       const controls = bottom.querySelector('.home-subtitle')?.nextElementSibling
       const editorTop = bottom.offsetTop + (controls?.offsetTop ?? bottom.offsetHeight)
-      const width = stage.clientWidth - parseFloat(style.right) - 24
+      // 记录拉到最宽时，仍给剧情、舞台工具和侧栏恢复入口留下操作空间。
+      const controlsWidth = stage.querySelector('.sidebar-restore') ? 232 : 176
+      const width = stage.clientWidth - parseFloat(style.right) - controlsWidth
       const height = editorTop - parseFloat(style.top) - 16
       setAvailable((old) =>
         old.width === width && old.height === height ? old : { width, height }
@@ -385,43 +425,75 @@ export function HistoryPanel({
     measure()
     return () => observer.disconnect()
   }, [mobile])
-  const groups = historyGroups(snapshot, now, showModelThinking, characters)
+  const groups = useMemo(
+    () => historyGroups(snapshot, now, showModelThinking, characters),
+    [snapshot, now, showModelThinking, characters]
+  )
   const warnings = snapshot?.chat.meta.extensions?.pythonImport?.normalizationWarnings ?? []
   // 语音和回放按钮可以在轮次结束后出现，记录内容没有变化时不提示新消息。
-  const contentKey = JSON.stringify(
-    groups
-      .flatMap((group) => group.rows)
-      .map((row) => ({
-        ...row,
-        replayTurnId: null,
-        ...(row.kind === 'assistant' ? { audio: null } : {})
-      }))
+  const contentKey = useMemo(
+    () =>
+      JSON.stringify(
+        groups
+          .flatMap((group) => group.rows)
+          .map((row) => ({
+            ...row,
+            replayTurnId: null,
+            ...(row.kind === 'assistant' ? { audio: null } : {})
+          }))
+      ),
+    [groups]
   )
   const chatId = snapshot?.chat.id
   const lastContent = useRef(contentKey)
+  const localHash = useRef(null)
+  const historyHash = snapshot?.history?.hash
+  const local = !!snapshot?.local
+  const lastChat = useRef(chatId)
   useEffect(() => {
-    if (lastContent.current !== contentKey && !following.current) setUnread(true)
+    // 首次恢复本机阅读位置时，加载历史快照本身不代表有新消息。
+    if (
+      lastContent.current !== contentKey &&
+      !(localHash.current && localHash.current === historyHash) &&
+      !following.current &&
+      (lastChat.current === chatId || !readingStorage())
+    )
+      setUnread(true)
+    lastChat.current = chatId
+    localHash.current = local ? historyHash : null
     lastContent.current = contentKey
-  }, [contentKey])
+  }, [contentKey, chatId, local, historyHash])
+  function initialRow() {
+    return savedReading(reading, chatId)?.id
+  }
   useLayoutEffect(() => {
     if (tab !== 'history' || !scroll.current) return
-    const saved = reading?.current
+    const saved = savedReading(reading, chatId)
+    if (reading) reading.current = saved
     following.current = !(saved && saved.chatId === chatId)
     if (!following.current) {
-      if (mobile) restoreAnchor(scroll.current, saved)
+      if (mobile || saved.id) restoreAnchor(scroll.current, saved)
       else scroll.current.scrollTop = saved.top
     }
   }, [reading, chatId, tab, mobile])
   useLayoutEffect(() => {
-    if (tab === 'history' && following.current && scroll.current)
-      scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [contentKey, tab])
+    if (tab !== 'history' || !scroll.current) return
+    if (following.current) scroll.current.scrollTop = scroll.current.scrollHeight
+    else if (
+      mobile &&
+      optionalPlatform()?.offline &&
+      reading?.current?.chatId === chatId &&
+      reading.current
+    )
+      restoreAnchor(scroll.current, reading.current)
+  }, [contentKey, tab, mobile, reading, chatId])
   useLayoutEffect(() => {
     if (tab !== 'history') return
     const list = scroll.current
     const observer = new ResizeObserver(() => {
       if (following.current) list.scrollTop = list.scrollHeight
-      else if (mobile && reading?.current?.chatId === chatId) restoreAnchor(list, reading.current)
+      else if (reading?.current?.chatId === chatId && (mobile || reading.current.id))
+        restoreAnchor(list, reading.current)
     })
     observer.observe(list)
     return () => observer.disconnect()
@@ -490,6 +562,16 @@ export function HistoryPanel({
     applyResize(width, height, changedAxis)
     rememberSize()
   }
+  function saveReading() {
+    const storage = readingStorage()
+    if (!storage || !reading || !chatId) return
+    try {
+      if (reading.current) storage.setItem('reading.' + chatId, JSON.stringify(reading.current))
+      else storage.removeItem('reading.' + chatId)
+    } catch {
+      /* 存储不可用时仍保留本次滚动位置。 */
+    }
+  }
   function handleScroll() {
     if (tab !== 'history') return
     const element = scroll.current
@@ -498,15 +580,61 @@ export function HistoryPanel({
     if (reading)
       reading.current = following.current
         ? null
-        : { chatId, top: element.scrollTop, ...(mobile && readingAnchor(element)) }
+        : {
+            chatId,
+            top: element.scrollTop,
+            ...((mobile || groups.length > 16) && readingAnchor(element))
+          }
+    saveReading()
     if (following.current) setUnread(false)
   }
   function latest() {
     if (reading) reading.current = null
+    saveReading()
     following.current = true
     setAway(false)
     scroll.current.scrollTop = scroll.current.scrollHeight
     setUnread(false)
+  }
+  function renderTurn({ turn, rows }, index) {
+    const matchedRun = diagnostics?.showSummary
+      ? (diagnostics.runs.findLast((item) => item.turnId === turn.id) ?? null)
+      : null
+    const summaryText = diagnostics?.showSummary ? formatFirstStepSummary(matchedRun) : null
+    return (
+      <HistoryTurn
+        key={turn.id}
+        client={client}
+        snapshot={snapshot}
+        offline={!!optionalPlatform()?.computer?.offline}
+        turn={turn}
+        remaining={groups.length - index - 1}
+        rows={rows}
+        onBranch={onBranch}
+        onConflict={onConflict}
+        trackEdit={trackEdit}
+        now={now}
+        diagnosticSummary={summaryText}
+        onInspectDiagnostics={diagnostics?.onInspect ?? null}
+        renderRow={(row, actions, editor) => (
+          <HistoryMessage
+            client={client}
+            chat={snapshot?.chat}
+            theatre={theatre}
+            row={row}
+            muted={sound.muted}
+            liveSignal={
+              playingKey && dialogueKey(snapshot?.chat.id, row.line) === playingKey ? signal : null
+            }
+            actions={actions}
+            editor={editor}
+            preview={preview}
+            turnReplay={turnReplay}
+            onReplayTurn={replayTurn}
+          />
+        )}
+      />
+    )
   }
   const theatre = snapshot?.chat.mode === 'scripted-dialogue'
   const historyTitle = theatre ? '小剧场记录' : '聊天记录'
@@ -592,47 +720,12 @@ export function HistoryPanel({
               <FileDownloads client={client} files={snapshot.chat.meta.workspaceFiles} />
             </details>
           )}
-          {groups.map(({ turn, rows }, index) => {
-            const matchedRun = diagnostics?.showSummary
-              ? (diagnostics.runs.findLast((item) => item.turnId === turn.id) ?? null)
-              : null
-            const summaryText = diagnostics?.showSummary ? formatFirstStepSummary(matchedRun) : null
-            return (
-              <HistoryTurn
-                key={turn.id}
-                client={client}
-                snapshot={snapshot}
-                turn={turn}
-                remaining={groups.length - index - 1}
-                rows={rows}
-                onBranch={onBranch}
-                onConflict={onConflict}
-                trackEdit={trackEdit}
-                now={now}
-                diagnosticSummary={summaryText}
-                onInspectDiagnostics={diagnostics?.onInspect ?? null}
-                renderRow={(row, actions, editor) => (
-                  <HistoryMessage
-                    client={client}
-                    chat={snapshot?.chat}
-                    theatre={theatre}
-                    row={row}
-                    muted={sound.muted}
-                    liveSignal={
-                      playingKey && dialogueKey(snapshot?.chat.id, row.line) === playingKey
-                        ? signal
-                        : null
-                    }
-                    actions={actions}
-                    editor={editor}
-                    preview={preview}
-                    turnReplay={turnReplay}
-                    onReplayTurn={replayTurn}
-                  />
-                )}
-              />
-            )
-          })}
+          {local && snapshot.truncated && (
+            <p className="home-empty">已显示本机保存的记录，连接电脑后可查看更多。</p>
+          )}
+          <HistoryList items={groups} initialRow={initialRow} onMeasured={handleScroll}>
+            {renderTurn}
+          </HistoryList>
           {snapshot?.problem && <p className="home-inline-problem">{snapshot.problem.message}</p>}
         </TabPanel>
         {hasReminders && (

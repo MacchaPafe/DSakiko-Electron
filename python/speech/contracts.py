@@ -47,7 +47,7 @@ class SpeechRequest:
 
     text 已完成需要的读音替换，language 是合成语言。
     priority 为非负整数，数字越小越优先，0 优先使用下一个可用执行槽。
-    speed 必须为有限正数，sentence_pause_ms 必须为非负整数。
+    speed 和 v5_speed 必须为有限正数，sentence_pause_ms 必须为非负整数。
     可选值为 None 时，在受理时固定为合成配置的默认值。
     sampling 由 HTTP 受理校验，固定后传入隔离 worker，不读取运行中变化的设置。
     """
@@ -59,6 +59,13 @@ class SpeechRequest:
     speed: Optional[float] = None
     sentence_pause_ms: Optional[int] = None
     sampling: Optional[SpeechSampling] = None
+    v5_speed: Optional[float] = None
+
+    def speed_for(self, version: str) -> float:
+        """按本句实际加载的权重选择语速，兼容只传入单一语速的调用方。"""
+        if version == "v5turbo" and self.v5_speed is not None:
+            return self.v5_speed
+        return self.speed if self.speed is not None else DEFAULT_SPEECH_SPEED
 
 
 @dataclass(frozen=True)
@@ -117,7 +124,7 @@ class InferenceConfig:
     本声明不负责加载，不承诺尚未同条件测量的内存收益。
     """
 
-    device: Literal["cpu", "cuda", "mps"]
+    device: Literal["auto", "cpu", "cuda", "mps"]
     precision: Literal["float32", "float16"]
     architecture: str
 

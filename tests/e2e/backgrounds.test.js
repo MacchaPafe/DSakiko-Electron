@@ -41,7 +41,7 @@ test('本地多选导入、后台预览、直接应用与移除后保留对话�
     })
     await page.getByRole('button', { name: '暂无回复', exact: true }).click()
 
-    const expand = page.getByRole('button', { name: '全窗口舞台' })
+    const expand = page.getByRole('button', { name: '进入剧情模式' })
     await page.getByRole('button', { name: '展开舞台工具' }).click()
     await expand.click()
     const rail = page.getByRole('navigation', { name: '剧情舞台工具栏' })

@@ -1,3 +1,4 @@
+import { orderedJson } from '../../shared/submission-material.js'
 import { logFault } from './operation-log.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { SerialQueue, readJson, writeJson, safeId } from './files.js'
@@ -53,21 +54,7 @@ export function copy(value) {
  * @returns {string} 十六进制哈希字符串。
  */
 export function fingerprint(value) {
-  function order(item) {
-    if (Array.isArray(item)) return item.map(order)
-    if (item && typeof item === 'object') {
-      // 递归对普通对象的键名排序，确保语义相同但键顺序不同的对象算出相同的哈希。
-      return Object.fromEntries(
-        Object.keys(item)
-          .sort()
-          .map((key) => [key, order(item[key])])
-      )
-    }
-    return item
-  }
-  return createHash('sha256')
-    .update(JSON.stringify(order(value)) ?? 'null')
-    .digest('hex')
+  return createHash('sha256').update(orderedJson(value)).digest('hex')
 }
 
 /**

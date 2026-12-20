@@ -25,6 +25,11 @@ const fields = {
 
 // 旧版严格校验整个偏好文件。新增设备项单独保存，降级后原有音量、导航等仍然可读。
 const deviceFields = {
+  background: z.strictObject({
+    menuOnly: z.boolean(),
+    startHidden: z.boolean(),
+    release: z.boolean()
+  }),
   otherNavigation: fields.navigation,
   toolbarAnchor: z.strictObject({
     x: fraction,
@@ -34,13 +39,9 @@ const deviceFields = {
   }),
   theme: z.enum(['system', 'light', 'dark']),
   stageLighting: z.boolean(),
-  stageQuality: z.custom(isQualityPreference),
-  // 配置与开关分键写入，关闭实验只改变 lab.<id>。
-  'labOptions.frame-meter': z.strictObject({
-    position: z.enum(['left', 'center', 'right']),
-    interval: z.union([z.literal(250), z.literal(750), z.literal(2000)]),
-    showTime: z.boolean()
-  })
+  tapStars: z.boolean(),
+  tapSound: z.boolean(),
+  stageQuality: z.custom(isQualityPreference)
 }
 function deviceField(key) {
   if (Object.hasOwn(deviceFields, key)) return deviceFields[key]

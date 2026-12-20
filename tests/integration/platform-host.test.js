@@ -224,3 +224,52 @@ test('转交附件后由当前输入框提示失效，只有用户重试才会�
   lost()
   expect(restored.items).toEqual([])
 })
+
+test('桌面轻量后台只交接已保存的文字和阅读进度，附件和未提交编辑保留原窗口', async () => {
+  const session = new Map()
+  const view = {
+    sessionStorage: {
+      get length() {
+        return session.size
+      },
+      key: (i) => [...session.keys()][i],
+      getItem: (key) => session.get(key) ?? null,
+      setItem: (key, value) => session.set(key, value),
+      removeItem: (key) => session.delete(key)
+    },
+    navigator: { platform: 'MacIntel' },
+    document: { hidden: false, hasFocus: () => false },
+    dsakikoHost: {
+      takeWindowSession: vi.fn(async () => [
+        ['dsakiko.home.draft.v1.new:null', '正文'],
+        ['reading.t', '{}']
+      ]),
+      getBackendConnection: async () => ({}),
+      onPrepareRelease: (get) => get
+    }
+  }
+  const host = createElectronPlatform(
+    view,
+    () => ({}),
+    () => ({})
+  )
+  await Promise.all([host.connection.connect(), host.connection.connect()])
+  expect(view.dsakikoHost.takeWindowSession).toHaveBeenCalledOnce()
+  const flow = new HomeFlow({}, { draftStorage: host.session, storage: null })
+  flow.state.loading = false
+  expect(flow.input().text).toBe('正文')
+  session.set('other', '不可带入')
+  const prepare = host.windowControls.onPrepareRelease(() => flow.canReleaseWindow())
+  expect(prepare()).toEqual([
+    ['dsakiko.home.draft.v1.new:null', '正文'],
+    ['reading.t', '{}']
+  ])
+  flow.input().attachments.items.push({})
+  expect(prepare()).toBeNull()
+  flow.input().attachments.items.pop()
+  flow.activeEdits.set('x', {})
+  expect(prepare()).toBeNull()
+  flow.activeEdits.clear()
+  session.clear()
+  expect(prepare()).toBeNull()
+})

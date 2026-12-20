@@ -55,14 +55,13 @@ async function fixture() {
     cleanups.push(close)
     const admin = server.manageDevices
     const { cert: ca } = JSON.parse(await readFile(join(root, 'identity.json'), 'utf8'))
-    if (!(await admin('list')).network.enabled)
-      await admin('configure', {
+    if (!(await admin('list')).native.network.enabled)
+      await admin('configureNative', {
         enabled: true,
-        confirmed: true,
-        address: '127.0.0.1',
+        interfaces: [''],
         alternative: true
       })
-    const invite = async () => parseDeviceLink((await admin('invite')).invitation.link)
+    const invite = async () => parseDeviceLink((await admin('inviteNative')).native.invitation.link)
     const qr = await invite()
     const { serverId, endpoint } = qr
     const key = new X509Certificate(ca).publicKey.export({ format: 'der', type: 'spki' })
@@ -112,9 +111,9 @@ async function fixture() {
 
 test('重复读取复用连接码，到期才换码，临近到期的申请仍有完整的确认时间', async () => {
   const { admin, qr, invite, exchange, advance } = await fixture()
-  const [a, b] = await Promise.all([admin('invite'), admin('invite')])
-  expect(a.invitation.id).toBe(b.invitation.id)
-  expect(a.invitation.expiresAt).toBe(qr.expiresAt)
+  const [a, b] = await Promise.all([admin('inviteNative'), admin('inviteNative')])
+  expect(a.native.invitation.id).toBe(b.native.invitation.id)
+  expect(a.native.invitation.expiresAt).toBe(qr.expiresAt)
   advance(120001)
   const next = await invite()
   expect(next.invitation === qr.invitation).toBe(false)
@@ -127,7 +126,7 @@ test('重复读取复用连接码，到期才换码，临近到期的申请仍�
   expect(first.expiresAt).toBe(next.expiresAt - 1 + 120000)
   advance(2000)
   expect(await requestPairing(exchange, key, next, '手机')).toEqual(first)
-  expect((await admin('invite')).invitation.pending.deviceId).toBe(first.deviceId)
+  expect((await admin('inviteNative')).native.invitation.pending.deviceId).toBe(first.deviceId)
   await admin('approve', first.deviceId)
   await expect(requestPairing(exchange, key, next, '手机')).rejects.toMatchObject({
     code: 'pairing_expired'
@@ -142,7 +141,7 @@ test('邀请仅限一次，签名、竞争申请、过期和迟到审批都不�
     code: 'unauthorized'
   })
   const pending = await requestPairing(exchange, first, qr, '手机')
-  expect((await admin('list')).invitation.link).toBeNull()
+  expect((await admin('list')).native.invitation.link).toBeNull()
   await expect(
     exchange('challenge', { serverId: qr.serverId, deviceId: pending.deviceId })
   ).rejects.toMatchObject({ code: 'pairing_pending' })
@@ -263,8 +262,12 @@ test('撤销同时关闭 WSS、废弃未使用票据和资源，其他设备继�
   const token = await a.session.getToken()
   const other = await b.session.getToken()
   const getTicket = async () => (await f.post('events-ticket', {}, token)).value.url
+  expect(f.server.deviceStatus()).toEqual({ phone: 'running', webUI: 'off', connected: 0 })
   const socket = new WebSocket(await getTicket(), { ca: f.ca })
   await once(socket, 'open')
+  const secondSocket = new WebSocket(await getTicket(), { ca: f.ca })
+  await once(secondSocket, 'open')
+  expect(f.server.deviceStatus().connected).toBe(1)
   const ticket = await getTicket()
   const { url, leaseId } = (await f.post('call/assets/access', { args: [{ id: 'abc' }] }, token))
     .value
@@ -293,6 +296,7 @@ test('撤销同时关闭 WSS、废弃未使用票据和资源，其他设备继�
   const closed = once(socket, 'close')
   await f.admin('revoke', a.deviceId)
   await closed
+  expect(f.server.deviceStatus().connected).toBe(0)
   expect((await request(f.ca, url)).ok).toBe(false)
   expect(f.backend.assets.releaseWhenPossible).toHaveBeenCalledOnce()
   expect(f.backend.imports.discardDraft).toHaveBeenCalledWith(draftId)
@@ -478,23 +482,33 @@ test.each(['release', 'revoke'])('已建立读取保护的纹理遇到 %s 时按
 
 test('未监听的网卡地址不能签发邀请，刷新选项不会更换已有的链接', async () => {
   const { admin } = await fixture()
-  const { addresses, invitation } = await admin('list')
+  const { addresses, invitation } = (await admin('list')).native
   expect(addresses.filter((a) => a.available).map((a) => a.address)).toEqual(['127.0.0.1'])
-  expect((await admin('refresh')).invitation.link === invitation.link).toBe(true)
+  expect((await admin('refresh')).native.invitation.link === invitation.link).toBe(true)
   await admin('cancel', invitation.id)
-  await expect(admin('invite', '192.168.1.10')).rejects.toMatchObject({
+  await expect(admin('inviteNative', '192.168.1.10')).rejects.toMatchObject({
     problem: { code: 'address_unavailable' }
   })
-  expect((await admin('list')).invitation).toBeNull()
-  expect(parseDeviceLink((await admin('invite', '127.0.0.1')).invitation.link).endpoint).toMatch(
-    /^https:\/\/127\.0\.0\.1:/
-  )
+  expect((await admin('list')).native.invitation).toBeNull()
+  expect(
+    parseDeviceLink((await admin('inviteNative', '127.0.0.1')).native.invitation.link).endpoint
+  ).toMatch(/^https:\/\/127\.0\.0\.1:/)
 })
 
 test('网页、原生和内部三个入口不能混用令牌或票据，关闭后必须重新签名', async () => {
   const f = await fixture()
-  const { webOrigin, serverId } = f.qr
-  const { deviceId, key, session } = await f.pair()
+  const { serverId } = f.qr
+  const { session, deviceId: phoneId } = await f.pair()
+  const {
+    network: { webOrigin }
+  } = await f.admin('configure', {
+    enabled: true,
+    confirmed: true,
+    address: '127.0.0.1',
+    alternative: true
+  })
+  const invite = parseDeviceLink((await f.admin('invite')).invitation.link)
+  const key = await signer()
   const post = async (route, body, token, origin = webOrigin) => {
     const response = await fetch(webOrigin + '/api/v1/' + route, {
       method: 'POST',
@@ -507,11 +521,17 @@ test('网页、原生和内部三个入口不能混用令牌或票据，关闭�
     })
     return response.json()
   }
+  expect((await post('auth/challenge', { deviceId: phoneId, serverId })).problem.code).toBe(
+    'unauthorized'
+  )
+  const exchange = async (action, input) => (await post('auth/' + action, input)).value
+  const { deviceId } = await requestPairing(exchange, key, invite, '网页')
+  await f.admin('approve', deviceId)
+  expect((await f.post('auth/challenge', { deviceId, serverId })).problem.code).toBe('unauthorized')
   for (const origin of [null, 'null', f.qr.endpoint, 'https://example.org'])
     expect((await post('auth/challenge', { deviceId, serverId }, '', origin)).problem.code).toBe(
       'forbidden_origin'
     )
-  const exchange = async (action, input) => (await post('auth/' + action, input)).value
   const token = await createDeviceSession({ deviceId, serverId, signer: key, exchange }).getToken()
   const tls = await session.getToken()
   for (const bad of [tls, f.server.token])
@@ -537,14 +557,18 @@ test('网页、原生和内部三个入口不能混用令牌或票据，关闭�
   expect(on.network.webOrigin).toBe(webOrigin)
   expect(on.invitation).toBeNull()
   expect((await post('command-session', {}, token)).problem.code).toBe('unauthorized')
-  expect((await f.post('command-session', {}, tls)).problem.code).toBe('unauthorized')
+  expect((await f.post('command-session', {}, tls)).value.sessionId).toBeTruthy()
+  // 共用二维码在关闭任一端时失效，已登录的另一端继续工作。
+  expect(on.native.invitation).toBeNull()
   expect((await fetch(value.url)).ok).toBe(false)
   const fresh = await createDeviceSession({ deviceId, serverId, signer: key, exchange }).getToken()
   expect(await verifyWindow(fresh)).toBe(true)
   expect((await post('command-session', {}, fresh)).value.sessionId).not.toBe(sessionId)
+  await f.admin('configureNative', { enabled: false })
+  expect((await post('command-session', {}, fresh)).value.sessionId).toBeTruthy()
 })
 
-test('默认关闭，经本人确认后开启。任一端口冲突整组撤销，替代端口重启后沿用', async () => {
+test('默认关闭，经本人确认后开启。端口冲突互不影响，替代端口重启后沿用', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsakiko-ports-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   await writeFile(join(root, 'index.html'), 'web-only')
@@ -553,7 +577,7 @@ test('默认关闭，经本人确认后开启。任一端口冲突整组撤销�
   const admin = server.manageDevices
   expect((await admin('list')).network).toMatchObject({
     webPort: 18420,
-    tlsPort: 18421,
+
     enabled: false,
     single: true,
     running: false
@@ -568,7 +592,13 @@ test('默认关闭，经本人确认后开启。任一端口冲突整组撤销�
     confirmed: true,
     alternative: true
   })
-  const { webOrigin, tlsPort } = network
+  const { webOrigin } = network
+  const { native } = await admin('configureNative', {
+    enabled: true,
+    interfaces: [''],
+    alternative: true
+  })
+  const { tlsPort } = native.network
   const page = await fetch(webOrigin + '/connect')
   expect(await page.text()).toBe('web-only')
   expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
@@ -579,24 +609,27 @@ test('默认关闭，经本人确认后开启。任一端口冲突整组撤销�
     '/main/index.js'
   ])
     expect((await fetch(webOrigin + path)).status).toBe(404)
-  await admin('configure', { enabled: false })
+  await admin('configureNative', { enabled: false })
   const conflict = http.createServer()
   conflict.listen(tlsPort, '127.0.0.1')
   await once(conflict, 'listening')
   cleanups.push(() => new Promise((resolve) => conflict.close(resolve)))
-  const blocked = await admin('configure', { enabled: true })
-  expect(blocked.network).toMatchObject({ running: false, error: 'port_conflict', webOrigin: null })
-  await expect(fetch(webOrigin)).rejects.toThrow()
-  const replacement = await admin('configure', { alternative: true })
-  expect(replacement.network.running).toBe(true)
-  expect(replacement.network.tlsPort).not.toBe(tlsPort)
+  const blocked = await admin('configureNative', { enabled: true })
+  expect(blocked.native.network.running).toBe(false)
+  expect(blocked.native.addresses.find((item) => !item.name).error).toBe('port_conflict')
+  expect(await (await fetch(webOrigin + '/connect')).text()).toBe('web-only')
+  const replacement = await admin('configureNative', { alternative: true })
+  expect(replacement.native.network.running).toBe(true)
+  expect(replacement.native.network.tlsPort).not.toBe(tlsPort)
   await admin('configure', { enabled: false })
+  await admin('configureNative', { enabled: false })
   const next = await startHttpServer({}, { deviceRoot: root })
   cleanups.push(() => next.close())
-  expect((await next.manageDevices('list')).network).toMatchObject({
+  const saved = await next.manageDevices('list')
+  expect(saved.network).toMatchObject({ enabled: false, webPort: network.webPort })
+  expect(saved.native.network).toMatchObject({
     enabled: false,
-    tlsPort: replacement.network.tlsPort,
-    webPort: replacement.network.webPort
+    tlsPort: replacement.native.network.tlsPort
   })
 })
 
@@ -626,4 +659,173 @@ test('旧测试身份须经桌面主动升级，保留旧文件，重启沿用�
   cleanups.push(() => next.close())
   expect((await next.manageDevices('list')).network.enabled).toBe(false)
   expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(identity)
+})
+
+test('原生单开时完成配对，认证后协商共同协议，缺失或不兼容时不签发令牌', async () => {
+  const f = await fixture()
+  expect((await f.admin('list')).network.running).toBe(false)
+  await expect(f.admin('invite')).rejects.toMatchObject({
+    problem: { code: 'address_unavailable' }
+  })
+  const { deviceId, key } = await f.pair()
+  async function attempt(protocol) {
+    const serverId = f.qr.serverId
+    const input = { deviceId, serverId, ...(await f.exchange('challenge', { serverId, deviceId })) }
+    const signature = await key.sign(authenticationMessage(input))
+    return f.post('auth/session', { ...input, signature, protocol })
+  }
+  for (const invalid of [undefined, {}, { minimum: 2, maximum: 1, capabilities: [] }]) {
+    const result = await attempt(invalid)
+    expect(result.problem.code).toBe('invalid_protocol')
+    expect(result.value).toBeUndefined()
+  }
+  const incompatible = await attempt({ minimum: 2, maximum: 3, capabilities: [] })
+  expect(incompatible.problem.code).toBe('update_desktop')
+  expect(incompatible.value).toBeUndefined()
+  const { value } = await attempt({
+    minimum: 1,
+    maximum: 3,
+    capabilities: ['chat', 'offline-sync', 'future']
+  })
+  expect(value.protocol).toEqual({ minimum: 1, maximum: 1, version: 1, capabilities: ['chat'] })
+  expect((await f.post('command-session', {}, value.accessToken)).value.sessionId).toBeTruthy()
+})
+
+test('共用二维码分离签名凭据，首个有效申请锁定入口，关闭另一端保留审批', async () => {
+  const f = await fixture()
+  const {
+    network: { webOrigin }
+  } = await f.admin('configure', {
+    enabled: true,
+    confirmed: true,
+    address: '127.0.0.1',
+    alternative: true
+  })
+  const both = await f.admin('invite')
+  const link = both.invitation.link
+  expect(link).toBe(both.native.invitation.link)
+  expect(link).toBe((await f.admin('inviteNative')).native.invitation.link)
+  const webLink = parseDeviceLink(link)
+  const nativeLink = parseDeviceLink(link, 'native')
+  expect(nativeLink.endpoint).toBe(f.qr.endpoint)
+  expect(nativeLink.fingerprint).toBe(f.qr.fingerprint)
+  expect(webLink.endpoint).toBe(webOrigin)
+  expect(webLink.invitation).not.toBe(nativeLink.invitation)
+  const webKey = await signer()
+  const webExchange = async (action, input) => {
+    const response = await fetch(webOrigin + '/api/v1/auth/' + action, {
+      method: 'POST',
+      headers: { Origin: webOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input)
+    })
+    const { value, problem } = await response.json()
+    if (problem) throw Object.assign(new Error(problem.message), problem)
+    return value
+  }
+  await expect(requestPairing(webExchange, webKey, nativeLink, '手机')).rejects.toMatchObject({
+    code: 'pairing_expired'
+  })
+  await expect(requestPairing(f.exchange, webKey, webLink, '网页')).rejects.toMatchObject({
+    code: 'pairing_expired'
+  })
+  const web = await requestPairing(webExchange, webKey, webLink, '网页')
+  await expect(
+    requestPairing(f.exchange, await signer(), nativeLink, '手机')
+  ).rejects.toMatchObject({
+    code: 'pairing_expired'
+  })
+  const pending = await f.admin('inviteNative')
+  expect(pending.invitation.pending).toMatchObject({ deviceId: web.deviceId, kind: 'web' })
+  expect(pending.native.invitation).toBeNull()
+  const stopped = await f.admin('configureNative', { enabled: false })
+  expect(stopped.invitation).toEqual(pending.invitation)
+  expect((await f.admin('approve', web.deviceId)).devices[0].kind).toBe('web')
+  await f.admin('configureNative', { enabled: true })
+  const next = (await f.admin('inviteNative')).native.invitation.link
+  expect(next).not.toBe(link)
+  const phoneKey = await signer()
+  const phone = await requestPairing(f.exchange, phoneKey, parseDeviceLink(next, 'native'), '手机')
+  expect((await f.admin('list')).native.invitation.pending.kind).toBe('native')
+  await expect(
+    requestPairing(webExchange, await signer(), parseDeviceLink(next), '网页')
+  ).rejects.toMatchObject({
+    code: 'pairing_expired'
+  })
+  await f.admin('configureNative', { enabled: false })
+  await expect(f.admin('approve', phone.deviceId)).rejects.toMatchObject({
+    problem: { code: 'pairing_expired' }
+  })
+})
+
+test('附近连接只在页面可见时受理，核对双方数字后批准，扫码邀请独立保留', async () => {
+  const f = await fixture()
+  const { serverId, fingerprint, invitation } = f.qr
+  const hash = (data) => createHash('sha256').update(JSON.stringify(data)).digest()
+  const key = await signer()
+  const name = '测试手机'
+  const nonce = crypto.getRandomValues(new Uint8Array(32))
+  const salt = Buffer.from(nonce).toString('base64url')
+  const identity = [serverId, fingerprint, key.publicKey, name, salt]
+  const commitment = hash(['dsakiko/nearby/commit/v1', ...identity]).toString('base64url')
+  const send = (step, body = {}) => f.post('auth/nearby', { step, serverId, fingerprint, ...body })
+  const begin = () => send('begin', { commitment, name, publicKey: key.publicKey })
+  const watch = () => f.admin('watchNearby')
+  expect((await send('hello')).value).toEqual({ version: 1, ready: false })
+  expect((await begin()).value.waiting).toBe(true)
+  await watch()
+  expect((await send('hello')).value).toMatchObject({ serverId, ready: true })
+  const request = (await begin()).value
+  expect((await begin()).value.waiting).toBe(true)
+  const transcript = [...identity, request.id, request.challenge]
+  const signature = await key.sign(JSON.stringify(['dsakiko/nearby/proof/v1', ...transcript]))
+  const proof = { id: request.id, signature, nonce: salt }
+  expect((await send('confirm', { ...proof, nonce: 'A'.repeat(43) })).problem).toBeTruthy()
+  expect((await send('confirm', { ...proof, signature: 'A'.repeat(128) })).problem).toBeTruthy()
+  expect((await f.admin('list')).nearby).toBeNull()
+  const result = (await send('confirm', proof)).value
+  expect(result.digits).toBeUndefined()
+  const shown = (await f.admin('list')).nearby
+  expect(shown.digits).toBe(
+    String(hash(['dsakiko/nearby/compare/v1', ...transcript]).readUInt32BE(0) % 1000000).padStart(
+      6,
+      '0'
+    )
+  )
+  expect(shown.pending.deviceId).toBe(result.deviceId)
+  expect(
+    (await f.post('auth/challenge', { serverId, deviceId: result.deviceId })).problem.code
+  ).toBe('pairing_pending')
+  await f.admin('approve', result.deviceId)
+  expect(await f.session(result.deviceId, key).getToken()).toBeTruthy()
+  expect((await f.invite()).invitation).toBe(invitation)
+  expect((await send('confirm', proof)).problem).toBeTruthy()
+})
+
+test('离开连接页、拒绝、取消、超期、关闭发现都不会留下可批准的附近申请', async () => {
+  const f = await fixture()
+  const { serverId, fingerprint } = f.qr
+  const key = await signer()
+  const name = 'Android'
+  const send = (step, body = {}) => f.post('auth/nearby', { step, serverId, fingerprint, ...body })
+  for (const action of ['leaveNearby', 'cancel', 'phone', 'expiry', 'disable']) {
+    f.advance(5000)
+    await f.admin('watchNearby')
+    const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+    const parts = [serverId, fingerprint, key.publicKey, name, nonce]
+    const commitment = createHash('sha256')
+      .update(JSON.stringify(['dsakiko/nearby/commit/v1', ...parts]))
+      .digest('base64url')
+    const { id, challenge } = (await send('begin', { name, publicKey: key.publicKey, commitment }))
+      .value
+    const signature = await key.sign(
+      JSON.stringify(['dsakiko/nearby/proof/v1', ...parts, id, challenge])
+    )
+    const { deviceId } = (await send('confirm', { nonce, id, signature })).value
+    if (action === 'phone') await send('cancel', { id })
+    else if (action === 'expiry') f.advance(5000)
+    else if (action === 'disable') await f.admin('configureNative', { discovery: false })
+    else await f.admin(action, id)
+    expect((await f.admin('list')).nearby).toBeNull()
+    await expect(f.admin('approve', deviceId)).rejects.toThrow()
+  }
 })

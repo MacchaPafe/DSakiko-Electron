@@ -60,7 +60,7 @@ export function QualitySettings() {
     !values.idleFps || values.idleFps === values.fps
       ? '空闲时保持当前上限，选择更低的帧率可省电。'
       : '空闲 10 秒后降帧，交互或播放动作时恢复。'
-  const restartHint = desktop ? '下次启动应用后生效' : '刷新页面后生效'
+  const restartHint = desktop || platformHost().computer ? '下次启动应用后生效' : '刷新页面后生效'
 
   function change(key) {
     return (value) => {
@@ -151,7 +151,9 @@ export function QualitySettings() {
       )}
       <p className="quality-device-note">
         <MonitorSmartphone size={15} aria-hidden="true" />
-        {desktop ? '画质设置仅保存在这台设备上。' : '画质设置仅保存在此设备的当前浏览器中。'}
+        {desktop || platformHost().computer
+          ? '画质设置仅保存在这台设备上。'
+          : '画质设置仅保存在此设备的当前浏览器中。'}
       </p>
     </div>
   )

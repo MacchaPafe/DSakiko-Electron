@@ -32,7 +32,9 @@ const labels = {
 }
 
 function modalParent() {
-  const dialogs = document.querySelectorAll('dialog:modal')
+  const dialogs = document.querySelectorAll(
+    CSS.supports('selector(dialog:modal)') ? 'dialog:modal' : 'dialog[open]'
+  )
   return dialogs[dialogs.length - 1] ?? document.body
 }
 

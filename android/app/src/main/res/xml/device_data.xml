@@ -1,0 +1,15 @@
+<data-extraction-rules>
+    <!-- 电脑身份和本机密钥成对存在，恢复其它设备的偏好或 WebView 数据会留下不可用的配对。 -->
+    <cloud-backup>
+        <exclude domain="root" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="database" path="."/>
+        <exclude domain="file" path="."/>
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="database" path="."/>
+        <exclude domain="file" path="."/>
+    </device-transfer>
+</data-extraction-rules>

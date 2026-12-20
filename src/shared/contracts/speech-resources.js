@@ -7,7 +7,7 @@
  * @typedef {{shared: {bert?: BertFiles, hubert?: HubertFiles, g2pw?: G2pwFiles, languageDetector?: {model?: GptSovitsFile}}, versions: Record<string, GptSovitsVersionFiles>}} GptSovitsResourceManifest 用途到资源引用的映射，不约束物理文件名或来源。
  */
 
-export const gptSovitsArchitectures = ['v1', 'v2', 'v4', 'v2Pro', 'v2ProPlus']
+export const gptSovitsArchitectures = ['v1', 'v2', 'v4', 'v5turbo', 'v2Pro', 'v2ProPlus']
 export const gptSovitsSharedFiles = {
   bert: ['config', 'weights', 'tokenizer'],
   hubert: ['config', 'weights', 'featureExtractor'],
@@ -77,7 +77,7 @@ export function selectGptSovitsFiles(manifest, architecture) {
     }
   }
   const version = manifest.versions[architecture] ?? {}
-  if (architecture === 'v4' && !version.vocoder) missing.push('vocoder')
+  if (['v4', 'v5turbo'].includes(architecture) && !version.vocoder) missing.push('vocoder')
   if (['v2Pro', 'v2ProPlus'].includes(architecture) && !version.speakerEncoder)
     missing.push('speakerEncoder')
   // baseSovits 仅在角色使用 LoRA 时必需，交给读取角色权重的加载器验证。

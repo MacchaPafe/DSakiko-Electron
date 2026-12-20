@@ -2,12 +2,12 @@
   "voices": {
     "schemaVersion": 1,
     "packageId": "character-voices",
-    "version": "1.0.0",
-    "createdAt": "2026-11-01T15:22:00.323Z",
+    "version": "1.2.0",
+    "createdAt": "2026-12-20T09:08:14.487Z",
     "components": [
       {
         "id": "voice.anon",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "metadata": "anon/voice.json",
         "requires": [
           "gsv.shared",
@@ -17,7 +17,7 @@
       },
       {
         "id": "voice.soyo",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "metadata": "soyo/voice.json",
         "requires": [
           "gsv.shared",
@@ -38,24 +38,144 @@
     ],
     "files": [
       {
-        "path": "anon/anon_X.wav_0008742720_0008876160.wav",
-        "sizeBytes": 266924,
-        "sha256": "513d40f5e7554f3eecfc5d79c47dc8022e6fffbd9d69efb8a965e0fc75813a28"
-      },
-      {
         "path": "anon/GPT-SoVITS_models/anon_v2pp_e8_s392.pth",
         "sizeBytes": 172765363,
         "sha256": "3ac1987a6e3eaae6f2b30a98e591e806ceab4238713bc22e9aea86e4d154c05e"
       },
       {
-        "path": "anon/GPT-SoVITS_models/anon_v2pp-e15.ckpt",
-        "sizeBytes": 155313312,
-        "sha256": "24a306c8cd1817ceda7b644739c9f92ecd2a2d53ea8d7f861b093475a5b93197"
+        "path": "anon/GPT-SoVITS_models/anon-gpt-e04.ckpt",
+        "sizeBytes": 155285309,
+        "sha256": "b9e350dff526424348d7a09dc364810b898b72650767c6e03fb441a03fb55f62"
+      },
+      {
+        "path": "anon/references/anon-0127.wav",
+        "sizeBytes": 432284,
+        "sha256": "fe2b9ecac28c993f7560d83e3a6be2eab034d82ebbc07b3d3d519866659610ed"
+      },
+      {
+        "path": "anon/references/anon-0761.wav",
+        "sizeBytes": 352336,
+        "sha256": "983fcb469c5c66b089b02ea928ac5fe00719450fb8cde74e734d94d5dda17f18"
+      },
+      {
+        "path": "anon/references/anon-0598.wav",
+        "sizeBytes": 381442,
+        "sha256": "73404e216e96c7732aeabebb568c9b9a54a8bd976e94e035ded4f266d14e25a7"
+      },
+      {
+        "path": "anon/references/anon-0280.wav",
+        "sizeBytes": 416312,
+        "sha256": "bcd0ff4995a71e8231415ae6cb4716222e6c9cbf9cc195f75b28cafe5015b933"
+      },
+      {
+        "path": "anon/references/anon-0595.wav",
+        "sizeBytes": 396768,
+        "sha256": "51176d6096a4def15ba98b04068ea87865d47deb675d21ddee6fd584fd187257"
+      },
+      {
+        "path": "anon/references/anon-0311.wav",
+        "sizeBytes": 533236,
+        "sha256": "6948dcd6637fbebd5c3d11a7df1ccea6c6572007f482eece8889bf8b4338821f"
+      },
+      {
+        "path": "anon/references/anon-0215.wav",
+        "sizeBytes": 504686,
+        "sha256": "9e3e2942a2d6f4f5ac2919451917ea88465978435fe369c39164fde40dc9c21e"
+      },
+      {
+        "path": "anon/references/anon-0999.wav",
+        "sizeBytes": 354716,
+        "sha256": "bfad18b0ec82652f78fe8e1a36ec8b07a58a3e80f2193adaf3f689a9a86fa1ef"
       },
       {
         "path": "anon/voice.json",
-        "sizeBytes": 1995,
-        "sha256": "60ec51e79d747f161c80bf79e63829da03b3a39028e6e980a31f4a14afcf0be2"
+        "sizeBytes": 3765,
+        "sha256": "91d1574154859a1958585296b14f87e3d5cecd2579efaf183c09b6b653cd3289"
+      },
+      {
+        "path": "soyo/GPT-SoVITS_models/soyo_v2pp-e15.ckpt",
+        "sizeBytes": 155313312,
+        "sha256": "569caaf62a51400b31bef6a123e151db9b71fede2c82ec01633439ccd7eb64d7"
+      },
+      {
+        "path": "soyo/GPT-SoVITS_models/soyo_v2pp_e8_s560.pth",
+        "sizeBytes": 172765363,
+        "sha256": "dbf2a1707046e79011ac3323b170b7f6be63f6eeee3e2fc10d88f75713635d87"
+      },
+      {
+        "path": "soyo/references/soyo-0710.wav",
+        "sizeBytes": 321088,
+        "sha256": "8fdd631301a5469ccc98f18dbb75da550ece1d88bdd6ae3e93c1a6b881e17656"
+      },
+      {
+        "path": "soyo/references/soyo-0239.wav",
+        "sizeBytes": 654298,
+        "sha256": "c1723a36808f57a16a9a41cba54015912edf05e4d24564d728639aa194fa5be9"
+      },
+      {
+        "path": "soyo/references/soyo-0654.wav",
+        "sizeBytes": 485980,
+        "sha256": "5df6a9c9d43fb100ca9760ead8c69e9daf1524d0d62352e5a842bda834e041cb"
+      },
+      {
+        "path": "soyo/references/soyo-0153.wav",
+        "sizeBytes": 479884,
+        "sha256": "4808ea47b8e98af97e551cda34c7e77270e9a58d4fe83d74b1cbee956033398d"
+      },
+      {
+        "path": "soyo/references/soyo-0706.wav",
+        "sizeBytes": 357522,
+        "sha256": "33d9e4882174c42a51bf1b7514d8beea8b8f44fea8de007c4ba36184709dfdba"
+      },
+      {
+        "path": "soyo/references/soyo-0355.wav",
+        "sizeBytes": 488802,
+        "sha256": "2743bda0f1f5fdf11d3eb265b9fbc70eb8af2e03589ff85498570835ee775718"
+      },
+      {
+        "path": "soyo/references/soyo-0715.wav",
+        "sizeBytes": 364542,
+        "sha256": "1ebb13a982482784ec08f81f2eae7de6df93cab35f3a64e2947041bc3b6914e0"
+      },
+      {
+        "path": "soyo/references/soyo-0702.wav",
+        "sizeBytes": 514934,
+        "sha256": "a0bcc5c11a1a5484189b31f61d37bbdc7372926e5978c9c6c98341d368d03508"
+      },
+      {
+        "path": "soyo/references/soyo-0285.wav",
+        "sizeBytes": 366578,
+        "sha256": "4ba2c9d6f15dd2e336ff5be8f9e89056ea7a14db2895fd851469c6af2ac50f54"
+      },
+      {
+        "path": "soyo/references/soyo-0349.wav",
+        "sizeBytes": 308026,
+        "sha256": "e290489eb6118c747b3a7a0cd79d9196f98659735646c3616f781b4e3127f710"
+      },
+      {
+        "path": "soyo/references/soyo-0397.wav",
+        "sizeBytes": 486386,
+        "sha256": "ffb17a8b8e78c3b570e713ca31f93703efa2870ae2ed0aa184b16fd86cc69872"
+      },
+      {
+        "path": "soyo/references/soyo-0314.wav",
+        "sizeBytes": 344980,
+        "sha256": "03dd99dff9897d753832f65e0481d6d5b0651dcce4bbdf3457df5209531829fa"
+      },
+      {
+        "path": "soyo/references/soyo-0276.wav",
+        "sizeBytes": 322440,
+        "sha256": "5fddfc9d286a340bdf0ad3a11d8e1ac1d2f06903a940402e44bbb8bb142357f0"
+      },
+      {
+        "path": "soyo/references/soyo-0718.wav",
+        "sizeBytes": 489910,
+        "sha256": "cb36898195a28b5d5563d96948850e51eb0302b4776e0a81c9a8653a57273833"
+      },
+      {
+        "path": "soyo/voice.json",
+        "sizeBytes": 9223,
+        "sha256": "30f16e5ae9113ca38baf3ab5e1b15da440981e10764791e4f0402079fea10e31"
       },
       {
         "path": "sakiko/black_sakiko.wav",
@@ -81,34 +201,9 @@
         "path": "sakiko/white_sakiko.wav",
         "sizeBytes": 388524,
         "sha256": "ab64e1a9fed1f144c00ff80d427dd6d91f014b19bd69a421eedaa32bed2a3dc2"
-      },
-      {
-        "path": "soyo/GPT-SoVITS_models/soyo_v2pp_e8_s560.pth",
-        "sizeBytes": 172765363,
-        "sha256": "dbf2a1707046e79011ac3323b170b7f6be63f6eeee3e2fc10d88f75713635d87"
-      },
-      {
-        "path": "soyo/GPT-SoVITS_models/soyo_v2pp-e15.ckpt",
-        "sizeBytes": 155313312,
-        "sha256": "569caaf62a51400b31bef6a123e151db9b71fede2c82ec01633439ccd7eb64d7"
-      },
-      {
-        "path": "soyo/soyo (12).wav2.wav",
-        "sizeBytes": 357804,
-        "sha256": "3e0dd8cbdd5ab853b09cad93b68b18eee07fd868b075d984d502f8cc43bd3eaf"
-      },
-      {
-        "path": "soyo/soyo (62).wav",
-        "sizeBytes": 407724,
-        "sha256": "4bc07353b706f565f702c3bc0c33b4991266c821f06e39d8a5325f5849403fc4"
-      },
-      {
-        "path": "soyo/voice.json",
-        "sizeBytes": 2490,
-        "sha256": "a411814a1ad78b373843ce379c332aafb64ca27de9e02facff35697ef37af955"
       }
     ],
-    "totalPayloadBytes": 986089581,
+    "totalPayloadBytes": 994394779,
     "note": "路径相对于本声明所在目录；files 不包含 release.json 本身。"
   },
   "asr": {

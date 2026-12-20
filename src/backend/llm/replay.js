@@ -62,13 +62,25 @@ export function semanticParts(parts) {
     return {
       kind: 'dialogue',
       lines: part.lines.map(
-        ({ speakerId, speakerLabel, formId, text, translation, emotion, performance }) => ({
+        ({
+          speakerId,
+          speakerLabel,
+          formId,
+          text,
+          translation,
+          emotion,
+          delivery,
+          voiceStyle,
+          performance
+        }) => ({
           speakerId,
           ...(speakerLabel && { speakerLabel }),
           formId,
           text,
           translation,
           emotion,
+          ...(delivery && { delivery }),
+          ...(voiceStyle && { voiceStyle }),
           performance
         })
       )

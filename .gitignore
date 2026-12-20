@@ -32,3 +32,13 @@ resources/builtin-characters/**
 
 # 由本地已授权的 Cubism SDK 链接生成。
 /src/renderer/src/performance/cubism/core.wasm
+
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/build/
+/android/app/build/
+/android/**/*.jks
+/android/**/*.keystore
+/android/**/*.p12
+/android/**/*.pem

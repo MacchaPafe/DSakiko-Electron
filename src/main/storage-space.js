@@ -190,6 +190,7 @@ function assetOwners(index, installed) {
       kind
     )
   for (const [owner, ids] of Object.entries(index.owners)) {
+    if (owner.startsWith('installation:gsv.')) tag(ids, 'gsv')
     if (owner.startsWith('chat:')) tag(ids, 'chat')
     if (owner.startsWith('character:') || owner.startsWith('installation:voice.')) tag(ids, 'voice')
   }

@@ -98,21 +98,26 @@ test.each([
   expect(await settings.get(key)).toBe(!enabled)
 })
 
-test.each(['cpu', 'mps'])('切换到 %s 时锁定 FP32，CUDA 的精度选择可持久保存', async (device) => {
-  const { settings, assets, roots } = await fixture()
-  const key = 'speechStartup.gptSovits.precision'
-  expect(await settings.get(key)).toBe('float32')
-  await settings.update({ speechStartup: { gptSovits: { device: 'cuda', precision: 'float16' } } })
-  expect(await new Settings({ directory: roots.appDataRoot, assets }).get(key)).toBe('float16')
-  await settings.set('speechStartup.gptSovits.device', device)
-  expect(await settings.get(key)).toBe('float32')
-  await expect(settings.set(key, 'float16')).rejects.toHaveProperty(
-    'problem.code',
-    'invalid_settings'
-  )
-  await settings.set('speechStartup.gptSovits.device', 'cuda')
-  expect(await settings.get(key)).toBe('float32')
-})
+test.each(['auto', 'cpu', 'mps'])(
+  '切换到 %s 时锁定 FP32，CUDA 的精度选择可持久保存',
+  async (device) => {
+    const { settings, assets, roots } = await fixture()
+    const key = 'speechStartup.gptSovits.precision'
+    expect(await settings.get(key)).toBe('float32')
+    await settings.update({
+      speechStartup: { gptSovits: { device: 'cuda', precision: 'float16' } }
+    })
+    expect(await new Settings({ directory: roots.appDataRoot, assets }).get(key)).toBe('float16')
+    await settings.set('speechStartup.gptSovits.device', device)
+    expect(await settings.get(key)).toBe('float32')
+    await expect(settings.set(key, 'float16')).rejects.toHaveProperty(
+      'problem.code',
+      'invalid_settings'
+    )
+    await settings.set('speechStartup.gptSovits.device', 'cuda')
+    expect(await settings.get(key)).toBe('float32')
+  }
+)
 
 test('旧的默认语速和停顿只迁移一次，显式设回旧数值可以持久保存', async () => {
   const { settings } = await fixture()
@@ -125,10 +130,73 @@ test('旧的默认语速和停顿只迁移一次，显式设回旧数值可以�
   expect((await settings.get()).speech).toEqual({
     enabled: false,
     speed: 0.88,
+    v5Speed: 1,
     sentencePauseMs: 500
   })
   await settings.update({ speech: { speed: 1, sentencePauseMs: 300 } })
-  expect((await settings.get()).speech).toEqual(legacy)
+  expect((await settings.get()).speech).toEqual({ ...legacy, v5Speed: 1 })
+})
+
+test.each([undefined, 1])(
+  '旧语音设置版本 %s 的 CPU 跟随当前平台默认值，手动选回后保持 CPU',
+  async (version) => {
+    const { settings, assets, roots } = await fixture()
+    const key = 'speechStartup.gptSovits.device'
+    const speech = { enabled: true, speed: 0.85, sentencePauseMs: 450 }
+    await writeJson(settings.file, {
+      settings: { revision: 6, speech, speechStartup: { gptSovits: { device: 'cpu' } } },
+      speechDefaultsVersion: version,
+      connections: {},
+      secrets: {}
+    })
+    const expected = process.platform === 'darwin' && process.arch === 'arm64' ? 'auto' : 'cpu'
+    expect(await settings.get(key)).toBe(expected)
+    expect((await settings.get()).speech).toMatchObject(speech)
+    await settings.set('speech.v5Speed', 1.05)
+    const saved = JSON.parse(await readFile(settings.file, 'utf8'))
+    expect(saved.speechDefaultsVersion).toBe(2)
+    expect(saved.settings.speechStartup.gptSovits.device).toBe(expected)
+    await settings.set(key, 'cpu')
+    const reopened = new Settings({ directory: roots.appDataRoot, assets })
+    expect(await reopened.get(key)).toBe('cpu')
+    expect(await reopened.get('speech.v5Speed')).toBe(1.05)
+  }
+)
+
+test.each(['mps', 'cuda', 'auto'])(
+  '升级保留已有的 %s 设备和精度，不重复迁移语速',
+  async (device) => {
+    const { settings } = await fixture()
+    const gptSovits = { device, precision: device === 'cuda' ? 'float16' : 'float32' }
+    const speech = { enabled: false, speed: 1, sentencePauseMs: 300 }
+    await writeJson(settings.file, {
+      settings: { revision: 5, speech, speechStartup: { gptSovits } },
+      speechDefaultsVersion: 1,
+      connections: {},
+      secrets: {}
+    })
+    const upgraded = await settings.get()
+    expect(upgraded.speechStartup.gptSovits).toMatchObject(gptSovits)
+    expect(upgraded.speech).toMatchObject(speech)
+  }
+)
+
+test('旧版自定义语速保留，V5 语速独立保存且不会受旧默认值迁移影响', async () => {
+  const { settings, assets, roots } = await fixture()
+  const speech = { enabled: true, speed: 0.85, sentencePauseMs: 450 }
+  await writeJson(settings.file, {
+    settings: { revision: 2, speech },
+    speechDefaultsVersion: 1,
+    connections: {},
+    secrets: {}
+  })
+  expect((await settings.get()).speech).toEqual({ ...speech, v5Speed: 1 })
+  await settings.set('speech.v5Speed', 1.1)
+  const reopened = new Settings({ directory: roots.appDataRoot, assets })
+  expect((await reopened.get()).speech).toEqual({ ...speech, v5Speed: 1.1 })
+  await expect(reopened.set('speech.v5Speed', 0)).rejects.toThrow('speech.v5Speed')
+  await reopened.set('speech.speed', 0.9)
+  expect(await reopened.get('speech.v5Speed')).toBe(1.1)
 })
 
 test('背景镜像默认使用 ModelScope，旧版国际预设延续 R2，自定义来源可以保存', async () => {

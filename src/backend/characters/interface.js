@@ -1,7 +1,7 @@
 import { extractAssetReferences } from '../resources/references.js'
 import path from 'node:path'
 import { pinOutfit } from './outfit-selection.js'
-import { missingVoiceMaterials } from '../../shared/reply-voice.js'
+import { isDelivery, isVoiceStyleKey, missingVoiceMaterials } from '../../shared/reply-voice.js'
 import { bangDreamCharacters } from './bang-dream.js'
 import {
   copy,
@@ -662,6 +662,7 @@ export class CharacterCatalog {
         description: item.description
       })),
       revision: character.revision,
+      bangDreamId: character.bangDreamId,
       formId: form.id,
       selfNameMode: character.selfNameMode ?? 'character',
       displayName: form.displayName,
@@ -710,11 +711,26 @@ export class CharacterCatalog {
    * 根据角色能力和台词情绪，选择对应的语音合成参考音频与模型权重。
    * @param {CharacterCapabilities} capabilities 已解析的角色能力快照。
    * @param {string | null} emotion 台词的情绪标签。若该情绪无专属参考音频，则回退使用默认参考音频。
+   * @param {string} [delivery] 台词的说话方式，缺失或未配置时沿用情绪匹配。
+   * @param {string} [voiceStyle] 仅允许当前形态配置的声线。
    * @returns {Promise<import('../../shared/contracts/characters.js').VoiceResolution>} 匹配到的语音合成参考材料；若未配置可用声音则返回静音降级结果。
    */
-  async resolveVoice(capabilities, emotion) {
+  async resolveVoice(capabilities, emotion, delivery, voiceStyle) {
     const voice = capabilities.voice
-    const reference = voice?.emotions?.[emotion] ?? voice?.defaultReference
+    const styles = voice?.voiceStyles ?? {}
+    const style =
+      isVoiceStyleKey(voiceStyle) && Object.hasOwn(styles, voiceStyle) ? styles[voiceStyle] : null
+    const styleRef = isDelivery(delivery) ? style?.deliveries?.[delivery] : null
+    const deliveryRef = isDelivery(delivery) ? voice?.deliveries?.[delivery] : null
+    const emotionRef =
+      emotion && Object.hasOwn(voice?.emotions ?? {}, emotion) ? voice.emotions[emotion] : null
+    const reference =
+      styleRef ?? style?.defaultReference ?? deliveryRef ?? emotionRef ?? voice?.defaultReference
+    let selected = 'default'
+    if (styleRef) selected = 'styleDelivery'
+    else if (style?.defaultReference) selected = 'styleDefault'
+    else if (deliveryRef) selected = 'delivery'
+    else if (emotionRef) selected = 'emotion'
     if (!voice || !reference)
       return {
         voice: null,
@@ -731,7 +747,7 @@ export class CharacterCatalog {
         referenceText: reference.text,
         referenceLanguage: reference.language
       },
-      selected: voice.emotions?.[emotion] ? 'emotion' : 'default',
+      selected,
       problems: []
     }
   }

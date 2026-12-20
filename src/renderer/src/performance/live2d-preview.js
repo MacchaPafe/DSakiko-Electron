@@ -533,28 +533,39 @@ export class Live2DPreview {
     this.app.ticker.maxFPS = this.idle && idleFps ? Math.min(fps, idleFps) : fps
   }
 
-  fit() {
+  // 拖动窗口或键盘改变视口时，先把新的逻辑坐标映射到现有缓冲区。
+  // 画布由 CSS 填满舞台，根容器的反向缩放抵消拉伸，两个演员共用这一份映射。
+  fitBuffer(width, height, settle) {
+    const { renderer, stage } = this.app
+    const resolution = this.renderResolution()
+    const changed = renderer.resolution !== resolution
+    // 1.5 倍下奇数宽度会取整到物理像素，比较逻辑尺寸会导致反复分配缓冲区。
+    const resized =
+      renderer.width !== Math.round(width * resolution) ||
+      renderer.height !== Math.round(height * resolution)
+    clearTimeout(this.settleBuffer)
+    if (this.stage && this.model && resized && !changed && !settle) {
+      stage.scale.set(renderer.screen.width / width, renderer.screen.height / height)
+      this.settleBuffer = setTimeout(() => {
+        this.fit(true)
+        // 重新分配缓冲会清空上一帧，低帧率待机时也要立即补画。
+        if (this.visible && !this.destroyed) this.app.render()
+      }, 100)
+      return
+    }
+    if (this.stage) stage.scale.set(1)
+    if (changed) {
+      this.setDirection(0)
+      renderer.resolution = resolution
+    }
+    if (changed || resized) renderer.resize(width, height)
+  }
+
+  fit(settle = false) {
     if (this.destroyed) return
     const bufferWidth = Math.max(1, this.element.clientWidth)
     const bufferHeight = Math.max(1, this.element.clientHeight)
-    // 引导分栏变宽时沿用已分配的画布，避免逐帧重设高分屏的渲染缓冲区。
-    if (this.ownsApp) {
-      const renderer = this.app.renderer
-      const resolution = this.renderResolution()
-      const changed = renderer.resolution !== resolution
-      if (changed) {
-        this.setDirection(0)
-        renderer.resolution = resolution
-      }
-      // 1.5 倍下奇数宽度会取整到物理像素，比较逻辑尺寸会导致反复分配缓冲区。
-      if (
-        changed ||
-        renderer.width !== Math.round(bufferWidth * resolution) ||
-        renderer.height !== Math.round(bufferHeight * resolution)
-      ) {
-        renderer.resize(bufferWidth, bufferHeight)
-      }
-    }
+    if (this.ownsApp) this.fitBuffer(bufferWidth, bufferHeight, settle)
     if (this.direction) this.setDirection(this.direction)
     if (!this.model || !this.bounds) return
     const width =
@@ -644,6 +655,7 @@ export class Live2DPreview {
   /** @returns {void} 销毁画布和全部窗口监听。 */
   destroy() {
     this.destroyed = true
+    clearTimeout(this.settleBuffer)
     cancelAnimationFrame(this.lightFrame)
     this.stopQuality?.()
     window.removeEventListener('resize', this.onDisplayChange)

@@ -207,7 +207,13 @@ export class Speech {
     const script = request.textFormat === 'spoken' ? request.text : spokenText(request.text)
     const languages = { Japanese: 'ja', Chinese: 'zh' }
     const language = languages[request.language] ?? request.language
-    const text = applyPronunciation(script, request.pronunciationOverrides, language)
+    const text = applyPronunciation(
+      script,
+      request.pronunciationOverrides,
+      language,
+      request.japaneseReadings,
+      request.speaker
+    )
     requireValue(text, 'empty_speech_text', '台词没有可朗读的内容。')
     const inputOwner = await this.assets.createTemporaryOwner(
       'speech-input',

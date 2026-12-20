@@ -1,6 +1,16 @@
 {% if section == 'format' %}
 [台词输出格式]
 lines 每项是一段自然的语义停顿，通常为 1 到 3 句。每条台词都必须提供 emotion，取值为 happiness、sadness、anger、surprise、fear、disgust、like 之一。
+delivery 可选，表示说话方式，取值为 {{ deliveryOptions }}。按台词意图和上下文选择，同一角色连续说话时保持语气自然连贯。例如同样是 like，轻快的邀请用 upbeat，安慰对方用 comforting。不要把标签写进台词。
+{% if styleSpeakers | length %}
+以下角色请在每句台词中用 voiceStyle 选择自己的声线，其他角色省略该字段。根据说话对象、关系和场合选择，场景延续时尽量保持上一句的声线。情绪起伏用 emotion 和 delivery 表达，无需跟着切换声线。
+{% for actor in styleSpeakers %}
+- {{ actor.speaker | dump }}
+{% for style in actor.voiceStyles %}
+  {{ style.id }}（{{ style.name }}）{{ style.description }}
+{% endfor %}
+{% endfor %}
+{% endif %}
 {% elif section == 'speakers' %}
 speaker 需要使用对应角色的台词署名：
 {% for character in characters %}

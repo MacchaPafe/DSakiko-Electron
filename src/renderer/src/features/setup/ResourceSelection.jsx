@@ -51,7 +51,8 @@ export function ResourceSelection({ state, flow }) {
   const options = state.catalog?.groups.flatMap((group) => group.options) ?? []
   const asr = options.find((item) => item.id === 'asr')
   const gsv = options.find((item) => item.id === 'gsv')
-  const accelerator = acceleratorLabel(gsv?.accelerator)
+  const architectures = options.filter((item) => item.id.startsWith('gsv.'))
+  const accelerator = acceleratorLabel(gsv?.accelerator, gsv?.appleSilicon)
   const engineDescription = [accelerator, '让角色开口说话'].filter(Boolean).join(' · ')
   const locked = Boolean(state.pending || state.refreshing)
   const voices = previewCharacters
@@ -106,6 +107,25 @@ export function ResourceSelection({ state, flow }) {
                   onToggle={flow.toggle}
                 />
               </div>
+              {architectures.length > 0 && (
+                <div className="resource-voices">
+                  <div className="resource-section-label">
+                    <h3>语音模型版本</h3>
+                    <span>选择角色后会自动勾选所需版本</span>
+                  </div>
+                  {architectures.map((item) => (
+                    <ResourceChoice
+                      key={item.id}
+                      option={item}
+                      title={item.name}
+                      description={item.unavailableReason || item.sourceLabel}
+                      selection={state.selection}
+                      locked={locked}
+                      onToggle={flow.toggle}
+                    />
+                  ))}
+                </div>
+              )}
               <div className="resource-voices">
                 <div className="resource-section-label">
                   <h3>角色语音</h3>

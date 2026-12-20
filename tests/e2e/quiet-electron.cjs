@@ -1,6 +1,11 @@
 // 仅由测试进程通过 Electron -r 加载。必须在新窗口第一次 show 之前接管，事后隐藏会先打断输入法。
 const { app, dialog } = require('electron')
-if (process.platform === 'darwin') app.setActivationPolicy('prohibited')
+if (process.platform === 'darwin') {
+  app.setActivationPolicy('prohibited')
+  // 后台模式恢复 Dock 会改变激活策略，测试进程不能抢走用户的输入焦点。
+  app.dock.hide = () => {}
+  app.dock.show = async () => {}
+}
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 app.commandLine.appendSwitch('mute-audio')

@@ -39,7 +39,8 @@ async function run() {
   const input = createInterface({ input: process.stdin, terminal: Boolean(process.stdin.isTTY) })
   const [line] = await once(input, 'line')
   input.close()
-  const invite = parseDeviceLink(line.trim())
+  const invite = parseDeviceLink(line.trim(), 'native')
+  if (invite.kind !== 'native') throw new Error('请复制手机客户端的配对链接。')
   if (invite.expiresAt <= Date.now()) throw new Error('邀请已过期。')
   const ca = await trustedCertificate(invite)
   const exchange = createDeviceExchange(invite.endpoint, (url, options) =>
@@ -62,6 +63,11 @@ async function run() {
       })
       if (!health.ok || (await health.json()).status !== 'running')
         throw new Error('未能确认服务状态。')
+      console.log(
+        '协商业务协议',
+        session.protocol.version,
+        session.protocol.capabilities.join('、')
+      )
       console.log('连接成功。测试密钥仅在本次运行中有效，请在桌面端撤销测试设备。')
       return
     } catch (error) {

@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { turboFiles } from './gsv-components.js'
 import { readFile } from 'node:fs/promises'
 import { fingerprint, requireValue, safeId } from '../core/support.js'
 import { relativeFile, stamp } from './files.js'
@@ -391,7 +392,8 @@ export async function scanLegacyDirectory(root, excludedRoots = [], gsvFiles = n
     })
   }
   const gsv = {}
-  for (const resource of sharedFiles) {
+  const extra = turboFiles.map((file) => ({ ...file, path: 'pretrained_models/' + file.path }))
+  for (const resource of [...sharedFiles, ...extra]) {
     // 下载包按解压成员查找旧文件；不遍历 pretrained_models，避免混入 ASR、embedding 或训练资料。
     const members = resource.archive ? resource.members : [resource]
     for (const member of members) {

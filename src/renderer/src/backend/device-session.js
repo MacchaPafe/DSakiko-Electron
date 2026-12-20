@@ -1,3 +1,4 @@
+import { deviceProtocol, selectProtocol } from '../../../shared/contracts/device-protocol.js'
 import { authenticationMessage, pairingMessage } from '../../../shared/contracts/device-auth.js'
 
 /** @param {string} endpoint 服务源。 @param {boolean} web 浏览器只能用当前页面同源，原生宿主要求 HTTPS。 @returns {void} 在发送凭据前检查地址。 */
@@ -25,13 +26,14 @@ export function createDeviceExchange(endpoint, fetcher = globalThis.fetch, web =
   checkDeviceOrigin(endpoint, web)
   return async (action, input) => {
     if (!['pair', 'challenge', 'session'].includes(action)) throw new Error('认证操作无效。')
+    const negotiate = !web && action === 'session'
     const response = await fetcher(endpoint + '/api/v1/auth/' + action, {
       method: 'POST',
       redirect: 'error',
       cache: 'no-store',
       credentials: 'omit',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input)
+      body: JSON.stringify(negotiate ? { ...input, protocol: deviceProtocol } : input)
     })
     const { value, problem } = await response.json()
     if (problem)
@@ -41,6 +43,11 @@ export function createDeviceExchange(endpoint, fetcher = globalThis.fetch, web =
         requiresPairing: action === 'challenge' && problem.code === 'unauthorized'
       })
     if (!response.ok || !value) throw new Error('设备认证失败。')
+    if (negotiate) {
+      const selected = selectProtocol(value.protocol)
+      if (selected.error || selected.version !== value.protocol.version)
+        throw new Error('电脑端版本过旧，请更新电脑端后再连接。')
+    }
     return value
   }
 }
@@ -59,7 +66,7 @@ export async function requestPairing(exchange, signer, { serverId, invitation },
 
 /**
  * @param {{serverId:string,deviceId:string,exchange:Exchange,signer:DeviceSigner,now?:()=>number}} options 已配对的身份。
- * @returns {{getToken:()=>Promise<string>,invalidate:(token:string)=>void}} 当前页面共享一次握手，不持久化临时令牌。
+ * @returns {{protocol?:object,getToken:()=>Promise<string>,invalidate:(token:string)=>void}} 当前页面共享一次握手，不持久化临时令牌。
  */
 export function createDeviceSession({ serverId, deviceId, exchange, signer, now = Date.now }) {
   let current
@@ -68,15 +75,22 @@ export function createDeviceSession({ serverId, deviceId, exchange, signer, now 
     const started = now()
     const { challenge } = await exchange('challenge', { serverId, deviceId })
     const input = { serverId, deviceId, challenge }
-    const { accessToken, ttlMs } = await exchange('session', {
+    const { accessToken, ttlMs, protocol } = await exchange('session', {
       ...input,
       signature: await signer.sign(authenticationMessage(input))
     })
     if (!accessToken || !Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error('认证响应无效。')
-    current = { token: accessToken, renewAt: started + ttlMs - Math.min(30000, ttlMs / 4) }
+    current = {
+      token: accessToken,
+      protocol,
+      renewAt: started + ttlMs - Math.min(30000, ttlMs / 4)
+    }
     return accessToken
   }
   return {
+    get protocol() {
+      return current?.protocol
+    },
     async getToken() {
       if (current && now() < current.renewAt) return current.token
       pending ??= renew().finally(() => {

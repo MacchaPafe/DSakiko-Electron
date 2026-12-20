@@ -86,7 +86,7 @@ class RealInferenceTests(unittest.IsolatedAsyncioTestCase):
                     duration = await asyncio.wait_for(worker.synthesize(request, output), timeout=request_timeout)
                     self.assertGreater(duration, 0)
                     samples, rate = soundfile.read(output)
-                    self.assertEqual(rate, 48000 if startup["architecture"] == "v4" else 32000)
+                    self.assertEqual(rate, 48000 if startup["architecture"] in ("v4", "v5turbo") else 32000)
                     self.assertEqual(samples.ndim, 1)
                     self.assertTrue(samples.any(), "不能把错误回退的静音当作合成成功")
                     self.assertAlmostEqual(1000 * len(samples) / rate, duration, delta=1)

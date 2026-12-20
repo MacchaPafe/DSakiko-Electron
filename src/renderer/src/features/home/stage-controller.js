@@ -1,4 +1,5 @@
 import { dialogueMarkdown } from '../../../../shared/dialogue-markdown.js'
+import { alignSoloReplay } from './solo-replay.js'
 import { SpeechSignal } from './speech-signal.js'
 import { dialogueKey } from './history.js'
 import { StageActor } from './stage-actor.js'
@@ -13,7 +14,7 @@ import {
 } from '../../../../shared/chat-history.js'
 
 /** @typedef {import('../../../../shared/contracts/presentation.js').ReplayMaterials} ReplayMaterials */
-/** @typedef {{recording?:boolean, muted: boolean, text: string, name: string, speakerId?:string, lineKey?:string, lineId?:string, guideId: string|null, translation: string|null, canReplayLine: boolean, replayingLine: boolean, lineReplayError: string|null, problem: string|null, loading: boolean, hasModel: boolean, modelsSettled: boolean, canRetryModel: boolean, characterId?:string|null, shownOutfitKey: string|null, failedOutfitKey: string|null, sides: boolean[]|null}} StageState 本地字幕和模型状态；modelsSettled 表示各模型均已绘制、确认缺省或明确失败。 */
+/** @typedef {{recording?:boolean, muted: boolean, text: string, name: string, speakerId?:string, lineKey?:string, lineId?:string, guideId: string|null, translation: string|null, canReplayLine: boolean, replayingLine: boolean, lineReplayError: string|null, problem: string|null, loading: boolean, hasModel: boolean, modelsSettled: boolean, canRetryModel: boolean, characterId?:string|null, shownOutfitKey: string|null, failedOutfitKey: string|null, sides: boolean[]|null, mobileAdjusted?:boolean}} StageState 本地字幕和模型状态；modelsSettled 表示各模型均已绘制、确认缺省或明确失败。 */
 const WAITING_FACE_DELAY_MS = 300
 const IDLE_FRAME_DELAY_MS = 10000
 
@@ -95,6 +96,7 @@ export class StageController {
     const failure = states.find((actor) => actor.problem)
     this.update({
       ...states[0],
+      mobileAdjusted: this.actors.some((actor) => actor.hasMobileFrame()),
       loading: states.some((item) => item.loading),
       hasModel: states.some((item) => item.hasModel),
       modelsSettled: states.every((item) => item.modelSettled),
@@ -109,14 +111,9 @@ export class StageController {
     this.mountActor(this.actors[0])
     this.actors[0].surface.app.ticker.add(() => this.tick())
     this.dragStart = (event) => {
+      if (this.dual) return
       this.lastModelPress = null
-      if (
-        this.drag ||
-        event.button !== 0 ||
-        this.dual ||
-        !this.actors[0].surface.model ||
-        this.state.loading
-      )
+      if (this.drag || event.button !== 0 || !this.actors[0].surface.model || this.state.loading)
         return
       this.drag = {
         pointerId: event.pointerId,
@@ -159,8 +156,8 @@ export class StageController {
         const surface = this.actors[0].surface
         const rect = element.getBoundingClientRect()
         const point = surface.model?.toLocal({
-          x: ((event.clientX - rect.left) * element.clientWidth) / rect.width,
-          y: ((event.clientY - rect.top) * element.clientHeight) / rect.height
+          x: ((event.clientX - rect.left) * surface.app.screen.width) / rect.width,
+          y: ((event.clientY - rect.top) * surface.app.screen.height) / rect.height
         })
         const bounds = surface.bounds
         if (
@@ -172,7 +169,8 @@ export class StageController {
           point.y <= bounds.top + bounds.height
         ) {
           if (this.actors[0].surface.mobileFrame) this.lastModelPress = event.pointerId
-          this.localMotions.idleGesture()
+          // 移动剧情的轻触属于播放器，拖动和缩放仍由画布处理。
+          if (!surface.mobileFrame || !this.player.storyCaptions) this.localMotions.idleGesture()
         }
       }
     }
@@ -185,6 +183,7 @@ export class StageController {
       passive: true
     })
     element.addEventListener('pointermove', this.wakeStage)
+    element.ownerDocument?.defaultView?.addEventListener('resize', this.wakeStage)
     element.ownerDocument?.addEventListener('pointerdown', this.noteActivity, true)
     element.ownerDocument?.addEventListener('keydown', this.noteActivity, true)
     element.addEventListener('pointerdown', this.dragStart)
@@ -409,7 +408,11 @@ export class StageController {
         actor.planKey = null
         actor.desiredPlanKey = null
       })
-      this.player.replay(materials, { kind, onEnd: finish })
+      const current = this.player.latest?.progress?.scene
+      const playback = this.dual
+        ? materials
+        : alignSoloReplay(materials, current, this.actors[0].surface)
+      this.player.replay(playback, { kind, onEnd: finish })
       if (this.player.readingLog) this.syncActorVisibility()
     } catch (error) {
       finish(error)
@@ -419,6 +422,8 @@ export class StageController {
   stopReplay(chatId) {
     const request = this.replayRequest
     if (request && (!chatId || chatId === request.chatId)) request.finish()
+    else if (chatId && chatId === this.chatId && this.player.replaySession?.turnId)
+      this.player.resumeLive()
   }
   /**
    * @param {import('../../../../shared/contracts/conversation.js').ConversationSnapshot|null} snapshot 当前聊天的正式快照。
@@ -478,7 +483,9 @@ export class StageController {
       this.actors.forEach((actor) => actor.clearTimedMotion())
       for (const actor of this.actors) actor.desiredPlanKey = null
       if (this.draftSlot) {
-        this.presentSolo(this.actors[0], this.draftSlot, null, this.visible, null, false, null)
+        const presentation = this.preview?.[this.draftSlot.id]
+        const slot = presentation ? { ...this.draftSlot, presentation } : this.draftSlot
+        this.presentSolo(this.actors[0], slot, null, this.visible, null, false, null)
       } else this.localMotions.suspend()
       this.showHistory(null)
       return
@@ -487,7 +494,9 @@ export class StageController {
     const holdDialoguePose =
       snapshot.mode === 'replay' || Boolean(progress.current) || Boolean(progress.holdDialoguePose)
     for (const [index, actor] of this.actors.entries()) {
-      const target = this.dual ? this.slots[index] : slot
+      const base = this.dual ? this.slots[index] : slot
+      const preview = !current && this.preview?.[base?.id]
+      const target = preview ? { ...base, presentation: preview } : base
       const speaking = Boolean(
         snapshot.manualPauseMs === null && current && target?.id === current.guide.slotId
       )
@@ -667,7 +676,11 @@ export class StageController {
   }
 
   // 记录遮挡只停画布。页面后台才交给播放器的 setVisible，二者不能互相覆盖。
-  setObscured(value) {
+  setObscured(value, reason = 'history') {
+    this.covers ??= new Set()
+    if (value) this.covers.add(reason)
+    else this.covers.delete(reason)
+    value = this.covers.size > 0
     if (this.closed || !!this.obscured === value) return
     this.obscured = value
     if (value) this.localMotions.suspend()
@@ -711,7 +724,7 @@ export class StageController {
     if (!visible) {
       this.actors.forEach((actor) => actor.clearThinkingMotion())
       this.actors.forEach((actor) => actor.clearTimedMotion())
-      this.stopReplay()
+      if (!this.player.independent) this.stopReplay()
       this.analyse(null)
     } else {
       this.progress(this.player.getSnapshot())
@@ -732,7 +745,8 @@ export class StageController {
   async saveFrame(index) {
     const actor = this.actors[index]
     const slot = this.slots?.[index]
-    if (!this.dual || !actor?.modelKey || !slot || actor.awaitingModel) return
+    if (!this.dual || actor?.mobileLayouts || !actor?.modelKey || !slot || actor.awaitingModel)
+      return
     const key = stageModelKey(slot.presentation)
     if (!slot.outfitKey || key !== actor.state.shownOutfitKey) return
     await this.client.conversations.patchSettings(this.chatId, {
@@ -760,6 +774,7 @@ export class StageController {
     if (this.noteActivity) {
       this.element.ownerDocument?.removeEventListener('wheel', this.wakeStage, true)
       this.element.removeEventListener('pointermove', this.wakeStage)
+      this.element.ownerDocument?.defaultView?.removeEventListener('resize', this.wakeStage)
       this.element.ownerDocument?.removeEventListener('pointerdown', this.noteActivity, true)
       this.element.ownerDocument?.removeEventListener('keydown', this.noteActivity, true)
     }

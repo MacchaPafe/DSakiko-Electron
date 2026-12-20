@@ -6,7 +6,7 @@ export async function verifySlashCommands(page, backend, chatId) {
   const palette = page.getByRole('listbox', { name: '聊天命令' })
   const selected = palette.getByRole('option', { selected: true })
   const execute = page.getByRole('button', { name: '执行命令', exact: true })
-  const expand = page.getByRole('button', { name: '全窗口舞台', exact: true })
+  const expand = page.getByRole('button', { name: '进入剧情模式', exact: true })
   const clear = page.getByRole('alertdialog', { name: '清空当前对话？' })
   const confirmClear = clear.getByRole('button', { name: '清空对话', exact: true })
   const snapshot = () => backend.conversations.getSnapshot(chatId)

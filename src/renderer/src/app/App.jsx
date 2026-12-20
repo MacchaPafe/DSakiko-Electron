@@ -59,6 +59,10 @@ function AppContent() {
     if (!client) return
     return renewOnVisible(platformHost().lifecycle, client.assets)
   }, [client])
+  useEffect(() => {
+    if (state.view !== 'welcome' || state.pending) return
+    return platformHost().windowControls?.onPrepareRelease(() => true)
+  }, [state.view, state.pending])
   const home = state.view === 'home'
   const startupPending = home && state.restoringHome && !stageRevealed
   useLayoutEffect(() => {

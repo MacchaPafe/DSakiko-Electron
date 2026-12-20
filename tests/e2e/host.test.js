@@ -234,6 +234,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     'dismissFeedback',
     'exportFeedback',
     'getBackendConnection',
+    'getBackgroundSettings',
     'getCharacterStorageUsage',
     'getFeedbackNotices',
     'getRuntimeInfo',
@@ -247,6 +248,8 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     'manageDevices',
     'onAppUpdate',
     'onFeedbackChange',
+    'onOpenDevices',
+    'onPrepareRelease',
     'onWindowVisibility',
     'openFeedbackFolder',
     'openProviderKeyPage',
@@ -260,8 +263,10 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     'saveDiagnosticJson',
     'selectLegacyDirectory',
     'selectVertexAccount',
+    'setBackgroundSetting',
     'setUiPreference',
-    'setWindowCloseBehavior'
+    'setWindowCloseBehavior',
+    'takeWindowSession'
   ])
   expect(
     await page.evaluate(() => window.dsakikoHost.chatGPTAccount('access', 'test'))

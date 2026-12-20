@@ -115,8 +115,15 @@
 .device-access-link {
   margin-top: 6px;
 }
-.device-advanced {
-  margin-top: 18px;
+.device-sections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+.device-switches > div {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 14px;
 }
 .device-advanced summary {
   cursor: pointer;
@@ -154,4 +161,32 @@
   background: var(--muted);
   border-radius: 10px;
   line-height: 1.6;
+}
+.device-bindings {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.device-binding {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.device-binding p,
+.device-adapters p {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.device-digits {
+  font-size: 30px;
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+  color: var(--primary);
+  white-space: pre;
 }

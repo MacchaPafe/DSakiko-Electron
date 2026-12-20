@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import {
   placeToolbar,
   placeFromToggle,
+  placeStoryButton,
   relativeAnchor,
   placeWardrobe
 } from '../../src/renderer/src/features/home/stage-toolbar-layout.js'
@@ -55,6 +56,28 @@ test('服装面板随右侧工具栏向左，随底部工具栏向上，定位�
   const above = placeWardrobe(stage, bottomBar, trigger, size, true)
   expect(above.left).toBe(bottomBar.left)
   expect(above.top + size.height).toBeLessThan(bottomBar.top)
+})
+
+test('未定位时右上角向下展开，剧情入口避让开关，旧版左下角锚点仍向上展开', () => {
+  const position = placeFromToggle(null, stage, sizes)
+  expect(position).toMatchObject({ left: 676, top: 44, orientation: 'vertical', reverse: true })
+  const story = { width: 88, height: 44 }
+  expect(placeStoryButton(stage, { ...position, ...sizes.vertical }, story)).toEqual({
+    left: 580,
+    top: 46
+  })
+  const saved = {
+    x: 48 / stage.width,
+    y: 626 / stage.height,
+    orientation: 'vertical',
+    reverse: false
+  }
+  const old = placeFromToggle(saved, stage, sizes)
+  expect(old).toMatchObject({ left: 24, top: 369, orientation: 'vertical', reverse: false })
+  expect(placeStoryButton(stage, { ...old, ...sizes.vertical }, story)).toEqual({
+    left: 636,
+    top: 46
+  })
 })
 
 test('开关向四边展开，收起中心在窗口缩放后保持相对位置', () => {

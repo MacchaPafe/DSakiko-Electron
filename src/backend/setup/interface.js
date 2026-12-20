@@ -19,6 +19,13 @@ import { createLegacySource } from './legacy-source.js'
 import { extractAssetReferences } from '../resources/references.js'
 import { processUsesResources } from '../resources/process.js'
 import { diskFiles, reclaimableFileBytes, resourceUsage } from '../storage/disk-usage.js'
+import {
+  architectureOptions,
+  gsvComponentId,
+  installationView,
+  inspectSovits
+} from './gsv-components.js'
+import { selectVoice } from '../speech/voice-selection.js'
 import { SetupCatalog, setupGroups } from './catalog.js'
 import { scanLegacyDirectory, validateLegacySource } from './legacy.js'
 import { checkSpace, copyNew, sourcePath, stamp, walk } from './files.js'
@@ -191,6 +198,8 @@ export class ResourceSetup {
       if (!/^[a-zA-Z0-9-]+\.json$/.test(name)) continue
       const job = await readJson(path.join(this.directory, 'jobs', name))
       this.rememberLegacyChatConnections(job)
+      if (job.status === 'succeeded' && Object.keys(job.refs ?? {}).length)
+        await this.releaseCompleted(job).catch((error) => this.assets.reportMaintenance(error))
       if (job.status === 'running') {
         job.status = 'paused'
         job.phase = 'interrupted'
@@ -336,7 +345,14 @@ export class ResourceSetup {
     )
       return false
     try {
-      for (const ref of extractAssetReferences(item.refs ?? {})) await this.assets.localPath(ref)
+      // 旧版同一记录还持有可选模型。某个声码器离线时，其他架构仍应能使用公共前端。
+      const refs =
+        component.id === 'gsv.models'
+          ? Object.entries(item.refs ?? {})
+              .filter(([name]) => gsvComponentId(name) === 'gsv.models')
+              .map(([, ref]) => ref)
+          : item.refs
+      for (const ref of extractAssetReferences(refs ?? {})) await this.assets.localPath(ref)
       for (const file of Object.values(item.runtime ?? {})) await stat(file)
       return true
     } catch {
@@ -372,7 +388,9 @@ export class ResourceSetup {
       await this.reconcileVoicePackages(components, installed)
       installed = await this.installations()
     }
+    installed = installationView(installed, components, componentContentId)
     const groups = copy(setupGroups)
+    if (options.managed) await this.describeVoiceDependencies(groups)
     const gsvRuntime = components.find((item) => item.id === 'gsv.runtime')
     const accelerator = gsvRuntime?.target?.endsWith('-cuda') ? 'cuda' : 'cpu'
     const selectedForEstimate = []
@@ -396,8 +414,8 @@ export class ResourceSetup {
                 installed[component.id]?.complete !== false
               : await this.componentReady(component, installed)
           if (!ready || (options.managed && this.componentUpdate(component, installed))) {
-            if (component.id === 'gsv.models' && !this.componentUpdate(component, installed))
-              await this.reuseGsv(component, installed['gsv.models'])
+            if (component.kind === 'gsv' && !this.componentUpdate(component, installed))
+              await this.reuseGsv(component, installed[component.id])
             if (options.managed && component.kind === 'voice' && target) {
               const materials = target.forms.map(configuredVoice)
               const reused = await this.voiceReuse.matchingFiles(
@@ -416,10 +434,21 @@ export class ResourceSetup {
         option.sizeKnown = option.available
         option.unavailableReason =
           missing.find((item) => !item.available)?.unavailableReason ?? null
-        if (option.id === 'gsv' || missing.some((item) => item.id === 'gsv.runtime'))
+        if (option.id === 'gsv' || missing.some((item) => item.id === 'gsv.runtime')) {
           option.accelerator = accelerator
+          if (this.appleSilicon) option.appleSilicon = true
+        }
         // 公共引擎已单列展示，角色行只计自身语音；底部总量仍按完整依赖去重。
-        const ownMissing = voice ? missing.filter((item) => item.id === voice.id) : missing
+        const architecture = architectureOptions.some((item) => item.id === option.id)
+        const ownMissing =
+          voice || architecture ? missing.filter((item) => item.id === option.id) : missing
+        if (architecture) {
+          option.requiresSelection = missing.some((item) => item.id !== option.id) ? 'gsv' : null
+          if (option.id === 'gsv.v5turbo') {
+            const mirror = await this.settings?.get?.('downloads.voice')
+            option.sourceLabel = mirror === 'huggingface' ? 'Hugging Face' : 'ModelScope'
+          }
+        }
         option.downloadBytes = downloadFiles(ownMissing).reduce(
           (sum, file) => sum + file.sizeBytes,
           0
@@ -427,13 +456,16 @@ export class ResourceSetup {
         if (voice) {
           option.characterId = target?.id ?? null
           if (!target && !candidate) option.unavailableReason = '角色不存在，无法安装这份语音。'
-          option.requiresSelection = missing.some((item) => item.id.startsWith('gsv.'))
-            ? 'gsv'
-            : null
+          const dependency = missing.find((item) =>
+            architectureOptions.some((option) => option.id === item.id)
+          )
+          option.requiresSelection =
+            dependency?.id ?? (missing.some((item) => item.id.startsWith('gsv.')) ? 'gsv' : null)
         }
         if (options.managed) {
           const records = selected.map((item) => installed[item.id]).filter(Boolean)
-          const own = voice ? records.filter((item) => item.id === voice.id) : records
+          const own =
+            voice || architecture ? records.filter((item) => item.id === option.id) : records
           option.installedBytes = await this.installedBytes(own)
           option.installed = selected.every((item) => installed[item.id]?.status === 'ready')
           if (voice) option.installed = Boolean(installed[voice.id]?.voiceDefinition)
@@ -443,7 +475,8 @@ export class ResourceSetup {
               .filter(Boolean)
               .join(' / ') || null
           option.updateAvailable = selected.some((item) => this.componentUpdate(item, installed))
-          if (!voice) option.waiting = Boolean(this.runtimeWaiting?.(option.id))
+          if (!voice)
+            option.waiting = Boolean(this.runtimeWaiting?.(architecture ? 'gsv' : option.id))
           if (voice && target) option.forms = await this.voiceOptions(target)
           if (
             option.id === 'asr' &&
@@ -479,6 +512,29 @@ export class ResourceSetup {
       runtimePublished: components
         .filter((item) => item.kind === 'runtime')
         .every((item) => item.available)
+    }
+  }
+
+  /** 只读取已保存的角色权重头，告诉用户哪一行能补齐其自定义或导入语音。 */
+  async describeVoiceDependencies(groups) {
+    const options = groups.find((group) => group.id === 'speech').options
+    const preferences = await this.settings.get('v5TurboCharacters')
+    for (const { id, name } of await this.characters.list()) {
+      const character = await this.characters.get(id)
+      for (const form of character?.forms ?? []) {
+        const voice = configuredVoice(form)
+        if (!voice?.sovitsWeights) continue
+        const file = await this.assets.localPath(voice.sovitsWeights).catch(() => null)
+        if (!file) continue
+        const detected = await inspectSovits(file).catch(() => null)
+        let architecture = detected?.architecture
+        if (preferences.includes(id)) architecture = 'v5turbo'
+        if (architecture === 'v2Pro') architecture = 'v2ProPlus'
+        const item = options.find((option) => option.id === 'gsv.' + architecture)
+        if (!item) continue
+        item.requiredBy ??= []
+        if (!item.requiredBy.includes(name)) item.requiredBy.push(name)
+      }
     }
   }
 
@@ -557,7 +613,7 @@ export class ResourceSetup {
             if (Object.keys(matched).length < 3) continue
             metadata ??= await this.voiceReuse.definition(component)
             if (!metadata) break
-            const definition = voiceDefinition(component, matched, metadata)
+            const definition = voiceDefinition(component, matched, metadata, await this.turboBase())
             const expected = definition.forms[form.id] ?? definition.forms.default
             if (!expected || fingerprint(expected) !== fingerprint(form.voice)) continue
             Object.assign(refs, matched)
@@ -631,7 +687,14 @@ export class ResourceSetup {
         )
         for (const [name, asset] of Object.entries(refs))
           fileNames.set(asset.id, path.posix.basename(name))
-        incoming = voiceDefinition(component, refs, await this.voiceReuse.definition(component))
+        const base = (await this.turboBase()) ?? { id: 'download-v5turbo' }
+        fileNames.set(base.id, 'V5 Turbo 共享底模')
+        incoming = voiceDefinition(
+          component,
+          refs,
+          await this.voiceReuse.definition(component),
+          base
+        )
         version = component.version
         download = true
       }
@@ -758,6 +821,7 @@ export class ResourceSetup {
     requireValue(['gsv', 'asr'].includes(kind))
     const installed = await this.installations()
     const ids = [kind + '.runtime', kind + '.models']
+    if (kind === 'gsv') ids.push(...architectureOptions.map((item) => item.id))
     const records = ids.map((id) => installed[id]).filter(Boolean)
     const refs = extractAssetReferences(records.map(({ refs }) => refs))
     const jobs = []
@@ -1073,7 +1137,13 @@ export class ResourceSetup {
           if (file.mode === 'copy') job.planBytes.added += file.sizeBytes
         }
       } else {
-        const installed = await this.installations()
+        const records = await this.installations()
+        const catalogOptions = {
+          accelerator: options.accelerator,
+          installedTarget: await this.installedGsvTarget(records)
+        }
+        const components = await this.catalog.components?.(catalogOptions)
+        const installed = installationView(records, components ?? [], componentContentId)
         job.options.selection = copy(options.selection)
         job.options.managed = options.managed === true
         if (options.voiceUpdate) {
@@ -1082,10 +1152,11 @@ export class ResourceSetup {
         }
         job.voicePreferenceRevision = (await this.settings.voicePreference()).revision
         job.voiceTargets = {}
-        for (const component of await this.catalog.select(options.selection, {
-          accelerator: options.accelerator,
-          installedTarget: await this.installedGsvTarget(installed)
-        })) {
+        for (const component of await this.catalog.select(
+          options.selection,
+          catalogOptions,
+          components
+        )) {
           if (component.kind === 'voice') {
             const target = await this.voiceTarget(component.characterId)
             requireValue(
@@ -1118,8 +1189,8 @@ export class ResourceSetup {
             )
           if (component.kind === 'voice' && job.options.managed)
             await this.reuseVoicePackage(component, installed[component.id], job)
-          if (component.id === 'gsv.models' && !updating)
-            await this.reuseGsv(component, installed['gsv.models'], job)
+          if (component.kind === 'gsv' && !updating)
+            await this.reuseGsv(component, installed[component.id], job)
           job.selected.push(component)
         }
         if (job.selected.some((item) => item.target === 'win32-x64-cuda')) {
@@ -1215,6 +1286,7 @@ export class ResourceSetup {
               source: job.progress?.source ?? null,
               totalBytes: job.planBytes.download,
               ...(gsv && { accelerator: gsv.target?.endsWith('-cuda') ? 'cuda' : 'cpu' }),
+              ...(gsv?.target === 'darwin-arm64-cpu' && { appleSilicon: true }),
               cpuFallbackBytes: canUseCpu(job)
                 ? downloadPlanBytes([job.cpuFallback]).download
                 : null,
@@ -1487,6 +1559,34 @@ export class ResourceSetup {
     await this.cleanDownloadCache()
   }
 
+  /** @param {SetupJob} job 已确认成功的任务。 @returns {Promise<void>} 只回收本次交接的资源，失败、暂停和未完成的计划仍能续传。 */
+  async releaseCompleted(job) {
+    if (job.status !== 'succeeded' || !['legacy', 'download'].includes(job.kind)) return
+    const refs = extractAssetReferences(job.refs)
+    if (!refs.length) return
+    const owner = 'setup:' + job.id
+    if (job.kind === 'download' && !job.options?.managed) {
+      // 早期下载可能没有安装记录。仅在每一项都已由独立安装接管时解绑。
+      const state = await this.assets.state()
+      const installed = new Set(
+        Object.entries(state.owners)
+          .filter(([key]) => key.startsWith('installation:'))
+          .flatMap(([, ids]) => ids)
+      )
+      if (!refs.every((ref) => installed.has(ref.id))) return
+    }
+    // 任务文件和资源索引共用提交日志，中断后从实际落盘的 refs 恢复。
+    const completed = { ...job, refs: {} }
+    await this.assets.commitReferences(owner, {}, () => writeJson(this.jobFile(job.id), completed))
+    job.refs = {}
+    // 下载的安装和运行时文件沿用各自的清理策略。旧导入的复制件才在此按引用回收。
+    if (job.kind === 'legacy') {
+      const result = await this.assets.collectUnused({ resources: refs })
+      for (const failure of result.failed)
+        this.assets.reportMaintenance({ problem: failure.problem })
+    }
+  }
+
   async execute(job, signal) {
     if (job.kind === 'legacy') {
       await this.importLegacy(job, signal)
@@ -1528,12 +1628,8 @@ export class ResourceSetup {
     job.completedAt = Date.now()
     job.phase = 'complete'
     job.progress = null
-    if (job.kind === 'download' && job.options.managed) job.refs = {}
     await this.save(job)
-    if (job.kind === 'download' && job.options.managed)
-      await this.assets
-        .releaseWhenPossible('setup:' + job.id)
-        .catch((error) => this.assets.reportMaintenance(error))
+    await this.releaseCompleted(job).catch((error) => this.assets.reportMaintenance(error))
   }
 
   async importFile(job, key, signal) {
@@ -1674,9 +1770,7 @@ export class ResourceSetup {
         await bindGsv(this.settings, refs)
         const resources = await this.settings.get('speechStartup.gptSovits.resources')
         const complete =
-          ['v4', 'v2ProPlus'].every(
-            (version) => selectGptSovitsFiles(resources, version).missing.length === 0
-          ) &&
+          selectGptSovitsFiles(resources, 'v2').missing.length === 0 &&
           Object.keys(refs).some((name) => name.includes('nltk_data/')) &&
           Object.keys(refs).some((name) => name.endsWith('open_jtalk_dic_utf_8-1.11/sys.dic'))
         const record = {
@@ -1864,7 +1958,8 @@ export class ResourceSetup {
         kind: record.id.startsWith('voice.') ? 'voice' : 'gsv'
       }
       if (!(await this.installedReady(component, installed))) continue
-      if (record.id === 'gsv.models') await bindGsv(this.settings, record.refs)
+      if (record.id.startsWith('gsv.') && record.id !== 'gsv.runtime')
+        await bindGsv(this.settings, record.refs)
       if (record.voiceDefinition)
         await this.queue.run('voice-changes', async () => {
           const current = (await this.installations())[record.id]
@@ -2008,10 +2103,27 @@ export class ResourceSetup {
         entry.gptWeights?.id === voice.gptWeights?.id &&
         entry.sovitsWeights?.id === voice.sovitsWeights?.id
     )
-    const versions =
-      matchesWeights && voicePackage.architecture
-        ? [voicePackage.architecture]
-        : ['v4', 'v2ProPlus']
+    if (!voice?.sovitsWeights) return false
+    let detected
+    if (matchesWeights && voicePackage.architecture)
+      detected = { architecture: voicePackage.architecture }
+    else {
+      try {
+        detected = await inspectSovits(await this.assets.localPath(voice.sovitsWeights))
+      } catch {
+        return false
+      }
+    }
+    if (detected) {
+      const files = resources.versions[detected.architecture]
+      if (detected.lora && !files?.baseSovits) return false
+      try {
+        for (const ref of extractAssetReferences(files ?? {})) await this.assets.localPath(ref)
+      } catch {
+        return false
+      }
+    }
+    const versions = detected ? [detected.architecture] : ['v4', 'v2ProPlus', 'v5turbo']
     if (!versions.some((version) => selectGptSovitsFiles(resources, version).missing.length === 0))
       return false
     return this.voiceReady(voice)
@@ -2032,12 +2144,15 @@ export class ResourceSetup {
       asrReady = checks.every((check) => check.status === 'fulfilled' && check.value.isFile())
     }
     const preference = await this.settings.voicePreference()
+    const global = await this.settings.get()
     const characters = []
     for (const summary of await this.characters.list()) {
       const role = await this.characters.get(summary.id)
       if (!role) continue
       for (const form of role.forms) {
-        const ready = gsvReady && (await this.speechMaterialsReady(role.id, form.voice, installed))
+        const selected = await selectVoice({ id: role.id, voice: form.voice }, global, this.assets)
+        const ready =
+          gsvReady && (await this.speechMaterialsReady(role.id, selected.voice, installed))
         characters.push({
           characterId: role.id,
           formId: form.id,
@@ -2046,7 +2161,12 @@ export class ResourceSetup {
         })
       }
     }
-    return { asrReady, gsvReady, characters }
+    return { asrReady, gsvReady, characters, appleSilicon: this.appleSilicon }
+  }
+
+  // 远程客户端也必须以运行语音服务的主机为准。
+  get appleSilicon() {
+    return this.catalog.platform === 'darwin' && this.catalog.arch === 'arm64'
   }
 
   async installComponent(job, component, signal) {
@@ -2180,7 +2300,7 @@ export class ResourceSetup {
     const bind = await this.canBind(job)
     let voice = null
     if (component.kind === 'voice') {
-      const definition = await this.readVoiceDefinition(component, prepared, destination)
+      const definition = await this.readVoiceDefinition(component, prepared, destination, job)
       voice = {
         characterId: component.characterId,
         architecture: definition.architecture,
@@ -2220,34 +2340,34 @@ export class ResourceSetup {
         await this.activate(record)
       })
     } else await this.activate(record)
-    if (component.id === 'gsv.runtime')
-      await this.settings.update({
-        speechStartup: {
-          gptSovits: {
-            device: component.target.endsWith('-cuda') ? 'cuda' : 'cpu'
-          }
-        }
-      })
+    if (component.id === 'gsv.runtime') await this.syncSpeechDevice(component.target)
     if (['asr', 'gsv', 'runtime'].includes(component.kind))
       await this.onRuntimeChanged?.(component.id.split('.')[0])
     job.results.push({ kind: 'component', id: component.id, status: 'installed' })
     return true
   }
 
+  /** @param {string} target 运行包标识。Apple Silicon 单个运行包兼容三种选择，升级时保留用户偏好。 */
+  async syncSpeechDevice(target) {
+    if (target === 'darwin-arm64-cpu') {
+      if ((await this.settings.get('speechStartup.gptSovits.device')) !== 'cuda') return
+      await this.settings.set('speechStartup.gptSovits.device', 'auto')
+      return
+    }
+    await this.settings.set(
+      'speechStartup.gptSovits.device',
+      target.endsWith('-cuda') ? 'cuda' : 'cpu'
+    )
+  }
+
   /** 基础模型与运行环境均准备完成后才切换安装记录。 */
   async commitRuntimeUpdate(job) {
     const records = Object.values(job.pendingRuntime)
-    const models = job.pendingRuntime['gsv.models']
+    const models = records.filter((item) => item.id.startsWith('gsv.') && item.id !== 'gsv.runtime')
     const runtime = job.pendingRuntime['gsv.runtime']
-    if (models) await bindGsv(this.settings, models.refs)
-    if (runtime)
-      await this.settings.update({
-        speechStartup: {
-          gptSovits: {
-            device: runtime.target.endsWith('-cuda') ? 'cuda' : 'cpu'
-          }
-        }
-      })
+    if (models.length)
+      await bindGsv(this.settings, Object.assign({}, ...models.map((item) => item.refs)))
+    if (runtime) await this.syncSpeechDevice(runtime.target)
     await this.activateRecords(records)
     for (const record of records) {
       job.completed.push(record.id)
@@ -2271,6 +2391,13 @@ export class ResourceSetup {
       const retired = new Set(await readJson(file, []))
       for (const record of records) {
         const previous = installed[record.id]
+        // 更换旧整包的公共部分时，继续持有仍在使用的历史架构文件。
+        if (record.id === 'gsv.models' && previous?.refs) {
+          const retained = Object.entries(previous.refs).filter(
+            ([name]) => gsvComponentId(name) !== 'gsv.models' && !installed[gsvComponentId(name)]
+          )
+          record.refs = { ...Object.fromEntries(retained), ...record.refs }
+        }
         if (record.runtime && previous?.directory && previous.directory !== record.directory)
           retired.add(previous.directory)
         installed[record.id] = record
@@ -2293,6 +2420,7 @@ export class ResourceSetup {
       const normalized = name
         .replace(/^GPT_SoVITS\//, '')
         .replace(/^text\/G2PWModel\//, 'G2PWModel/')
+        .replace(/^pretrained_models\/gsv-v5-pretrained\//, 'gsv-v5-pretrained/')
       try {
         await this.assets.localPath(ref)
         existing[normalized] = { ref, info: await this.assets.inspect(ref) }
@@ -2303,6 +2431,15 @@ export class ResourceSetup {
     component.reused = {}
     const missing = []
     for (const file of component.files) {
+      if (component.id === 'gsv.v5turbo') {
+        const matched = await this.voiceReuse.matchingFiles(
+          { files: [file] },
+          installed?.refs ?? {}
+        )
+        if (matched[file.path]) component.reused[file.path] = matched[file.path]
+        else missing.push(file)
+        continue
+      }
       const members = file.archive ? file.members : [{ path: file.path, sizeBytes: file.sizeBytes }]
       if (
         !members?.length ||
@@ -2320,16 +2457,28 @@ export class ResourceSetup {
       Object.assign(
         job.refs,
         Object.fromEntries(
-          Object.entries(component.reused).map(([name, ref]) => ['gsv:' + name, ref])
+          Object.entries(component.reused).map(([name, ref]) => [component.id + ':' + name, ref])
         )
       )
     }
   }
 
+  /** 优先使用本批次尚未启用的共享权重，兼容先下载后创建角色的引导流程。 */
+  async turboBase(job) {
+    const id = 'gsv.v5turbo'
+    const record = job?.prepared?.[id] ?? (await this.installations())[id]
+    const entry = Object.entries(record?.refs ?? {}).find(([name]) =>
+      name.endsWith('gsv-v5-pretrained/s2Gv5turbo.pth')
+    )
+    if (entry) return entry[1]
+    return (await this.settings.get('speechStartup.gptSovits.resources')).versions.v5turbo
+      ?.baseSovits
+  }
+
   /** 先校验语音包中的引用，资源准备完成不要求正式角色存在。 */
-  async readVoiceDefinition(component, refs, directory) {
+  async readVoiceDefinition(component, refs, directory, job) {
     const voice = await readJson(path.join(directory, component.characterId, 'voice.json'))
-    const result = voiceDefinition(component, refs, voice)
+    const result = voiceDefinition(component, refs, voice, await this.turboBase(job))
     requireValue(
       Object.keys(result.forms).length === Object.keys(voice.forms).length &&
         Object.keys(result.forms).length,

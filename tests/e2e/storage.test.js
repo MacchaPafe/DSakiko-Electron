@@ -87,7 +87,7 @@ test('设置存储页提供独立位置卡片、应用数据标签和批量删�
       Promise.all([
         window.dsakikoHost.setUiPreference('historySize', { width: 480, height: 550 }),
         window.dsakikoHost.setUiPreference('theme', 'dark'),
-        window.dsakikoHost.setUiPreference('lab.startup-time', true)
+        window.dsakikoHost.setUiPreference('lab.flashlight', true)
       ])
     )
     // 实际经过 IPC 和退出清理，只替换操作系统的拉起调用，避免生成不受控的第二进程。
@@ -107,7 +107,7 @@ test('设置存储页提供独立位置卡片、应用数据标签和批量删�
     expect(await restarted.evaluate(() => window.dsakikoHost.getUiPreferences())).toMatchObject({
       historySize: { width: 480, height: 550 },
       theme: 'dark',
-      'lab.startup-time': true
+      'lab.flashlight': true
     })
   } finally {
     await desktop?.close()

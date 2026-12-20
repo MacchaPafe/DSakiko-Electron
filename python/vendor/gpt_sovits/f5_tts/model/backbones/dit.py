@@ -100,11 +100,12 @@ class DiT(nn.Module):
         text_dim=None,
         conv_layers=0,
         long_skip_connection=False,
+        use_step_embedding=True,
     ):
         super().__init__()
 
         self.time_embed = TimestepEmbedding(dim)
-        self.d_embed = TimestepEmbedding(dim)
+        self.d_embed = TimestepEmbedding(dim) if use_step_embedding else None
         if text_dim is None:
             text_dim = mel_dim
         self.text_embed = TextEmbedding(text_dim, conv_layers=conv_layers)
@@ -159,18 +160,28 @@ class DiT(nn.Module):
 
         # t: conditioning time, c: context (text + masked cond audio), x: noised input audio
         t = self.time_embed(time)
-        if infer and dt_cache is not None:
-            dt = dt_cache
-        else:
-            dt = self.d_embed(dt_base_bootstrap)
-        t += dt
+        dt = None
+        if self.d_embed is not None:
+            dt = dt_cache if infer and dt_cache is not None else self.d_embed(dt_base_bootstrap)
+            t += dt
 
-        if infer and text_cache is not None:
+        if infer and self.d_embed is None:
+            # 与 Turbo 训练方的推理顺序一致，四步之间复用参考和文本的投影。
+            proj = self.input_embed.proj
+            mel_dim = x.shape[-1]
             text_embed = text_cache
+            if text_embed is None:
+                encoded = self.text_embed(text, seq_len, drop_text=drop_text)
+                text_embed = nn.functional.linear(
+                    torch.cat((cond, encoded), dim=-1), proj.weight[:, mel_dim:], proj.bias
+                )
+            x = nn.functional.linear(x, proj.weight[:, :mel_dim]) + text_embed
+            x = self.input_embed.conv_pos_embed(x, mask=mask) + x
         else:
-            text_embed = self.text_embed(text, seq_len, drop_text=drop_text)  ###need to change
-
-        x = self.input_embed(x, cond, text_embed, drop_audio_cond=drop_audio_cond)
+            text_embed = text_cache if infer else None
+            if text_embed is None:
+                text_embed = self.text_embed(text, seq_len, drop_text=drop_text)
+            x = self.input_embed(x, cond, text_embed, drop_audio_cond=drop_audio_cond)
 
         rope = self.rotary_embed.forward_from_seq_len(seq_len)
 

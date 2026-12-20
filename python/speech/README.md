@@ -26,7 +26,7 @@ Electron 启动 `python -B -u -m speech.server --assets-root <资源库> --outpu
 }
 ```
 
-所有路径必须指向已存在、可读的普通文件，名称和父目录可以任意。v4 还需 `resources.vocoder`，v2Pro/v2ProPlus 还需 `resources.speakerEncoder`；LoRA 在实际加载角色时要求 `resources.baseSovits`。角色 GPT、SoVITS 和参考音频仍按任务传入，HTTP 校验其解析后路径处于 `--assets-root` 内。启动清单来自可信宿主管道，不允许 HTTP 请求重配基础资源。
+所有路径必须指向已存在、可读的普通文件，名称和父目录可以任意。v4 和 v5turbo 还需 `resources.vocoder`，v2Pro/v2ProPlus 还需 `resources.speakerEncoder`；LoRA 在实际加载角色时要求 `resources.baseSovits`。角色 GPT、SoVITS 和参考音频仍按任务传入，HTTP 校验其解析后路径处于 `--assets-root` 内。启动清单来自可信宿主管道，不允许 HTTP 请求重配基础资源。
 
 `gpt_sovits_resources.py` 负责文件契约和 BERT/HuBERT 装配，导入该模块不会加载推理依赖。BERT/HuBERT 当前支持单个 PyTorch 权重文件；BERT 分词器使用 tokenizer.json。配置与权重不匹配时失败，不寻找默认模型或自动下载。G2PW 配置仍是模型附带的受信任 Python 配置，其读取不依赖扩展名，也不生成相邻字节码。文本模块的导入期初始化使用 worker 一次性配置的资源快照，禁止在同一 worker 内切换资源。日志、运行缓存和合成结果使用单独的可写目录。
 
@@ -65,7 +65,7 @@ Python 独立持有任务队列、提交序号、执行槽、模型实例和结�
 
 Conversation 决定需要合成的文本、优先级和取消范围，并保存消息与任务 ID 的对应关系。Python 不接收 Chat、Turn、Message、角色身份、guide、播放进度、任务组或取消原因。
 
-Node 客户端把 `AssetRef` 解析为 Python 可读取的受控本地绝对路径，把已解析的读音覆盖转换成最终文本。GPT 权重、SoVITS 权重、参考音频、参考文本及参考语言共同构成一次任务固定的声音配置。合成语言单独指定；语速、句间间隔和 `sampling` 可省略，Python 在受理时固定默认值。`sampling` 包含 `top_k`、`top_p`、`temperature`、`seed`、`sample_steps`，Node 与 Python 字段按 camelCase/snake_case 映射；桌面偏好提供 4、8、16、32 步，默认 16。v4 的流匹配解码器使用该参数，v1 和 v2 系列直接解码波形。资源的本地访问与引用持有通过内部装配衔接，不向页面新增读盘入口。
+Node 客户端把 `AssetRef` 解析为 Python 可读取的受控本地绝对路径，把已解析的读音覆盖转换成最终文本。GPT 权重、SoVITS 权重、参考音频、参考文本及参考语言共同构成一次任务固定的声音配置。桌面端同时发送 `speed` 和 `v5_speed`，默认分别为 0.88 和 1.00。推理进程仅在本句实际加载 V5 Turbo 时使用 `v5_speed`，旧调用方省略该字段时沿用 `speed`。所有模型共用句间停顿。`sampling` 包含 `top_k`、`top_p`、`temperature`、`seed`、`sample_steps`，Node 与 Python 字段按 camelCase/snake_case 映射；桌面偏好提供 4、8、16、32 步，默认 16。v4 的流匹配解码器使用该参数，v1 和 v2 系列直接解码波形。资源的本地访问与引用持有通过内部装配衔接，不向页面新增读盘入口。
 
 Python 返回任务 ID；成功时返回 `audio_path` 和 `duration_ms`。Node 将完整文件导入资源模块，才向业务交付含 `AssetRef` 的成功结果。模型路径和输出路径均不进入聊天存档。
 
@@ -108,7 +108,9 @@ Node 的 `waitForResult(taskId, signal)` 只是查询轮询的本地封装，不
 
 桌面端在主窗口就绪后检查「启动时预热语音」。语音运行环境和公共资源就绪后，首次按系统总内存保存默认值，超过 8 GiB 时开启，8 GiB 及以下关闭。手动修改在下次启动时生效。开启时宿主传入 `--warmup-engine`，调度器提前启动一个推理子进程导入依赖。公共模型和角色权重仍在首个模型准备或合成请求时加载，该请求复用正在预热的进程。
 
-CPU 和 MPS 固定使用 FP32。CUDA 可选择 FP32 或 FP16，默认 FP32。精度修改会等语音引擎空闲后，在下一次准备模型或合成时重建进程。
+Apple Silicon 的新配置默认使用 `auto`。升级时，Apple Silicon 上旧版保存的 CPU 也会一次性切到自动模式。旧版未记录 CPU 的选择来源，手动指定过 CPU 的用户可在升级后重新选择，之后会保留。自动模式下，每次装载模型时，worker 根据实际权重版本选择设备。只有 V5 Turbo 且 PyTorch 检测到 MPS 可用时启用混合推理，其他情况使用 CPU。显式选择 `cpu` 或 `mps` 对所有模型生效。macOS 的同一份运行包支持这三种选择，更新运行包会保留选择。
+
+自动、CPU 和 MPS 固定使用 FP32。CUDA 可选择 FP32 或 FP16，默认 FP32。修改设备或精度后，语音引擎会等已受理的任务完成，在下一次准备模型或合成时重建进程。
 
 默认单执行槽共用一个推理子进程。角色按 GPT 和 SoVITS 两个文件定位，共用固定设备和精度上的 BERT、HuBERT 以及相同权重的说话人编码器，分别保留声学网络与参考缓存。多执行槽配置沿用隔离的 worker。设置中的驻留上限为 1–3，调低时按最近使用顺序释放空闲模型，调高后等实际需求加载。
 
@@ -142,3 +144,19 @@ Node 为导入结果建立临时资源持有者，保留期与客户端最近一
 无效输入返回 `400`，未知或过期 ID 返回 `404`，不可用返回 `503`；已受理任务的合成失败仍通过 `200` 的 `failed` 快照交付。报文校验包括非空任务文本、支持的语言、路径输入、有限正语速、非负整数优先级和停顿时间；Python 的布尔值不能作为整数参数接受。
 
 此协议由本机 Node 客户端访问，Python 的启动、地址与必要的访问凭据由宿主管理，不把本机路径入口直接开放给手机页面。任务提交尚不承诺幂等：受理响应丢失时客户端报告结果不确定，不能自动重交或声称原任务不存在。确定收到 ID 后，查询和相同控制操作可重试；旧优先级请求不得在较新的控制之后重发，客户端需保持冲突控制的发送顺序。
+
+## V5 Turbo 与角色读音
+
+在「设置 → 附加资源下载」安装 V5 Turbo。已安装公共资源的用户只需新增 824,167,307 字节的声学模型和声码器。两者由应用按 SHA-256 校验，V4 的同名声码器不能混用。新安装会同时准备公共语言及语音前端、字典和平台运行环境。旧版完整安装按文件用途分组，原资源引用继续有效。
+
+在「角色管理 → 语音合成」开启「此角色使用 V5 Turbo」，各形态共用底模，保留原 GPT、参考录音和参考文本。这个选择保存在本机的 `v5TurboCharacters`。关闭后继续使用角色原有 SoVITS。若要使用角色自己的微调权重，关闭共享底模开关并选择对应的 `.pth`。完整微调包需要可识别的版本信息，LoRA 使用上游 `08` 头和同架构底模，发布前仍需用实际产物验收。
+
+推理实现对应上游 GPT-SoVITS 的 `6d51ffce` 版本。Turbo 用 4 步、CFG 0、噪声温度 0.875，参考最多 500 帧，长句保留前段末尾 32 帧的上下文。输出为 48 kHz。MPS 模式使用 CPU 文本前端和 GPT，MPS 运行量化器、声学解码和声码器。CPU 和 MPS 都使用 FP32。
+
+「设置 → 语音合成 → 高级设置」提供两张表。角色称呼按说话人的 `bangDreamId` 取内置值，本地覆盖按本机角色 ID 保存。读音纠正适用于全部角色。原文从左向右按最长匹配处理，相同跨度依次采用本句指定、角色自定义、角色内置、全局自定义、全局内置。替换结果不再次匹配。停用角色规则可退回全局规则。修改影响下一轮和重新合成，已有音频、聊天显示和参考文本保持原样。
+
+### 分发约定
+
+- 已发布语音清单和旧角色包继续沿用旧格式。后续 V5 资源应使用独立发布入口，避免要求旧客户端加载新架构。
+- 新目录的 `components[].requires` 可指定 `gsv.v5turbo`。推荐语音包的 `voice.json` 中设置 `architecture` 为 `v5turbo`，`weights.sovits` 为 `@shared` 时引用公共底模，指定包内文件名时加载独立权重。角色仍需 GPT 和有效参考录音。
+- V5 两份文件默认从 [项目 ModelScope 仓库](https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/files?path=gsv-v5-pretrained) 的独立目录下载。选择 Hugging Face 时使用 [上游原始权重](https://huggingface.co/lj1995/GPT-SoVITS/tree/main/gsv-v5-pretrained)。两处共用同一份大小和 SHA-256 校验，旧版资源清单保持不变。

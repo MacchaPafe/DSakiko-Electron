@@ -4,7 +4,12 @@ import {
 } from '../../shared/contracts/speech-resources.js'
 import { ConfigItem, config, isConfigObject, parseConfig } from '../core/config.js'
 import path from 'node:path'
-import { DEFAULT_SPEECH_SPEED, DEFAULT_SPEECH_PAUSE_MS } from '../../shared/contracts/speech.js'
+import {
+  DEFAULT_SPEECH_SPEED,
+  DEFAULT_SPEECH_PAUSE_MS,
+  DEFAULT_V5_SPEECH_SPEED
+} from '../../shared/contracts/speech.js'
+import { validReadings } from '../../shared/japanese-readings.js'
 import { domesticDownloads } from '../../shared/contracts/downloads.js'
 
 /** 模型生成参数的字段定义。连接 ID 与模型 ID 无固定默认值，需由用户显式选择。 */
@@ -55,6 +60,7 @@ const samplingDefinition = {
 export const speechDefinition = {
   enabled: config.boolean({ default: false }),
   speed: config.number({ default: DEFAULT_SPEECH_SPEED, exclusiveMin: 0, max: 10 }),
+  v5Speed: config.number({ default: DEFAULT_V5_SPEECH_SPEED, exclusiveMin: 0, max: 10 }),
   sentencePauseMs: config.number({
     default: DEFAULT_SPEECH_PAUSE_MS,
     integer: true,
@@ -119,6 +125,20 @@ export const settingsDefinition = {
   },
   generation: generationDefinition,
   speech: speechDefinition,
+  v5TurboCharacters: new ConfigItem({
+    default: [],
+    validate: (ids) =>
+      Array.isArray(ids) &&
+      ids.length <= 1000 &&
+      ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 100) &&
+      new Set(ids).size === ids.length,
+    message: 'V5 Turbo 角色选择无效。'
+  }),
+  japaneseReadings: new ConfigItem({
+    default: [],
+    validate: validReadings,
+    message: '日语读音规则无效，请检查重复原文、空白和长度。'
+  }),
   speechStartup: {
     gptSovits: {
       resources: new ConfigItem({
@@ -127,7 +147,10 @@ export const settingsDefinition = {
         correct: (value) => value,
         message: '必须提供按 GPT-SoVITS 文件用途组织的 shared 与 versions 清单'
       }),
-      device: config.enum({ default: 'cpu', values: ['cpu', 'cuda', 'mps'] }),
+      device: config.enum({
+        default: process.platform === 'darwin' && process.arch === 'arm64' ? 'auto' : 'cpu',
+        values: ['auto', 'cpu', 'cuda', 'mps']
+      }),
       precision: config.enum({ default: 'float32', values: ['float32', 'float16'] }),
       architecture: config.enum({ default: 'v2', values: gptSovitsArchitectures })
     },

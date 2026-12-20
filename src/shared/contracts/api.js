@@ -66,6 +66,10 @@ export const API_METHODS = {
     getReplayMaterials: false,
     getStagePresentation: false,
     getStageBackground: false,
+    getOfflineCatalog: false,
+    getOfflineHistory: false,
+    getOfflineIndex: false,
+    getSubmissionReceipt: false,
     getStagePreview: false,
     inspectContext: false,
     listReminders: false,
@@ -82,6 +86,7 @@ export const API_METHODS = {
     rollback: true,
     forkChat: true,
     regenerateAudio: true,
+    previewReading: false,
     compressHistory: true,
     retrySave: true,
     renameChat: true,
@@ -190,7 +195,10 @@ export const API_METHODS = {
 /** @typedef {{ code: string, message: string, retryable: boolean }} ApiProblem */
 /**
  * @typedef {{address:string,name:string,label:string,available:boolean,selectable:boolean}} DeviceAddress 监听状态由后端判断。
- * @typedef {{legacy?:boolean,network?:{enabled:boolean,confirmed:boolean,single:boolean,address:string,running:boolean,error:string|null,webOrigin:string|null,webPort:number,tlsPort:number},addresses:DeviceAddress[],devices:{deviceId:string,name:string,createdAt:number}[],invitation:null|{id:string,address:string,expiresAt:number,link:string|null,pending:null|{name:string,deviceId:string}}}} DeviceList 桌面管理视图，无私钥或访问会话。
+ * @typedef {{id:string,address:string,expiresAt:number,link:string|null,shared:boolean,pending:null|{name:string,deviceId:string,kind:'native'|'web'}}} DeviceInvitation 待批准时不再展示链接。
+ * @typedef {{name:string,address:string|null,label:string,selectable:boolean,available:boolean,error:string|null,discovery:'starting'|'published'|'failed'|null}} NativeAdapter 空网卡名仅用于本机测试。
+ * @typedef {{network:{enabled:boolean,running:boolean,tlsPort:number,address:string|null,endpoint:string|null,interfaces:string[],all:boolean,discovery:boolean},addresses:NativeAdapter[],invitation:DeviceInvitation|null}} NativeDevices 独立监听，同地址时与网页共用二维码。
+ * @typedef {{legacy?:boolean,nearby?:{id:string,expiresAt:number,digits:string,pending:{name:string,deviceId:string,kind:'native'}}|null,network?:{enabled:boolean,confirmed:boolean,single:boolean,address:string,running:boolean,error:string|null,webOrigin:string|null,webPort:number},addresses:DeviceAddress[],devices:{deviceId:string,name:string,createdAt:number,kind:'web'|'native'}[],invitation:DeviceInvitation|null,native?:NativeDevices}} DeviceList 桌面管理视图，无私钥或访问会话。
  * @typedef {object} DesktopHost Electron 专有能力，WebUI 使用自己的授权入口。
  * @property {() => Promise<{id:string,operation:string,count:number,summary?:string}[]>} getFeedbackNotices 查询未关闭的故障卡片。
  * @property {(id:string)=>Promise<void>} copyFeedbackId 将可见卡片的错误编号写入剪贴板。
@@ -210,7 +218,7 @@ export const API_METHODS = {
  * @property {(id: string) => Promise<void>} openStorageFolder 打开已配置的存储根目录。
  * @property {() => Promise<{result?:object,problem?:object}>} selectVertexAccount 通过系统选择器导入服务账号到后端草稿。
  * @property {(action:string,id?:string) => Promise<{result?:unknown,problem?:object}>} chatGPTAccount 管理订阅账号，返回公开状态。
- * @property {(action:'list'|'refresh'|'invite'|'approve'|'cancel'|'rename'|'revoke'|'upgrade'|'configure',id?:string|{deviceId:string,name:string}|{enabled?:boolean,confirmed?:boolean,address?:string,single?:boolean,alternative?:boolean})=>Promise<DeviceList>} manageDevices 仅主窗口允许连接、改名和撤销。
+ * @property {(action:'list'|'watchNearby'|'leaveNearby'|'refresh'|'invite'|'approve'|'cancel'|'rename'|'revoke'|'upgrade'|'configure'|'configureNative'|'inviteNative',id?:string|{deviceId:string,name:string}|{enabled?:boolean,confirmed?:boolean,address?:string,single?:boolean,interfaces?:string[],all?:boolean,discovery?:boolean,alternative?:boolean})=>Promise<DeviceList>} manageDevices 仅主窗口允许连接、改名和撤销。
  * @property {() => Promise<BackendConnection>} getBackendConnection 获取本次运行的业务连接，不把令牌写入日志或持久 URL。
  * @property {() => Promise<{platform: string, appVersion: string}>} getRuntimeInfo 宿主平台与应用版本。
  * @property {(provider: string) => Promise<void>} openProviderKeyPage 在默认浏览器打开受支持的密钥管理页。
@@ -224,6 +232,11 @@ export const API_METHODS = {
  * @property {(target: import('../../backend/live2d-import/outfits.js').OutfitTarget) => Promise<{result?: {modelId: string, alreadyInstalled: boolean}, problem?: ApiProblem} | null>} importOutfitDirectory 选择并安装一个本地模型文件夹。
  * @property {() => Promise<'tray' | 'quit' | null>} getWindowCloseBehavior 读取 Windows 关闭窗口偏好。
  * @property {(behavior: 'tray' | 'quit') => Promise<'tray' | 'quit'>} setWindowCloseBehavior 保存 Windows 关闭窗口偏好。
+ * @property {()=>Promise<BackgroundState|null>} getBackgroundSettings 读取后台策略和实际登录项。
+ * @property {(key:string,value:boolean)=>Promise<BackgroundState>} setBackgroundSetting 修改本机后台行为。
+ * @property {()=>Promise<Array<[string,string]>|undefined>} takeWindowSession 仅取回本进程内暂存的输入和阅读位置。
+ * @property {(listener:()=>Array<[string,string]>|null)=>()=>void} onPrepareRelease 安全释放前取得页面快照。
+ * @property {(listener:()=>void)=>()=>void} onOpenDevices 从托盘进入连接设备。
  * @property {() => Promise<boolean>} getWindowVisibility 读取主窗口是否可见且未最小化。
  * @property {(listener: (visible: boolean) => void) => () => void} onWindowVisibility 订阅窗口可见性变更。
  * @property {(action: 'state'|'check'|'install') => Promise<{result?: import('../../main/updates/controller.js').UpdateSnapshot, problem?: Problem}>} appUpdate 程序更新宿主命令。
@@ -232,3 +245,5 @@ export const API_METHODS = {
 
 /** @typedef {{ baseUrl: string, token: string }} BackendConnection 仅由可信桌面 bootstrap 或显式 WebUI 授权提供。 */
 /** @typedef {{ requestId?: string, signal?: AbortSignal }} CallOptions requestId 由 client.createCommandId() 分配，用于同页面的传输重试，与交互 requestId 和 TurnOptions.requestId 分开。 */
+
+/** @typedef {{menuOnly:boolean,startHidden:boolean,release:boolean,login:boolean|null,needsApproval:boolean}} BackgroundState 登录项为 null 时不支持在本构建中注册。 */

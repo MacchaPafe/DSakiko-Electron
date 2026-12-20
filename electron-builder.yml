@@ -39,6 +39,8 @@ mac:
   icon: build/macos-icon/Icon.icns
   extendInfo:
     CFBundleIconName: Icon
+    NSLocalNetworkUsageDescription: 数字小祥在所选网络上发布手机连接入口，供已配对的设备发现并重连。
+    NSBonjourServices: ['_dsakiko._tcp']
     NSMicrophoneUsageDescription: 数字小祥使用麦克风将录音转换为聊天草稿。
   extraResources:
     - from: build/macos-icon/Assets.car

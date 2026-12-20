@@ -200,7 +200,8 @@
   display: grid;
   gap: 3px;
 }
-.role-section-desc {
+.role-section-desc,
+.role-voice-section .settings-switch-copy > p {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.5;
@@ -595,6 +596,22 @@
   gap: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+}
+.role-emotions-block:has(.role-deliveries) {
+  container-type: inline-size;
+}
+.role-emotion-pills.role-deliveries {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.role-deliveries .role-emotion-pill {
+  justify-content: center;
+  padding-inline: 4px;
+}
+@container (max-width: 380px) {
+  .role-emotion-pills.role-deliveries {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .role-emotions-heading {
   display: flex;

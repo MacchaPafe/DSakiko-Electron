@@ -25,6 +25,7 @@ import torch.nn.functional as F
 from AR.models.t2s_lightning_module import Text2SemanticLightningModule
 from feature_extractor.cnhubert import CNHubert
 from module.mel_processing import mel_spectrogram_torch, spectrogram_torch
+from module.models_v5 import synthesize_v5_mel
 from module.models import SynthesizerTrn, SynthesizerTrnV3, Generator
 from peft import LoraConfig, get_peft_model
 from process_ckpt import get_sovits_version_from_path_fast, load_sovits_new
@@ -251,7 +252,7 @@ class TTS_Config:
 
     v1_languages = ["auto", "en", "zh", "ja", "all_zh", "all_ja"]
     v2_languages = ["auto", "auto_yue", "en", "zh", "ja", "yue", "ko", "all_zh", "all_ja", "all_yue", "all_ko"]
-    mute_tokens = {version: 486 for version in ("v1", "v2", "v4", "v2Pro", "v2ProPlus")}
+    mute_tokens = {version: 486 for version in ("v1", "v2", "v4", "v5turbo", "v2Pro", "v2ProPlus")}
 
     def __init__(self, configs: Dict[str, object], resources: GptSovitsResources) -> None:
         """固定角色输入和基础资源，模型加载过程不会改写宿主设置。"""
@@ -259,6 +260,10 @@ class TTS_Config:
         self.device = torch.device(str(configs["device"]))
         self.is_half = self.device.type == "cuda" and bool(configs["is_half"])
         self.version = str(configs["version"])
+        # Turbo 在 Apple 芯片上保留 CPU 文本、参考特征与 GPT，声学部分使用 MPS。
+        self.acoustic_device = self.device
+        if self.version == "v5turbo" and self.device.type == "mps":
+            self.device = torch.device("cpu")
         if self.version not in self.mute_tokens:
             raise ValueError("不支持的 GPT-SoVITS 架构：" + self.version)
         self.t2s_weights_path = file_path(configs["t2s_weights_path"], "角色 GPT 权重")
@@ -284,7 +289,7 @@ class TTS_Config:
     def build_share_key_fragment(self) -> Tuple[object, ...]:
         """共享判定包含真实资源快照，不依赖目录名。"""
         return (
-            self.version, str(self.device), self.is_half, self.resources,
+            self.version, str(self.device), str(self.acoustic_device), self.is_half, self.resources,
             self.use_vocoder, self.sampling_rate, self.hop_length,
             self.filter_length, self.n_speakers,
         )
@@ -435,7 +440,7 @@ class TTS:
 
     def _init_shared_support_models(self) -> None:
         """初始化与版本相关但可跨角色复用的支持模型。"""
-        if self.configs.version == "v4":
+        if self.configs.version in {"v4", "v5turbo"}:
             self.init_vocoder(self.configs.version)
         if self.configs.version in {"v2Pro", "v2ProPlus"}:
             self.init_sv_model()
@@ -504,8 +509,8 @@ class TTS:
         else:
             hps["model"]["version"] = "v2"
         version = hps["model"]["version"]
-        v3v4set = {"v3", "v4"}
-        if model_version not in v3v4set:
+        vocoder_versions = {"v3", "v4", "v5turbo"}
+        if model_version not in vocoder_versions:
             if "Pro" not in model_version:
                 model_version = version
             else:
@@ -527,7 +532,7 @@ class TTS:
 
         # print(f"model_version:{model_version}")
         # print(f'hps["model"]["version"]:{hps["model"]["version"]}')
-        if model_version not in v3v4set:
+        if model_version not in vocoder_versions:
             vits_model = SynthesizerTrn(
                 self.configs.filter_length // 2 + 1,
                 self.configs.segment_size // self.configs.hop_length,
@@ -554,6 +559,8 @@ class TTS:
         if if_lora_v3 == False:
             vits_model.load_state_dict(dict_s2["weight"], strict=False)
         else:
+            if get_sovits_version_from_path_fast(path_sovits)[1] != model_version:
+                raise ValueError("LoRA 与底模架构不匹配")
             vits_model.load_state_dict(load_sovits_new(path_sovits)["weight"], strict=False)
             lora_rank = dict_s2["lora_rank"]
             lora_config = LoraConfig(
@@ -567,7 +574,7 @@ class TTS:
 
             vits_model.cfm = vits_model.cfm.merge_and_unload()
 
-        vits_model = vits_model.to(self.configs.device)
+        vits_model = vits_model.to(self.configs.acoustic_device)
         vits_model = vits_model.eval()
 
         self.vits_model = vits_model
@@ -614,8 +621,8 @@ class TTS:
 
             raise ValueError("Vocoder 不支持当前模型: BigVGAN。数字小祥项目不采用此类模型，对其的支持代码已经被移除")
 
-        elif version == "v4":
-            if self.vocoder is not None and self.vocoder.__class__.__name__ == "Generator":
+        elif version in {"v4", "v5turbo"}:
+            if self.vocoder is not None and self.vocoder_configs.get("version") == version:
                 return
             if self.vocoder is not None:
                 self.vocoder.cpu()
@@ -641,6 +648,7 @@ class TTS:
             )
             print("loading vocoder", self.vocoder.load_state_dict(state_dict_g))
 
+            self.vocoder_configs["version"] = version
             self.vocoder_configs["sr"] = 48000
             self.vocoder_configs["T_ref"] = 500
             self.vocoder_configs["T_chunk"] = 1000
@@ -651,7 +659,7 @@ class TTS:
         if self.configs.is_half == True:
             self.vocoder = self.vocoder.half().to(self.configs.device)
         else:
-            self.vocoder = self.vocoder.to(self.configs.device)
+            self.vocoder = self.vocoder.to(self.configs.acoustic_device)
 
     def init_sr_model(self):
         if self.sr_model is not None:
@@ -716,6 +724,7 @@ class TTS:
         if self.configs.is_half and device.type != "cuda":
             raise ValueError("请先切换到 FP32，再移动到非 CUDA 设备。")
         self.configs.device = device
+        self.configs.acoustic_device = device
         if self.t2s_model is not None:
             self.t2s_model = self.t2s_model.to(device)
         if self.vits_model is not None:
@@ -845,7 +854,7 @@ class TTS:
             hubert_feature = self.cnhuhbert_model.model(wav16k.unsqueeze(0))["last_hidden_state"].transpose(
                 1, 2
             )  # .float()
-            codes = self.vits_model.extract_latent(hubert_feature)
+            codes = self.vits_model.extract_latent(hubert_feature.to(self.configs.acoustic_device))
 
             prompt_semantic = codes[0, 0].to(self.configs.device)
             self.prompt_cache["prompt_semantic"] = prompt_semantic
@@ -1076,6 +1085,9 @@ class TTS:
         sample_steps = inputs.get("sample_steps", 32)
         super_sampling = inputs.get("super_sampling", False)
         streaming_mode = inputs.get("streaming_mode", False)
+        if self.configs.version == "v5turbo":
+            parallel_infer = streaming_mode = False
+            sample_steps = 4
         overlap_length = inputs.get("overlap_length", 2)
         min_chunk_length = inputs.get("min_chunk_length", 16)
         fixed_length_chunk = inputs.get("fixed_length_chunk", False)
@@ -1166,6 +1178,9 @@ class TTS:
             if not os.path.exists(ref_audio_path):
                 raise ValueError(f"{ref_audio_path} not exists")
             self.set_ref_audio(ref_audio_path)
+            # 首次提取参考特征会消耗随机数。与命中缓存时保持相同的 GPT 采样起点。
+            if self.configs.version == "v5turbo":
+                set_seed(actual_seed)
 
         aux_ref_audio_paths = aux_ref_audio_paths if aux_ref_audio_paths is not None else []
         paths = set(aux_ref_audio_paths) & set(self.prompt_cache["aux_ref_audio_paths"])
@@ -1626,7 +1641,7 @@ class TTS:
     ) -> Tuple[int, np.ndarray]:
         if fragment_interval>0:
             zero_wav = torch.zeros(
-                int(self.configs.sampling_rate * fragment_interval), dtype=self.precision, device=self.configs.device
+                int(sr * fragment_interval), dtype=self.precision, device=self.configs.device
             )
 
         for i, batch in enumerate(audio):
@@ -1684,7 +1699,11 @@ class TTS:
             raw_entry = raw_entry[0]
         refer_audio_spec = raw_entry.to(dtype=self.precision, device=self.configs.device)
 
-        fea_ref, ge = self.vits_model.decode_encp(prompt_semantic_tokens, prompt_phones, refer_audio_spec)
+        device = self.configs.acoustic_device
+        refer_audio_spec = refer_audio_spec.to(device)
+        fea_ref, ge = self.vits_model.decode_encp(
+            prompt_semantic_tokens.to(device), prompt_phones.to(device), refer_audio_spec
+        )
         ref_audio: torch.Tensor = self.prompt_cache["raw_audio"]
         ref_sr = self.prompt_cache["raw_sr"]
         ref_audio = ref_audio.to(self.configs.device).float()
@@ -1698,6 +1717,12 @@ class TTS:
 
         mel2 = mel_fn(ref_audio) if self.configs.version == "v3" else mel_fn_v4(ref_audio)
         mel2 = norm_spec(mel2)
+        if self.configs.version == "v5turbo":
+            target, _ = self.vits_model.decode_encp(
+                semantic_tokens.to(device), phones.to(device), refer_audio_spec, ge, speed
+            )
+            mel = synthesize_v5_mel(self.vits_model, fea_ref, target, mel2.to(device, self.precision))
+            return self.vocoder(denorm_spec(mel))[0, 0].to(self.configs.device)
         T_min = min(mel2.shape[2], fea_ref.shape[2])
         mel2 = mel2[:, :, :T_min]
         fea_ref = fea_ref[:, :, :T_min]
@@ -1754,7 +1779,11 @@ class TTS:
             raw_entry = raw_entry[0]
         refer_audio_spec = raw_entry.to(dtype=self.precision, device=self.configs.device)
 
-        fea_ref, ge = self.vits_model.decode_encp(prompt_semantic_tokens, prompt_phones, refer_audio_spec)
+        device = self.configs.acoustic_device
+        refer_audio_spec = refer_audio_spec.to(device)
+        fea_ref, ge = self.vits_model.decode_encp(
+            prompt_semantic_tokens.to(device), prompt_phones.to(device), refer_audio_spec
+        )
         ref_audio: torch.Tensor = self.prompt_cache["raw_audio"]
         ref_sr = self.prompt_cache["raw_sr"]
         ref_audio = ref_audio.to(self.configs.device).float()

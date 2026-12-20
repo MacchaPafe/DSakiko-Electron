@@ -576,12 +576,13 @@ export class Performance {
   }
 
   /** 将资源路径作为包内 member 输出，绝对磁盘路径不进入演出协议。 */
-  resolvedGuide(scene, mappings, guide, target = null) {
+  resolvedGuide(scene, mappings, guide, target = null, replay = false) {
     const slot = scene.slots.find((item) => item.id === guide.slotId)
     const catalog = mappings.get(guide.slotId) ?? {}
     const direction = slot?.layout?.direction ?? 'C'
     const resolved = resolvePerformance(catalog, guide.performance, guide.emotion, {
       direction,
+      replay,
       theatre: slot?.supportsInward !== undefined
     })
     if (target) {
@@ -613,11 +614,20 @@ export class Performance {
   }
 
   /** 给已解析的单人台词添加句内时标，实时与回放共用，时钟推进不需要读取文件。 */
-  planDialogue(scene, mappings, material) {
-    const guide = this.resolvedGuide(scene, mappings, material)
+  planDialogue(scene, mappings, material, replay = false) {
+    const guide = this.resolvedGuide(scene, mappings, material, null, replay)
     const subtitleDurationMs = this.subtitleDuration(guide)
     guide.subtitleDurationMs = subtitleDurationMs
     const plan = guide.resolvedPerformance
+    // 中性待机是循环背景动作，不让整段待机长度拖延下一句。
+    if (
+      replay &&
+      plan.group === 'idle' &&
+      (!guide.performance?.motion ||
+        guide.performance.motion === 'auto' ||
+        plan.fallbackReasons.includes('motion_unavailable'))
+    )
+      return guide
     const durationMs = plan.motion?.durationMs
     if (!durationMs) return guide
     plan.motionCues = [{ atMs: 0, durationMs, motion: plan.motion }]
@@ -658,8 +668,8 @@ export class Performance {
       scene,
       guides: guides.map((guide) =>
         timedDialogue
-          ? this.planDialogue(scene, mappings, guide)
-          : this.resolvedGuide(scene, mappings, guide)
+          ? this.planDialogue(scene, mappings, guide, true)
+          : this.resolvedGuide(scene, mappings, guide, null, true)
       )
     }
     if (!timedDialogue) materials.defaultPerformances = this.defaultPlans(scene, mappings)

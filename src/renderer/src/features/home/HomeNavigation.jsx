@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef } from 'react'
-import { ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, CloudDownload, Pencil, Plus, Trash2 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { RolePortrait } from './RolePortrait.jsx'
 import { CharacterAvatar } from './CharacterAvatar.jsx'
@@ -23,6 +23,7 @@ export function ChatItem({
   selected,
   flow,
   onDelete,
+  onDownload,
   roles,
   client,
   liveReply,
@@ -89,6 +90,17 @@ export function ChatItem({
           </span>
         )}
       </button>
+      {onDownload && (
+        <Button
+          className="home-chat-download"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => onDownload(chat)}
+          aria-label={'离线保存：' + chat.title}
+        >
+          <CloudDownload size={17} />
+        </Button>
+      )}
       <Button
         className="home-chat-delete"
         size="icon-sm"
@@ -113,6 +125,7 @@ function CharacterGroup({
   expanded,
   onToggle,
   onDelete,
+  onDownload,
   onAffiliation
 }) {
   const active = state.target.characterId === role.id
@@ -220,6 +233,7 @@ function CharacterGroup({
                 selected={state.target.chatId === chat.id}
                 flow={flow}
                 onDelete={onDelete}
+                onDownload={onDownload}
               />
             ))}
           </div>
@@ -285,6 +299,7 @@ export function CharacterGroups({
   expandedRoleId,
   onExpandChange,
   onDelete,
+  onDownload,
   onAffiliation
 }) {
   const scrollAnchor = useRef(null)
@@ -326,6 +341,7 @@ export function CharacterGroups({
       expanded={expandedRoleId === role.id}
       onToggle={toggleRole}
       onDelete={onDelete}
+      onDownload={onDownload}
       onAffiliation={onAffiliation}
     />
   ))

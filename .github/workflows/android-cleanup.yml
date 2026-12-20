@@ -1,0 +1,41 @@
+name: Android · 清理过期候选
+on:
+  schedule:
+    - cron: '47 19 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 实际删除超过 30 天的候选文件
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-state
+  queue: max
+
+jobs:
+  cleanup:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 仅清理 Android 候选目录
+        run: |
+          args=()
+          if [[ "$APPLY" == "true" ]]; then args+=(--apply); fi
+          node scripts/release/android.mjs cleanup "${args[@]}"
+        env:
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          AWS_DEFAULT_REGION: auto
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

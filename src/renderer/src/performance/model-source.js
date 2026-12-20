@@ -62,7 +62,7 @@ export async function modelSource(cache, manifest, url, signal, localOnly = fals
         throw error
       }
     }
-    const bytes = await cache.read(file, download, lifetime)
+    const bytes = await cache.read(file, download, lifetime, localOnly ? undefined : address)
     lifetime.throwIfAborted()
     if (type !== 'json') return bytes
     try {

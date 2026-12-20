@@ -105,7 +105,7 @@ test('单人舞台按松手坐标结算拖动，轻点和丢失捕获不补位�
   const { stage } = dialogueStage()
   const actor = stage.actors[0]
   actor.modelKey = actor.state.shownOutfitKey
-  actor.surface.app = { ticker: { add: vi.fn() } }
+  actor.surface.app = { ticker: { add: vi.fn() }, screen: { width: 560, height: 512 } }
   actor.surface.bounds = { left: 0, top: 0, width: 500, height: 500 }
   actor.surface.model.toLocal = (point) => point
   stage.mountActor = vi.fn()

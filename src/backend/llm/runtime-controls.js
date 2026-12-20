@@ -1,3 +1,4 @@
+import { deliveryNames } from '../../shared/reply-voice.js'
 import { fingerprint } from '../core/support.js'
 import { speakerNames } from './context.js'
 import { restoreReplay, turnFingerprint } from './replay.js'
@@ -27,11 +28,14 @@ export function controlSections(templates, request) {
     text: greeting[language] ?? greeting.Chinese,
     ...(translationLanguage && { translation: greeting[translationLanguage] ?? greeting.Chinese }),
     emotion: 'happiness',
+    delivery: 'upbeat',
+    ...(character.voiceStyles?.length && { voiceStyle: character.voiceStyles[0].id }),
     ...(character.modelVersion === 'v3' && { performance: { motion: 'auto', expression: 'auto' } })
   }))
   const context = {
     mode: request.mode,
     characters,
+    styleSpeakers: characters.filter((item) => item.voiceStyles?.length),
     performanceSpeakers: characters
       .filter((item) => item.modelVersion === 'v3')
       .map((item) => item.speaker),
@@ -39,6 +43,9 @@ export function controlSections(templates, request) {
     translationLanguage,
     languageName: languageNames[language],
     translationLanguageName: languageNames[translationLanguage],
+    deliveryOptions: Object.entries(deliveryNames)
+      .map(([key, name]) => key + '（' + name + '）')
+      .join('、'),
     example: JSON.stringify({ lines }),
     workspace: request.workspaceFiles,
     allowedTools: [

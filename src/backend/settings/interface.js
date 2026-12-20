@@ -151,6 +151,12 @@ export class Settings {
       }
       state.speechDefaultsVersion = 1
     }
+    if (state.speechDefaultsVersion === 1) {
+      // 旧版安装语音环境时会写入 CPU。升级时恢复平台默认值，之后手动选回 CPU 会保留。
+      const gsv = values.speechStartup?.gptSovits
+      if (gsv?.device === 'cpu') delete gsv.device
+      state.speechDefaultsVersion = 2
+    }
     if (values.generation?.compression?.thresholdTokens === 258000)
       values.generation.compression.thresholdTokens = 270000
     state.settings = {

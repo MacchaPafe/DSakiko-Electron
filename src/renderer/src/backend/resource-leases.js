@@ -177,6 +177,7 @@ export function installResourceLeases(api, call, BackendError) {
     ensureOpen()
     const item = { id: asset.id }
     if (options?.modelManifest) item.modelManifest = true
+    if (options?.offlineFile) item.offlineFile = true
     const result = await acquire(item)
     track('access', result.leaseId, { asset: item, onChange, onLost })
     return result

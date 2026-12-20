@@ -1,0 +1,90 @@
+.reading-editor summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+}
+.reading-content,
+.reading-preview {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 12px;
+}
+.reading-content p,
+.reading-content small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  margin: 0;
+  line-height: 1.6;
+}
+.reading-content .settings-error {
+  color: var(--destructive);
+}
+.reading-speaker {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+.reading-content > .settings-segment > button {
+  flex: 1 1 0;
+}
+.reading-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.reading-actions .field-input {
+  flex: 1 1 100px;
+  min-width: 0;
+}
+.reading-preview {
+  background: var(--resource-inset);
+  padding: 12px;
+  border-radius: 10px;
+  margin: 0;
+  gap: 8px;
+}
+.reading-preview output {
+  color: var(--primary);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.reading-scroll {
+  max-height: 300px;
+  overflow: auto;
+}
+.reading-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+.reading-scroll th,
+.reading-scroll td {
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.reading-scroll th {
+  position: sticky;
+  top: 0;
+  background: var(--background);
+  font-size: 12px;
+  z-index: 1;
+}
+.reading-scroll td:last-child,
+.reading-scroll th:last-child {
+  text-align: right;
+}
+.reading-scroll tr[data-disabled='true'] td:not(:last-child) {
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+.reading-scroll small {
+  display: block;
+  font-size: 11px;
+}

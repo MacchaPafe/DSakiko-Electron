@@ -17,7 +17,8 @@ const guide = {
   slotId: 'actor',
   text: '文字',
   translation: null,
-  emotion: null,
+  // 时长用例明确选择测试目录中的动作组，无情绪台词应保持中性。
+  emotion: 'happiness',
   performance: { motion: 'auto', expression: 'auto' },
   audio: null,
   ready: true

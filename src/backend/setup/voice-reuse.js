@@ -1,3 +1,4 @@
+import { isDelivery, isVoiceStyleKey } from '../../shared/reply-voice.js'
 import { readLimitedBytes } from '../core/read-limited.js'
 import { createHash } from 'node:crypto'
 import { extractAssetReferences } from '../resources/references.js'
@@ -70,11 +71,11 @@ export class VoiceReuse {
 }
 
 /** 转为稳定的业务配置。下载和本地识别都根据同一个发布定义解析。 */
-export function voiceDefinition(component, refs, voice) {
+export function voiceDefinition(component, refs, voice, sharedBase = null) {
   requireValue(
     voice?.schemaVersion === 1 &&
       voice.characterId === component.characterId &&
-      ['v4', 'v2ProPlus'].includes(voice.architecture) &&
+      ['v4', 'v2ProPlus', 'v5turbo'].includes(voice.architecture) &&
       voice.forms &&
       voice.weights,
     'voice_manifest_invalid'
@@ -92,21 +93,69 @@ export function voiceDefinition(component, refs, voice) {
     )
     return { audio: asset(value.audio), text: value.text, language: value.language }
   }
+  function deliveries(values) {
+    requireValue(
+      values && typeof values === 'object' && !Array.isArray(values),
+      'voice_manifest_invalid'
+    )
+    return Object.fromEntries(
+      Object.entries(values).map(([name, value]) => {
+        requireValue(isDelivery(name), 'voice_manifest_invalid')
+        return [name, reference(value)]
+      })
+    )
+  }
+  function voiceStyle([key, style]) {
+    requireValue(
+      isVoiceStyleKey(key) &&
+        typeof style?.name === 'string' &&
+        style.name.trim() &&
+        typeof style.description === 'string' &&
+        style.description.trim(),
+      'voice_manifest_invalid'
+    )
+    return [
+      key,
+      {
+        name: style.name.trim(),
+        description: style.description.trim(),
+        defaultReference: reference(style.defaultReference),
+        deliveries: deliveries(style.deliveries ?? {})
+      }
+    ]
+  }
   const forms = {}
   for (const [id, definition] of Object.entries(voice.forms)) {
     const entry = {
       gptWeights: asset(voice.weights.gpt),
-      sovitsWeights: asset(voice.weights.sovits),
+      sovitsWeights:
+        voice.architecture === 'v5turbo' && voice.weights.sovits === '@shared'
+          ? sharedBase
+          : asset(voice.weights.sovits),
       defaultReference: reference(definition.defaultReference),
       emotions: Object.fromEntries(
         Object.entries(definition.emotions ?? {}).map(([name, value]) => [name, reference(value)])
       )
     }
+    if (definition.deliveries) entry.deliveries = deliveries(definition.deliveries)
+    if (definition.voiceStyles !== undefined) {
+      const styles = definition.voiceStyles
+      requireValue(
+        styles && typeof styles === 'object' && !Array.isArray(styles),
+        'voice_manifest_invalid'
+      )
+      entry.voiceStyles = Object.fromEntries(Object.entries(styles).map(voiceStyle))
+    }
     if (
       entry.gptWeights &&
       entry.sovitsWeights &&
       entry.defaultReference.audio &&
-      Object.values(entry.emotions).every((reference) => reference.audio)
+      Object.values(entry.emotions).every((reference) => reference.audio) &&
+      Object.values(entry.deliveries ?? {}).every((reference) => reference.audio) &&
+      Object.values(entry.voiceStyles ?? {}).every(
+        (style) =>
+          style.defaultReference.audio && Object.values(style.deliveries).every((ref) => ref.audio)
+      )
     )
       forms[id] = entry
   }

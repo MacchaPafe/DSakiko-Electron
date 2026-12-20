@@ -9,23 +9,12 @@ export function publishWindowVisibility(window) {
 }
 
 /**
- * 单主窗口的关闭偏好独立于对话设置。显式退出由应用入口统一收尾。
- * @param {object} options 宿主、窗口和偏好存储。
+ * 偏好队列归应用所有，重建窗口只需重新绑定关闭事件。
+ * @param {object} options 宿主、后台入口和偏好存储。
+ * @returns {object} 关闭策略及窗口绑定函数。
  */
-export function installWindowCloseBehavior({
-  app,
-  window,
-  dialog,
-  Menu,
-  Tray,
-  icon,
-  settings,
-  platform,
-  isQuitting
-}) {
+export function installWindowCloseBehavior({ app, dialog, settings, platform, isQuitting, hide }) {
   const queue = new SerialQueue()
-  let tray = null
-  let pendingClose = false
 
   async function getBehavior() {
     requireValue(platform === 'win32', 'unsupported_platform')
@@ -38,44 +27,16 @@ export function installWindowCloseBehavior({
     return settings.set('application.windowCloseBehavior', behavior).then(() => behavior)
   }
 
-  function restore() {
-    if (isQuitting() || window.isDestroyed()) return
-    if (window.isMinimized()) window.restore()
-    window.show()
-    window.focus()
-    publishWindowVisibility(window)
-  }
-
-  function hideToTray() {
-    if (!tray) {
-      const candidate = new Tray(icon)
-      try {
-        candidate.setToolTip(app.name)
-        candidate.setContextMenu(
-          Menu.buildFromTemplate([
-            { label: '打开数字小祥', click: restore },
-            { label: '退出程序', click: () => app.quit() }
-          ])
-        )
-        candidate.on('click', restore)
-        tray = candidate
-      } catch (error) {
-        candidate.destroy()
-        throw error
-      }
-    }
-    window.hide()
-    publishWindowVisibility(window)
-  }
-
-  async function closeOnWindows() {
+  async function closeWindow(window) {
+    if (platform === 'darwin') return hide(window)
+    if (platform !== 'win32') return app.quit()
     let behavior = await getBehavior()
+    if (isQuitting() || window.isDestroyed()) return
     if (!behavior) {
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: '关闭窗口时怎么处理？',
-        detail:
-          '缩小到托盘后，后台对话可以继续，并且可以更快的打开程序。可在设置的「应用」中修改此偏好。',
+        detail: '缩小到托盘后，后台对话和设备连接可以继续。可在设置的「应用」中修改此偏好。',
         buttons: ['缩小到托盘', '退出程序', '取消'],
         defaultId: 0,
         cancelId: 2,
@@ -85,22 +46,19 @@ export function installWindowCloseBehavior({
       behavior = await saveBehavior(response === 0 ? 'tray' : 'quit')
     }
     if (isQuitting() || window.isDestroyed()) return
-    if (behavior === 'tray') hideToTray()
+    if (behavior === 'tray') hide(window)
     else app.quit()
   }
 
-  window.on('close', (event) => {
-    if (isQuitting()) return
-    event.preventDefault()
-    if (platform === 'darwin') {
-      window.hide()
-      publishWindowVisibility(window)
-    } else if (platform !== 'win32') {
-      app.quit()
-    } else if (!pendingClose) {
+  function attach(window) {
+    let pendingClose = false
+    window.on('close', (event) => {
+      if (isQuitting()) return
+      event.preventDefault()
+      if (pendingClose) return
       pendingClose = true
       void queue
-        .run('preference', closeOnWindows)
+        .run('preference', () => closeWindow(window))
         .catch((error) => {
           logFault(error, { source: 'main', operation: 'window.close', notify: true })
           if (!isQuitting() && !window.isDestroyed())
@@ -109,16 +67,13 @@ export function installWindowCloseBehavior({
         .finally(() => {
           pendingClose = false
         })
-    }
-  })
-
-  function publishVisibility() {
-    publishWindowVisibility(window)
+    })
+    for (const event of ['show', 'hide', 'minimize', 'restore'])
+      window.on(event, () => publishWindowVisibility(window))
   }
-  for (const event of ['show', 'hide', 'minimize', 'restore']) window.on(event, publishVisibility)
-  window.on('closed', () => tray?.destroy())
 
   return {
+    attach,
     getBehavior,
     setBehavior: (behavior) => queue.run('preference', () => saveBehavior(behavior))
   }

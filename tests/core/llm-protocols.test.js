@@ -21,6 +21,7 @@ const answer = JSON.stringify({
 test('SDK 收到完整首句后即可开始准备，直到 SSE 结束才发布正式响应', async () => {
   const input = requestFor('openai-compatible', 'chat-completions', 'test')
   input.options.reasoning.enabled = false
+  input.characters[0].voiceStyles = [{ id: 'polite', name: '礼貌', description: '初次见面时使用' }]
   const preview = vi.fn()
   let stream
   const transport = vi.fn(
@@ -50,21 +51,69 @@ test('SDK 收到完整首句后即可开始准备，直到 SSE 结束才发布�
           '\n\n'
       )
     )
-  const first = { speaker: '角色', text: '「不同的 } 和 "」', emotion: 'like' }
+  const first = {
+    speaker: '角色',
+    text: '「不同的 } 和 "」',
+    emotion: 'like',
+    delivery: 'comforting',
+    voiceStyle: 'polite'
+  }
   const object = JSON.stringify(first)
   send('{"lines":[' + object.slice(0, -1))
   send('}')
   try {
     await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1))
-    expect(preview.mock.calls[0][0].text).toBe(first.text)
+    expect(preview.mock.calls[0][0]).toMatchObject({
+      text: first.text,
+      delivery: 'comforting',
+      voiceStyle: 'polite',
+      emotion: 'like'
+    })
     expect(turn.messages).toHaveLength(1)
   } finally {
-    send(',' + JSON.stringify({ ...first, text: '下一句' }) + ']}', 'stop')
+    send(
+      ',' +
+        JSON.stringify({ ...first, text: '下一句', delivery: 'unknown', voiceStyle: 'unknown' }) +
+        ']}',
+      'stop'
+    )
     stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
     stream.close()
     await task
   }
-  expect(turn.messages.at(-1).parts.at(-1).lines).toHaveLength(2)
+  const lines = turn.messages.at(-1).parts.at(-1).lines
+  expect(lines).toHaveLength(2)
+  expect(lines[0].delivery).toBe('comforting')
+  expect(lines[0].voiceStyle).toBe('polite')
+  expect(lines[1]).not.toHaveProperty('voiceStyle')
+  expect(JSON.parse(transport.mock.calls[0][1].body).messages.at(-1).content).toContain(
+    'polite（礼貌）初次见面时使用'
+  )
+  expect(lines[1]).not.toHaveProperty('delivery')
+  expect(JSON.parse(transport.mock.calls[0][1].body).messages.at(-1).content).toContain(
+    'comforting（安抚）'
+  )
+})
+
+test('模型只能使用当前说话角色的声线，旧角色无需新增输出字段', async () => {
+  const input = requestFor('openai-compatible', 'chat-completions', 'test')
+  const agent = new Agent({ credential: () => 'fixture', assets: {} })
+  const old = input.characters[0]
+  const styled = {
+    ...old,
+    name: '另一位',
+    displayName: '另一位',
+    id: 'other',
+    voiceStyles: [{ id: 'polite', name: '礼貌', description: '正式场合' }]
+  }
+  const line = { speaker: '角色', text: '你好', emotion: 'like', voiceStyle: 'polite' }
+  input.characters.push(styled)
+  const lines = agent.lines(
+    JSON.stringify({ lines: [line, { ...line, speaker: '另一位' }] }),
+    input
+  )
+  expect(lines[0]).not.toHaveProperty('voiceStyle')
+  expect(lines[1].voiceStyle).toBe('polite')
 })
 
 test('忽略流式参数的兼容端点复用已返回的 JSON，整轮只发一次请求', async () => {

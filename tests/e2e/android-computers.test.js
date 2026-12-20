@@ -1,0 +1,228 @@
+import { build } from 'vite'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, expect } from 'vitest'
+import { launchRenderer, root } from './electron.js'
+
+// 只提供本机副本，不访问手机、局域网或真实电脑。
+function offlineBridge() {
+  const pc = {
+    serverId: 'test',
+    name: '书房',
+    fingerprint: 'abc123',
+    origin: 'https://127.0.0.1:18421'
+  }
+  sessionStorage.setItem('android-offline', JSON.stringify([pc.serverId, pc.fingerprint]))
+  window.Sakiko = {
+    postMessage(text) {
+      const { op, id } = JSON.parse(text)
+      const replies = {
+        init: { computers: [pc], version: '159' },
+        computers: { computers: [pc], permitted: false },
+        stageOpen: { base: '', files: {}, state: {} },
+        historyRead: {},
+        stageUsage: 0,
+        appVersion: { updates: false }
+      }
+      queueMicrotask(() =>
+        window.Sakiko.onmessage({ data: JSON.stringify({ id, value: replies[op] ?? true }) })
+      )
+    }
+  }
+}
+
+async function withAndroid(bridge, run) {
+  const directory = await mkdtemp(join(tmpdir(), 'sakiko-sheet-'))
+  const bundle = join(directory, 'android')
+  let app
+  try {
+    await build({
+      configFile: join(root, 'vite.android.config.js'),
+      logLevel: 'silent',
+      build: { outDir: bundle }
+    })
+    app = await launchRenderer({ directory, server: {}, rendererUrl: 'about:blank' })
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(3500)
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin !== 'https://android.test') return route.abort()
+      return route.fulfill({
+        path: join(bundle, url.pathname === '/' ? 'index.html' : url.pathname)
+      })
+    })
+    await page.addInitScript(bridge)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      mobile: true,
+      deviceScaleFactor: 1
+    })
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.goto('https://android.test/')
+    await run(page, cdp)
+    expect(errors).toEqual([])
+  } finally {
+    await app?.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+test('Android 切换电脑面板按点击位置收起，返回与退出过渡保持一致', async () => {
+  await withAndroid(offlineBridge, async (page, cdp) => {
+    const transitions = await page.evaluateHandle(() => {
+      const completed = []
+      document.addEventListener('transitionend', (event) => {
+        if (!event.target.matches('dialog.computer-menu')) return
+        const direction = event.target.hasAttribute('data-visible') ? 'open' : 'close'
+        completed.push([direction, event.pseudoElement, event.propertyName])
+      })
+      return completed
+    })
+    const btn = (name) => page.getByRole('button', { name, exact: true })
+    await btn('展开侧栏').click()
+    const sheet = page.locator('dialog.computer-menu')
+    async function open() {
+      await btn('切换电脑').click()
+      await sheet.waitFor()
+      await sheet.evaluate((node) =>
+        Promise.allSettled(node.getAnimations().map((a) => a.finished))
+      )
+    }
+    async function tap(x, y) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    await open()
+    const bounds = await sheet.boundingBox()
+    expect(bounds.y).toBeGreaterThan(10)
+    await tap(12, bounds.y + 40)
+    expect(await sheet.isVisible()).toBe(true)
+    await page.mouse.move(120, bounds.y + 40)
+    await page.mouse.down()
+    await page.mouse.move(120, 20)
+    await page.mouse.up()
+    expect(await sheet.isVisible()).toBe(true)
+    await tap(180, 20)
+    await sheet.waitFor({ state: 'detached' })
+    for (const direction of ['open', 'close']) {
+      expect(await transitions.jsonValue()).toContainEqual([direction, '', 'transform'])
+      expect(await transitions.jsonValue()).toContainEqual([direction, '::backdrop', 'opacity'])
+    }
+    expect(await btn('切换电脑').isVisible()).toBe(true)
+    await open()
+    await btn('管理电脑').click()
+    await btn('修改本机备注').waitFor()
+    await page.evaluate(() => window.androidBack())
+    await btn('管理电脑').waitFor()
+    await page.evaluate(() => window.androidBack())
+    await sheet.waitFor({ state: 'detached' })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const previous = await transitions.jsonValue()
+    await open()
+    await btn('返回舞台').click()
+    await sheet.waitFor({ state: 'detached' })
+    expect(await transitions.jsonValue()).toEqual(previous)
+  })
+}, 60000)
+
+// 模拟连接失败时可独立检查更新的原生宿主，不发起实际下载。
+function updateBridge() {
+  sessionStorage.setItem('android-error', '电脑未连接')
+  window.updateCalls = []
+  window.Sakiko = {
+    postMessage(text) {
+      const { op, id, channel, candidateId } = JSON.parse(text)
+      window.updateCalls.push(JSON.parse(text))
+      const version = sessionStorage.getItem('test-version') ?? '0.2.0-beta.1'
+      const replies = {
+        init: { computers: [], version: '159' },
+        appVersion: { updates: true, version, code: 3 },
+        scan: sessionStorage.getItem('test-scan'),
+        checkUpdate:
+          channel === 'candidate'
+            ? {
+                available: true,
+                channel,
+                candidateId,
+                versionName: '0.2.0-beta.2',
+                versionCode: 4,
+                size: 13000000,
+                sha256: 'test-apk'
+              }
+            : { available: false, emptyChannel: channel === 'stable' }
+      }
+      queueMicrotask(() =>
+        window.Sakiko.onmessage({ data: JSON.stringify({ id, value: replies[op] ?? true }) })
+      )
+    }
+  }
+}
+
+test('Android 首次更新跟随安装版本，手动选择优先，空渠道单独提示', async () => {
+  await withAndroid(updateBridge, async (page) => {
+    const beta = page.getByRole('checkbox', { name: '接收测试版' })
+    const check = page.getByRole('button', { name: '检查更新' })
+    expect(await beta.isChecked()).toBe(true)
+    await check.click()
+    await page.getByText('当前已是最新版本。').waitFor()
+    await beta.uncheck()
+    await page.reload()
+    expect(await beta.isChecked()).toBe(false)
+    await check.click()
+    await page.getByText('当前渠道暂无可用更新。').waitFor()
+    await page.evaluate(() => {
+      localStorage.clear()
+      sessionStorage.setItem('test-version', '0.2.0')
+    })
+    await page.reload()
+    expect(await beta.isChecked()).toBe(false)
+    await beta.check()
+    await page.reload()
+    expect(await beta.isChecked()).toBe(true)
+  })
+}, 60000)
+
+test('候选扫码只在本机开发者模式可用，无效二维码不发请求，验收不修改更新渠道', async () => {
+  await withAndroid(updateBridge, async (page) => {
+    const button = (name) => page.getByRole('button', { name, exact: true })
+    const scan = button('扫码检查候选')
+    const version = page.getByRole('button', { name: /Android 0\.2/ })
+    const checks = () =>
+      page.evaluate(() => window.updateCalls.filter((c) => c.op === 'checkUpdate'))
+    await version.waitFor()
+    expect(await scan.count()).toBe(0)
+    for (let i = 0; i < 5; i++) await version.click()
+    await scan.waitFor()
+    await page.reload()
+    await page.evaluate(() => sessionStorage.setItem('test-scan', 'https://invalid.example/1-2'))
+    await scan.click()
+    await page.getByText(/请扫描 Android 构建摘要/).waitFor()
+    expect(await checks()).toEqual([])
+    await page.evaluate(() => sessionStorage.setItem('test-scan', '12345-2'))
+    await scan.click()
+    await page.getByText(/验收候选 · 12345-2/).waitFor()
+    expect(await checks()).toMatchObject([{ channel: 'candidate', candidateId: '12345-2' }])
+    await button('下载安装包').click()
+    await button('安装更新').waitFor()
+    expect(
+      await page.evaluate(() => window.updateCalls.filter((c) => c.op === 'downloadUpdate'))
+    ).toMatchObject([{ sha256: 'test-apk' }])
+    expect(
+      await page.evaluate(() => window.updateCalls.some((c) => c.op === 'installUpdate'))
+    ).toBe(false)
+    await button('检查更新').click()
+    await page.getByText('当前已是最新版本。').waitFor()
+    expect((await checks()).at(-1).channel).toBe('beta')
+    expect(await button('安装更新').count()).toBe(0)
+    await button('退出开发者模式').click()
+    await page.reload()
+    await version.waitFor()
+    expect(await scan.count()).toBe(0)
+  })
+}, 60000)

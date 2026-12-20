@@ -132,7 +132,7 @@ export function LaboratoryPage({ onConfigure }) {
       <header className="lab-summary">
         <div>
           <h3>{running ? '正在运行 ' + running + ' 项实验' : '试用新功能'}</h3>
-          <p>实验功能可能调整。关闭后会保留设置和已有内容。</p>
+          <p>实验功能可能调整。即使关闭实验，相关功能的数据也不会被清除。</p>
         </div>
         <svg viewBox="0 0 112 48" aria-hidden="true">
           <path d="M0 24H112" stroke="currentColor" opacity=".25" />

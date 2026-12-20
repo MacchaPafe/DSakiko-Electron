@@ -423,3 +423,39 @@ test('目录失败或有缺失成员时允许重试，失效中的旧加载不�
   expect(count).toBe(4)
   cache.close()
 })
+
+test('旧动作和表情分别寻找编号变体，缺失情绪时不误用笑容或状态资源', () => {
+  const motion = (id) => ({ variants: { C: { member: id + '.motion3.json' } } })
+  const value = {
+    version: 'v3',
+    motions: {
+      mtn_nod01: motion('nod'),
+      mtn_smile01: motion('smile'),
+      mtn_mask_on: motion('mask_on')
+    },
+    expressions: {
+      exp_pale01: { member: 'pale' },
+      exp_smile01: { member: 'smile' },
+      exp_pale02: { member: 'state' }
+    },
+    groups: { happiness: ['mtn_smile01'], idle_motion: ['mtn_mask_on'] },
+    stateEffects: { expressions: { exp_pale02: ['mask'] } }
+  }
+  const selection = { motion: 'mtn_nod02', expression: 'exp_pale03' }
+  expect(resolvePerformance(value, selection, 'happiness', { replay: true })).toMatchObject({
+    motion: { id: 'mtn_nod01' },
+    expression: { id: 'exp_pale01' },
+    fallbackReasons: ['motion_unavailable', 'expression_unavailable']
+  })
+  delete value.expressions.exp_pale01
+  expect(resolvePerformance(value, selection, null, { replay: true })).toMatchObject({
+    motion: { id: 'mtn_nod01' },
+    expression: null
+  })
+  expect(resolvePerformance(value, null, null, { replay: true })).toMatchObject({
+    motion: null,
+    expression: null
+  })
+  expect(resolvePerformance(value, null, null).motion.id).toBe('mtn_smile01')
+  expect(selection).toEqual({ motion: 'mtn_nod02', expression: 'exp_pale03' })
+})

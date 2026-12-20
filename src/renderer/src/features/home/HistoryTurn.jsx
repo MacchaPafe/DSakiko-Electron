@@ -209,6 +209,7 @@ function TurnConfirmCard({ action, remaining, busy, canConfirm, onCancel, onConf
  * @returns {import('react').ReactElement} 按真实轮次绑定的编辑、回溯和回放入口。
  */
 export function HistoryTurn({
+  offline = false,
   snapshot,
   turn,
   rows,
@@ -239,7 +240,7 @@ export function HistoryTurn({
     return trackEdit?.(chatId, turn.id, text)
   }, [editing, busy, text, intent, trackEdit, chatId, turn.id])
 
-  const index = snapshot.chat.turns.indexOf(turn)
+  const index = snapshot.chat.turns.length - remaining - 1
   const stamp = snapshot.history?.turns[index]
   const changed =
     editing &&
@@ -418,44 +419,49 @@ export function HistoryTurn({
   }
 
   return (
-    <section className="history-turn">
+    <section
+      className="history-turn"
+      data-keep-turn={Boolean(intent || busy || error) || undefined}
+    >
       {rows.map(renderTurnRow)}
-      <footer className={footerClassName} data-active={intent ? 'true' : undefined}>
-        {diagnosticSummary && (
-          <div className="diag-usage-bar">
-            <span>{diagnosticSummary}</span>
-            {onInspectDiagnostics && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="diag-usage-link"
-                onClick={() => onInspectDiagnostics(turn.id)}
-              >
-                查看快照
-              </Button>
-            )}
-          </div>
-        )}
-        {lastTurn && (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="history-turn-action"
-            disabled={locked}
-            onClick={beginRecreate}
-          >
-            <RotateCcw size={12} aria-hidden="true" />
-            重新生成回复
-          </Button>
-        )}
-        <Actions
-          items={turnItems}
-          label="本轮操作"
-          disabled={busy || Boolean(snapshot.activeTurnId)}
-          triggerClassName="history-turn-menu-trigger"
-        />
-      </footer>
+      {!offline && (
+        <footer className={footerClassName} data-active={intent ? 'true' : undefined}>
+          {diagnosticSummary && (
+            <div className="diag-usage-bar">
+              <span>{diagnosticSummary}</span>
+              {onInspectDiagnostics && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="diag-usage-link"
+                  onClick={() => onInspectDiagnostics(turn.id)}
+                >
+                  查看快照
+                </Button>
+              )}
+            </div>
+          )}
+          {lastTurn && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="history-turn-action"
+              disabled={locked}
+              onClick={beginRecreate}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              重新生成回复
+            </Button>
+          )}
+          <Actions
+            items={turnItems}
+            label="本轮操作"
+            disabled={busy || Boolean(snapshot.activeTurnId)}
+            triggerClassName="history-turn-menu-trigger"
+          />
+        </footer>
+      )}
       {stale && (
         <div role="alert" className="home-inline-problem">
           对话已变化，请核对最新内容。

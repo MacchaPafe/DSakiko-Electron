@@ -162,10 +162,45 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         await button('预览祥子').click()
         await preview.waitFor()
       }
+      // 每次进场会随机选择动作。固定同一份真实资源，首次加载的其他动作不算缓存回退。
+      const options = backend.performance.getLocalStageMotions.bind(backend.performance)
+      let entrance
+      vi.spyOn(backend.performance, 'getLocalStageMotions').mockImplementation(
+        async (presentation) => {
+          const motions = await options(presentation)
+          entrance ??= {
+            asset: presentation.model,
+            files: [motions.entrance[0], motions.expression, motions.idleMotion].filter(Boolean)
+          }
+          return { ...motions, entrance: motions.entrance.slice(0, 1) }
+        }
+      )
       await button('快速开始').click()
       await button('跳过，直接开始').click()
-      const stage = page.locator('.home-canvas[data-stage-state="ready"]')
+      const stage = page.locator('.home-canvas[data-stage-state="ready"] canvas').first()
       await stage.waitFor()
+      // 初始 loading 也为 false。等首次登场、表情和待机文件真正写入缓存后再划分刷新前后的请求。
+      await expect.poll(() => entrance).toBeTruthy()
+      const { manifest } = await backend.assets.modelMetadata(entrance.asset)
+      await page.waitForFunction(
+        async (digests) => {
+          const records = await indexedDB.databases()
+          const name = records.find((db) => db.name.startsWith('dsakiko-models.'))?.name
+          if (!name) return false
+          return new Promise((resolve, reject) => {
+            const open = indexedDB.open(name)
+            open.onerror = () => reject(open.error)
+            open.onsuccess = () => {
+              const db = open.result
+              const check = db.transaction('files').objectStore('files').getAllKeys()
+              check.onsuccess = () => resolve(digests.every((key) => check.result.includes(key)))
+              check.onerror = () => reject(check.error)
+              db.close()
+            }
+          })
+        },
+        entrance.files.map((file) => manifest.files[file.member].digest)
+      )
       requests.length = 0
       await page.reload()
       await stage.waitFor()

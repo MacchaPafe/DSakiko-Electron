@@ -1,6 +1,11 @@
+import { selectProtocol } from '../../src/shared/contracts/device-protocol.js'
 import { test, expect } from 'vitest'
 import { deviceAddresses } from '../../src/server/device-addresses.js'
-import { deviceLink, parseDeviceLink } from '../../src/shared/contracts/device-auth.js'
+import {
+  deviceLink,
+  parseDeviceLink,
+  sharedDeviceLink
+} from '../../src/shared/contracts/device-auth.js'
 
 const networks = {
   lo0: [{ address: '127.0.0.1', internal: true }],
@@ -51,17 +56,16 @@ test('邀请链接支持地址和端口，保留签名要素，拒绝换协议�
   for (const endpoint of [input.endpoint, 'https://[fd00::1]:4433']) {
     const invite = {
       ...input,
-      endpoint,
-      webOrigin: 'http://' + new URL(endpoint).hostname + ':18420'
+      endpoint
     }
     const link = deviceLink(invite)
-    expect(parseDeviceLink(link)).toEqual({ version: 2, ...invite })
+    expect(parseDeviceLink(link)).toEqual({ version: 2, kind: 'native', ...invite })
     expect(link.split('#')[0]).not.toContain(input.invitation)
     for (const value of [
-      link.replace('http:', 'https:'),
+      link.replace('https:', 'http:'),
       link.replace('/connect', '/wrong'),
       link.split('#')[0],
-      link.replace('v2.', 'v1.')
+      link.replace('native2.', 'web2.')
     ])
       expect(() => parseDeviceLink(value)).toThrow()
   }
@@ -71,4 +75,51 @@ test('通配监听只将实际 IPv4 网卡和回环地址标为可用，不提�
   const items = deviceAddresses(['0.0.0.0'], networks)
   expect(items.some((item) => item.address === '0.0.0.0')).toBe(false)
   for (const item of items) expect(item.available).toBe(!item.address.includes(':'))
+})
+
+test('协议只选共同支持的最高版本，明确指出需要更新的一端', () => {
+  const server = { minimum: 2, maximum: 4, capabilities: ['chat', 'live2d'] }
+  const phone = { minimum: 1, maximum: 3, capabilities: ['chat', 'other'] }
+  expect(selectProtocol(phone, server)).toEqual({
+    minimum: 2,
+    maximum: 4,
+    version: 3,
+    capabilities: ['chat']
+  })
+  expect(selectProtocol({ ...phone, maximum: 1 }, server).error).toBe('update_client')
+  expect(selectProtocol({ ...phone, minimum: 5, maximum: 5 }, server).error).toBe('update_desktop')
+})
+
+test('同一地址属于多张网卡时，原生跟随不猜归属，网页仍展示优先地址', () => {
+  const duplicate = '192.168.1.5'
+  expect(deviceAddresses([], networks, true).some((item) => item.address === duplicate)).toBe(false)
+  expect(deviceAddresses([], networks).find((item) => item.address === duplicate).name).toBe('en0')
+})
+
+test('共用码只允许同一个主机的两个入口，独立解析凭据与实际 TLS 端口', () => {
+  const web = {
+    endpoint: 'http://[fd00::7]:18420',
+    serverId: crypto.randomUUID(),
+    invitation: 'W'.repeat(43),
+    expiresAt: Date.now() + 120000
+  }
+  const native = {
+    ...web,
+    endpoint: 'https://[fd00::7]:50001',
+    invitation: 'N'.repeat(43),
+    fingerprint: 'P'.repeat(43)
+  }
+  const link = sharedDeviceLink(web, native)
+  expect(parseDeviceLink(link)).toEqual({ ...web, kind: 'web', version: 3 })
+  expect(parseDeviceLink(link, 'native')).toEqual({ ...native, kind: 'native', version: 3 })
+  expect(() => sharedDeviceLink(web, { ...native, endpoint: 'https://[fd00::8]:50001' })).toThrow()
+  for (const bad of [
+    link.replace('http:', 'https:'),
+    link.replace('/connect', '/connect?url=other'),
+    link.replace('.50001.', '.65536.'),
+    link.replace('.50001.', '.18420.'),
+    link.replace(native.invitation, web.invitation),
+    link.slice(0, -1)
+  ])
+    expect(() => parseDeviceLink(bad, 'native')).toThrow()
 })

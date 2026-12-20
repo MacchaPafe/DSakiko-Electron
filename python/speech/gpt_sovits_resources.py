@@ -87,7 +87,7 @@ class GptSovitsResourceSet:
         versions = object_value(manifest["versions"], "versions")
         parsed: Dict[str, GptSovitsResources] = {}
         for architecture, resources in versions.items():
-            if architecture not in ("v1", "v2", "v2Pro", "v2ProPlus", "v4"):
+            if architecture not in ("v1", "v2", "v2Pro", "v2ProPlus", "v4", "v5turbo"):
                 raise ValueError("不支持的 GPT-SoVITS 架构")
             combined = dict(shared)
             version_files = object_value(resources, architecture)
@@ -124,7 +124,7 @@ class GptSovitsResources:
     @classmethod
     def parse(cls, value: object, architecture: str) -> GptSovitsResources:
         """在加载推理依赖之前检查当前架构的全部启动文件。"""
-        if architecture not in ("v1", "v2", "v4", "v2Pro", "v2ProPlus"):
+        if architecture not in ("v1", "v2", "v4", "v5turbo", "v2Pro", "v2ProPlus"):
             raise ValueError(f"不支持的 GPT-SoVITS 架构：{architecture}")
         values = object_value(value, "resources")
         allowed = {"bert", "hubert", "g2pw", "languageDetector", "baseSovits", "vocoder", "speakerEncoder"}
@@ -139,7 +139,7 @@ class GptSovitsResources:
         detector = group_files(values.get("languageDetector"), "languageDetector", ("model",))
         optional: Dict[str, Optional[str]] = {}
         for role in ("baseSovits", "vocoder", "speakerEncoder"):
-            required = (role == "vocoder" and architecture == "v4") or (
+            required = (role == "vocoder" and architecture in ("v4", "v5turbo")) or (
                 role == "speakerEncoder" and architecture in ("v2Pro", "v2ProPlus")
             )
             optional[role] = file_path(values.get(role), role) if required or role in values else None

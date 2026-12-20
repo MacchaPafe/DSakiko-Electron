@@ -1,3 +1,4 @@
+import { JapaneseReadings } from './JapaneseReadings.jsx'
 import { Choice } from '../../components/ui/Choice.jsx'
 import { useSettingDraft } from './use-setting-draft.js'
 import { useSaveAction } from '../../components/ui/use-save-action.js'
@@ -7,11 +8,23 @@ import { Slider } from '../../components/ui/slider.jsx'
 import { SwitchSetting } from './SwitchSetting.jsx'
 import {
   DEFAULT_SPEECH_PAUSE_MS,
-  DEFAULT_SPEECH_SPEED
+  DEFAULT_SPEECH_SPEED,
+  DEFAULT_V5_SPEECH_SPEED
 } from '../../../../shared/contracts/speech.js'
 
 const SPEECH_SAMPLE_STEPS = [4, 8, 16, 32]
+const DEVICE_OPTIONS = [
+  { value: 'auto', label: '自动' },
+  { value: 'cpu', label: 'CPU' },
+  { value: 'mps', label: 'Apple MPS' }
+]
+const DEVICE_HINTS = {
+  auto: '仅 V5 Turbo 使用 Apple MPS，其他模型使用 CPU。',
+  cpu: '所有语音模型都使用 CPU。',
+  mps: '所有语音模型都使用 Apple MPS。'
+}
 const PRECISION_HINTS = {
+  auto: 'CPU 和 Apple MPS 均使用 FP32。',
   cpu: 'CPU 运行只能使用 FP32。',
   cuda: 'FP16 可减少显存占用，速度更快。',
   mps: 'MPS 运行只能使用 FP32。'
@@ -93,6 +106,29 @@ function SpeechSliderCard({
   )
 }
 
+function SpeedSetting({ title, description, value, defaultValue, resetLabel, onSave }) {
+  const speed = useSettingDraft(value ?? defaultValue, (next) => onSave(roundTwoDecimals(next)))
+  return (
+    <SpeechSliderCard
+      title={title}
+      description={description}
+      value={speed.value}
+      defaultValue={defaultValue}
+      min={SPEECH_SPEED_MIN}
+      max={SPEECH_SPEED_MAX}
+      step={SPEECH_SLIDER_STEP}
+      formatValue={(next) => `${next.toFixed(2)}×`}
+      resetLabel={resetLabel}
+      defaultHint={`恢复默认（${defaultValue.toFixed(2)}×）`}
+      resetting={speed.resetting}
+      problem={speed.problem}
+      onChange={speed.change}
+      onCommit={(next) => void speed.commit(next)}
+      onReset={() => void speed.commit(defaultValue, true)}
+    />
+  )
+}
+
 function SpeechChoice({ title, hint, options, value, onSelect }) {
   const { saving, problem, save: select } = useSaveAction(onSelect)
 
@@ -107,7 +143,9 @@ function SpeechChoice({ title, hint, options, value, onSelect }) {
           segmented
           label={title}
           value={value}
-          options={options.map((choice) => ({ value: choice, label: String(choice) }))}
+          options={options.map((choice) =>
+            typeof choice === 'object' ? choice : { value: choice, label: String(choice) }
+          )}
           disabled={saving}
           onChange={select}
         />
@@ -123,14 +161,11 @@ function SpeechChoice({ title, hint, options, value, onSelect }) {
 
 /**
  * 语音合成（GPT-SoVITS）全局设置页，按「朗读与合成」与「引擎与性能」分组展示。
- * @param {{ settings: import('../../../../shared/contracts/settings.js').GlobalSettings | null, client: import('../../backend/client.js').BackendClient }} props 全局设置与后端客户端。
+ * @param {{ settings: import('../../../../shared/contracts/settings.js').GlobalSettings | null, appleSilicon: boolean, client: import('../../backend/client.js').BackendClient }} props 全局设置与后端客户端。
  * @returns {import('react').ReactElement | null} 语音合成设置视图。
  */
-export function SpeechSettings({ settings, client, flow }) {
+export function SpeechSettings({ settings, client, flow, appleSilicon }) {
   const speech = settings?.speech
-  const speed = useSettingDraft(speech?.speed ?? DEFAULT_SPEECH_SPEED, (value) =>
-    flow.saveSpeechSetting('speed', roundTwoDecimals(value))
-  )
   const pause = useSettingDraft(
     (speech?.sentencePauseMs ?? DEFAULT_SPEECH_PAUSE_MS) / 1000,
     (value) => flow.saveSpeechSetting('sentencePauseMs', Math.round(value * 1000))
@@ -139,6 +174,7 @@ export function SpeechSettings({ settings, client, flow }) {
 
   const startup = settings.speechStartup
   const gsv = startup?.gptSovits
+  const hasTurbo = Boolean(gsv?.resources?.versions?.v5turbo?.vocoder)
   const steps = speech.sampling?.sampleSteps ?? 16
   const defaultPauseSeconds = DEFAULT_SPEECH_PAUSE_MS / 1000
 
@@ -146,6 +182,14 @@ export function SpeechSettings({ settings, client, flow }) {
     const sampling = speech.sampling ?? { topK: 15, topP: 1, temperature: 1, seed: -1 }
     return client.settings.update(
       { speech: { sampling: { ...sampling, sampleSteps } } },
+      { expectedRevision: settings.revision }
+    )
+  }
+
+  function saveDevice(device) {
+    if (device === gsv.device) return
+    return client.settings.update(
+      { speechStartup: { gptSovits: { device } } },
       { expectedRevision: settings.revision }
     )
   }
@@ -168,23 +212,24 @@ export function SpeechSettings({ settings, client, flow }) {
       <section aria-label="朗读与合成">
         <h3>朗读与合成</h3>
         <div className="settings-stack">
-          <SpeechSliderCard
+          <SpeedSetting
             title="回复语速"
-            description="用于单人对话和小剧场"
-            value={speed.value}
+            description={hasTurbo ? '适用于 V5 Turbo 以外的模型' : '用于单人对话和小剧场'}
+            value={speech.speed}
             defaultValue={DEFAULT_SPEECH_SPEED}
-            min={SPEECH_SPEED_MIN}
-            max={SPEECH_SPEED_MAX}
-            step={SPEECH_SLIDER_STEP}
-            formatValue={(value) => `${value.toFixed(2)}×`}
             resetLabel="恢复默认语速"
-            defaultHint={`恢复默认（${DEFAULT_SPEECH_SPEED.toFixed(2)}×）`}
-            resetting={speed.resetting}
-            problem={speed.problem}
-            onChange={speed.change}
-            onCommit={(next) => void speed.commit(next)}
-            onReset={() => void speed.commit(DEFAULT_SPEECH_SPEED, true)}
+            onSave={(value) => flow.saveSpeechSetting('speed', value)}
           />
+          {hasTurbo && (
+            <SpeedSetting
+              title="V5 Turbo 语速"
+              description="用于所有使用 V5 Turbo 的角色"
+              value={speech.v5Speed}
+              defaultValue={DEFAULT_V5_SPEECH_SPEED}
+              resetLabel="恢复 V5 Turbo 默认语速"
+              onSave={(value) => flow.saveSpeechSetting('v5Speed', value)}
+            />
+          )}
           <SpeechSliderCard
             title="句间停顿"
             description="调整语音片段之间的停顿时长"
@@ -204,7 +249,7 @@ export function SpeechSettings({ settings, client, flow }) {
           />
           <SpeechChoice
             title="语音采样步数"
-            hint="用于 v4 声音模型。步数越少，采样用时越短。"
+            hint="仅适用于 V4 声音模型。步数越少，生成越快。"
             options={
               SPEECH_SAMPLE_STEPS.includes(steps)
                 ? SPEECH_SAMPLE_STEPS
@@ -233,6 +278,15 @@ export function SpeechSettings({ settings, client, flow }) {
               value={startup.maxResidentModels}
               onSelect={saveResidentModels}
             />
+            {appleSilicon && gsv && (
+              <SpeechChoice
+                title="语音推理设备"
+                hint={DEVICE_HINTS[gsv.device] + '在引擎空闲后的下一次合成生效。'}
+                options={DEVICE_OPTIONS}
+                value={gsv.device}
+                onSelect={saveDevice}
+              />
+            )}
             {gsv && (
               <SpeechChoice
                 title="语音推理精度"
@@ -245,6 +299,7 @@ export function SpeechSettings({ settings, client, flow }) {
           </div>
         </section>
       )}
+      <JapaneseReadings settings={settings} client={client} />
     </>
   )
 }

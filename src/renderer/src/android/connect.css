@@ -1,0 +1,404 @@
+/* WebView 等待双击缩放时，按钮动作和星铃都会落后于指尖。保留滚动、双指缩放和专用拖动规则。 */
+:where(html[data-android] button, html[data-android] [role='button']) {
+  touch-action: manipulation;
+}
+
+html[data-android] .android-welcome {
+  height: 100vh;
+  height: var(--mobile-height, 100vh);
+  overflow: auto;
+  display: flex;
+  padding: 28px 22px;
+  background:
+    radial-gradient(ellipse at 8% 0%, #77bbdd30, transparent 65%),
+    radial-gradient(ellipse at 96% 100%, #ef769429, transparent 62%), var(--background);
+  color: var(--foreground);
+}
+.android-welcome > section {
+  display: grid;
+  gap: 18px;
+  margin: auto;
+  width: min(100%, 410px);
+  min-width: 0;
+}
+.android-welcome header,
+.android-welcome button,
+.android-welcome form,
+.pc-row,
+.pc-title {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.android-welcome header {
+  justify-content: center;
+  margin: 6px 0 10px;
+}
+.android-pair,
+.android-computers {
+  background: var(--glass-composer);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 16px 18px;
+  box-shadow: 0 10px 30px var(--shadow-card);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.android-pair,
+.android-list:not([hidden]) {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.android-list:not([hidden]) {
+  gap: 18px;
+}
+.android-welcome h2 {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 26px;
+}
+.android-welcome p {
+  font-size: 14px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+.android-welcome [role='alert'] p {
+  color: var(--destructive);
+}
+.android-status {
+  text-align: center;
+}
+.android-welcome button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  padding: 8px;
+  background: var(--muted);
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.android-welcome button:active {
+  opacity: 0.68;
+}
+.android-welcome button:disabled {
+  opacity: 0.64;
+}
+.android-welcome button svg {
+  width: 19px;
+  flex-shrink: 0;
+}
+.android-welcome .android-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 16px;
+  min-height: 52px;
+}
+.android-pair .pc-link,
+.android-pair .pc-back {
+  color: var(--muted-foreground);
+  background: none;
+  margin: -6px 0;
+}
+.android-pair .pc-back {
+  justify-self: start;
+}
+.android-welcome form input {
+  flex: 1;
+  min-width: 0;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px;
+}
+.pc-row {
+  gap: 0;
+  margin: 6px -6px -4px;
+}
+.pc-row + .pc-row {
+  border-top: 1px solid var(--border);
+}
+.pc-row button,
+.pc-title button {
+  background: none;
+}
+.pc-row button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 56px;
+}
+.pc-row bdi {
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+}
+.pc-row svg,
+.pc-title button {
+  color: var(--muted-foreground);
+}
+.pc-row button:first-child svg {
+  width: 23px;
+  color: var(--primary);
+}
+.pc-row small,
+.pc-row span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.pc-row small:before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 100%;
+  background: currentColor;
+}
+.pc-row small[data-online='true']:before {
+  background: #3fbc96;
+}
+.pc-row span {
+  font-size: 14px;
+  color: var(--primary);
+  background: var(--muted);
+  padding: 5px 14px;
+  border-radius: 24px;
+}
+.pc-title {
+  justify-content: space-between;
+  margin: -8px -8px -8px 0;
+}
+.pc-search {
+  overflow: hidden;
+  max-height: 320px;
+}
+.pc-search[aria-hidden='true'] {
+  max-height: 0;
+  opacity: 0;
+}
+.pc-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px 0 4px;
+}
+.pc-radar {
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 84px;
+  position: relative;
+  color: var(--primary);
+}
+.pc-radar svg {
+  width: 26px;
+  height: 26px;
+}
+.pc-radar:before,
+.pc-radar:after {
+  content: '';
+  position: absolute;
+  border: 1px solid currentColor;
+  background: #80b8f91a;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  opacity: 0.38;
+}
+.pc-radar:after {
+  transform: scale(1.5);
+  opacity: 0.13;
+}
+.pc-digits {
+  font-size: 34px;
+  letter-spacing: 0.09em;
+  white-space: pre;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+@keyframes pc-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+}
+@keyframes pc-pulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  30% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.85);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pc-search {
+    transition:
+      max-height 0.28s cubic-bezier(0.18, 0.74, 0.28, 1),
+      opacity 0.16s;
+  }
+
+  .pc-radar[data-searching='true']:before,
+  .pc-radar[data-searching='true']:after {
+    animation: pc-pulse 1.9s ease-out infinite;
+  }
+  .pc-radar[data-searching='true']:after {
+    animation-delay: -0.95s;
+  }
+  .pc-row,
+  .android-status,
+  .pc-digits {
+    animation: pc-arrive 0.23s ease-out;
+  }
+}
+.android-pc {
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 13px;
+  background: var(--muted);
+  border-radius: 10px;
+}
+.android-pc span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-old-story] {
+  color-scheme: dark;
+}
+html[data-android][data-keyboard] .home-page[data-old-tools] .story-summary {
+  display: none;
+}
+html[data-android] .home-page[data-old-subtitle]:not([data-story]) .home-bottom::before {
+  inset: -62px calc(-1 * var(--edge-r)) calc(-1 * var(--base-b)) calc(-1 * var(--edge-l));
+  background: linear-gradient(transparent, #10162755 70px, #10162763 74%, #10162759);
+}
+
+html[data-android] .android-welcome {
+  padding: calc(28px + var(--safe-t)) calc(22px + var(--safe-r)) calc(28px + var(--safe-b))
+    calc(22px + var(--safe-l));
+}
+html[data-android] .android-pc {
+  min-height: 44px;
+  flex-shrink: 0;
+}
+.android-pc[aria-checked='true'] span:last-child {
+  color: var(--primary);
+}
+/* 透明栏下延续原背景。照片亮度不可控时用一层短渐变衬托白色系统图标。 */
+html[data-android] .home-page[data-sidebar-hidden]:not([data-full], [data-story])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 16;
+  background:
+    linear-gradient(#0007, transparent calc(var(--safe-t) + 16px)),
+    linear-gradient(to top, #0005, transparent var(--safe-b));
+}
+html[data-android] .home-page:not([data-story]) .home-bottom {
+  bottom: max(10px, calc(var(--safe-b) + 5px));
+}
+html[data-android] .home-sidebar {
+  padding-bottom: calc(6px + var(--base-b));
+}
+html[data-android] .home-page[data-story] .story-rail {
+  margin-right: 0;
+}
+
+html[data-android] .computer-sheet {
+  width: 100%;
+  max-width: 540px;
+  margin: auto auto 0;
+  padding: 0;
+  border: 0;
+  border-radius: 26px 26px 0 0;
+  overflow: visible;
+  max-height: 92%;
+  color: var(--foreground);
+  background: var(--background);
+}
+html[data-android] .computer-sheet :is(.android-welcome, .local-look) {
+  overflow: auto;
+  border-radius: inherit;
+  height: auto;
+  max-height: calc(var(--mobile-height) * 0.9);
+  padding: 16px 20px calc(var(--safe-b) + 22px);
+}
+.computer-sheet::backdrop {
+  background: #14172e66;
+  backdrop-filter: blur(5px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .computer-sheet[open]:not(.computer-menu) {
+    animation: pc-enter 0.22s ease-out;
+  }
+  .computer-menu[open],
+  .computer-menu[open]::backdrop {
+    opacity: 0;
+    transition: opacity 180ms ease-in;
+  }
+  .computer-menu[open] {
+    transform: translateY(28px);
+    transition-property: opacity, transform;
+  }
+  .computer-menu[data-visible],
+  .computer-menu[data-visible]::backdrop {
+    opacity: 1;
+    transition-duration: 220ms;
+    transition-timing-function: ease-out;
+  }
+  .computer-menu[data-visible] {
+    transform: none;
+  }
+  @keyframes pc-enter {
+    from {
+      transform: translateY(28px);
+      opacity: 0.4;
+    }
+  }
+}
+.android-pc small {
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+html[data-android] .home-page[data-offline] .home-composer:not([data-mobile-tools]) textarea {
+  grid-column: 1 / -2;
+}
+html[data-android] .phone-network {
+  position: absolute;
+  z-index: 9;
+  top: calc(var(--safe-t) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: 20px;
+  padding: 7px 12px;
+  background: #18233b99;
+  color: white;
+  font-size: 12px;
+  max-width: 58%;
+  backdrop-filter: blur(12px);
+}
+.android-pc svg {
+  flex-shrink: 0;
+}

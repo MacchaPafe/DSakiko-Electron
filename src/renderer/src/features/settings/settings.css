@@ -168,9 +168,6 @@
   color: var(--primary);
   cursor: grabbing;
 }
-.settings-window-card {
-  min-height: 74px;
-}
 .settings-speech-card {
   display: grid;
   gap: 12px;

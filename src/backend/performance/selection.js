@@ -69,6 +69,17 @@ const theatreMotionNames = {
   text_generating: ['thinking', 'check']
 }
 
+// 只允许纯编号变体，避免相似前缀碰巧命中另一种手势。
+function numberedVariant(entries, requested, safe) {
+  const family = typeof requested === 'string' && requested.match(/^(.+?)([0-9]+)$/u)
+  if (!family) return null
+  return (
+    Object.keys(entries ?? {})
+      .filter((id) => id.replace(/[0-9]+$/u, '') === family[1] && id !== family[1] && safe(id))
+      .sort()[0] ?? null
+  )
+}
+
 function variant(catalog, id, direction) {
   const variants = catalog.motions?.[id]?.variants
   return variants?.[direction] ?? variants?.[''] ?? variants?.C
@@ -138,22 +149,25 @@ export function resolveFollowUpMotion(catalog, plan, direction) {
  * @param {import('../characters/model-catalog.js').ModelCatalog | object} catalog 实际目标模型目录。
  * @param {import('../../shared/contracts/presentation.js').PerformanceSelection | null} selection 原始选择。
  * @param {string | null} emotion 台词情绪。
- * @param {{direction?: 'C' | 'L' | 'R', theatre?: boolean, activity?: 'idle' | 'thinking' | 'voice-input' | null}} options 宿主方向和运行状态。
+ * @param {{direction?: 'C' | 'L' | 'R', theatre?: boolean, replay?:boolean, activity?: 'idle' | 'thinking' | 'voice-input' | null}} options 宿主方向和运行状态。
  * @returns {import('../../shared/contracts/presentation.js').ResolvedPerformance} 可执行的包内资源与回退说明。
  */
 export function resolvePerformance(
   catalog,
   selection,
   emotion,
-  { direction = 'C', activity = null, theatre = false } = {}
+  { direction = 'C', activity = null, theatre = false, replay = false } = {}
 ) {
   const normalized = String(emotion ?? '')
     .trim()
     .toLowerCase()
   const emotionGroup =
     legacyEmotions[Number(normalized.match(/^label_([0-6])$/u)?.[1])] ?? normalized
+  // 无情绪的旧记录没有可靠的替代表演，实时生成仍按原有默认组处理。
+  const fallbackGroup = replay ? 'idle' : 'happiness'
   const group =
-    activityGroups[activity] ?? (legacyEmotions.includes(emotionGroup) ? emotionGroup : 'happiness')
+    activityGroups[activity] ??
+    (legacyEmotions.includes(emotionGroup) ? emotionGroup : fallbackGroup)
   const result = {
     version: catalog.version ?? null,
     group,
@@ -208,8 +222,19 @@ export function resolvePerformance(
     const stateMotions = new Set(
       Object.values(catalog.states ?? {}).flatMap((state) => [state.on?.motion, state.off?.motion])
     )
+    function safeMotion(id) {
+      if (stateMotions.has(id) || !playable(id)) return false
+      if (!replay) return true
+      if (catalog.stateEffects?.motions?.[id]?.length) return false
+      return !/mask[_-]?(?:on|off)|(?:put[_-]?on|take[_-]?off)[_-]?mask/i.test(
+        id + ' ' + playable(id).member
+      )
+    }
+    const sibling =
+      replay && explicit && numberedVariant(catalog.motions, selection?.motion, safeMotion)
     const ids = Object.keys(catalog.motions ?? {})
     const pools = [
+      sibling && [sibling],
       catalog.groups?.[group + '_' + direction],
       catalog.groups?.[group],
       theatre &&
@@ -223,11 +248,12 @@ export function resolvePerformance(
       catalog.groups?.IDLE
     ]
     // 原始 V3 包常把所有文件放在 Default；用逻辑名识别基础待机。
-    if (theatre) pools.push(ids.filter((id) => /(?:^|_)idle[0-9]*(?:_|$)/iu.test(id)))
-    if (!theatre || (catalog.version === 'v2' && activity !== 'idle')) pools.push(ids)
+    if (theatre || replay) pools.push(ids.filter((id) => /(?:^|_)idle[0-9]*(?:_|$)/iu.test(id)))
+    if (!replay && (!theatre || (catalog.version === 'v2' && activity !== 'idle'))) pools.push(ids)
+
     for (const pool of pools) {
       if (!pool) continue
-      motion = pool.find((id) => !stateMotions.has(id) && playable(id))
+      motion = pool.find(safeMotion)
       if (motion) break
     }
   }
@@ -238,9 +264,13 @@ export function resolvePerformance(
     if (!expression) {
       if (explicit && selection?.expression && selection.expression !== 'auto')
         result.fallbackReasons.push('expression_unavailable')
-      expression = [...(expressions[result.group] ?? []), ...expressions.idle].find(
-        (id) => catalog.expressions?.[id]
-      )
+      const safeExpression = (id) =>
+        catalog.expressions?.[id] && (!replay || !catalog.stateEffects?.expressions?.[id]?.length)
+      expression =
+        (replay &&
+          explicit &&
+          numberedVariant(catalog.expressions, selection?.expression, safeExpression)) ||
+        [...(expressions[result.group] ?? []), ...expressions.idle].find(safeExpression)
     }
     if (expression)
       result.expression = { id: expression, member: catalog.expressions[expression].member }

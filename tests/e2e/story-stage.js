@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 
 /** 验证放大只改变布局，保留输入、画布与实际屏幕上的回放限制。 */
 export async function verifyStoryStage(page, composer) {
-  const expandStage = page.getByRole('button', { name: '全窗口舞台' })
+  const expandStage = page.getByRole('button', { name: '进入剧情模式' })
   const originalCanvas = await page.locator('.home-canvas canvas').first().elementHandle()
   const stageBackgrounds = () =>
     page
@@ -139,13 +139,13 @@ export async function verifyStoryAudio(page, firstLine) {
   await button('本机静音').click()
   expect(await gain()).toBe(0)
   expect(await page.evaluate(() => window.historyAudio.at(-1).volume)).toBe(1)
-  await button('全窗口舞台').click()
+  await button('进入剧情模式').click()
   await page.locator('.story-words').waitFor()
   expect(await page.locator('.story-words').textContent()).toBe(firstLine)
   await page.keyboard.press('Escape')
   expect(await audioCount()).toBe(before + 1)
   expect(await page.evaluate(() => window.historyAudio.at(-1).paused)).toBe(false)
-  await button('全窗口舞台').click()
+  await button('进入剧情模式').click()
   await button('展开工具栏').click()
   await button('自动').click()
   await button('剧情记录').click()
@@ -190,7 +190,7 @@ export async function verifyStoryAudio(page, firstLine) {
   await expect.poll(audioCount).toBe(before + 5)
   expect(await page.locator('.story-words').textContent()).not.toBe(firstLine)
   await page.keyboard.press('Escape')
-  await button('全窗口舞台').waitFor()
+  await button('进入剧情模式').waitFor()
   expect(await button('停止本轮回放').count()).toBe(0)
   expect(await page.evaluate(() => window.historyAudio.at(-1).paused)).toBe(true)
   expect(await audioCount()).toBe(before + 5)

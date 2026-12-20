@@ -214,6 +214,7 @@ export async function createCoreBackend({
   const stopNoticeSettings = await settings.observe(refreshNotices)
   const stopNoticeCharacters = characters.observeChanges(refreshNotices)
   await refreshNotices()
+  await store.migrateReplayScenes(characters).catch((error) => assets.reportMaintenance(error))
   await store.cleanupVersions()
   const remoteFiles = new RemoteFiles({
     directory: path.join(appDataRoot, 'remote-files'),
@@ -300,12 +301,13 @@ export async function createCoreBackend({
     envOverride: ENABLE_FAKE_DIAGNOSTICS && process.env.DSAKIKO_DEV_DIAGNOSTICS === '1',
     fakeServer
   })
-  let lastPrecision
+  let lastSpeechConfig
   let lastResidentLimit
   const stopSpeechSettings = await settings.observe(({ speechStartup }) => {
-    const precision = speechStartup.gptSovits.precision
-    if (lastPrecision !== undefined && precision !== lastPrecision) speech.markRuntimeChanged?.()
-    lastPrecision = precision
+    const { device, precision } = speechStartup.gptSovits
+    const config = device + '/' + precision
+    if (lastSpeechConfig !== undefined && config !== lastSpeechConfig) speech.markRuntimeChanged?.()
+    lastSpeechConfig = config
     const limit = speechStartup.maxResidentModels
     if (limit === lastResidentLimit) return
     lastResidentLimit = limit

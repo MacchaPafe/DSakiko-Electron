@@ -1,5 +1,13 @@
+import {
+  replayIdentity,
+  replayRoles,
+  replaySelections,
+  upgradeReplayScenes
+} from './replay-scene.js'
 import { acceptedTurn, compactReceipts, replacementMaterial, snapshotChat } from './receipts.js'
 import { characterContext } from '../llm/context.js'
+import { voiceStyleOptions } from '../../shared/reply-voice.js'
+import { selectVoice } from '../speech/voice-selection.js'
 import { spokenText } from '../speech/spoken-text.js'
 import { historicalCharacterNames, participantIssue, requireParticipants } from './participants.js'
 import { pinOutfit } from '../characters/outfit-selection.js'
@@ -35,6 +43,7 @@ function speechForChat(global, chat, options) {
   const speech = merge(global, chat.meta.settings.speech, options)
   // 旧存档可能携带局部语速和停顿；下次生成统一取当前全局值。
   speech.speed = global.speed
+  speech.v5Speed = global.v5Speed
   speech.sentencePauseMs = global.sentencePauseMs
   return speech
 }
@@ -452,6 +461,246 @@ export class Conversations {
     return this.store.getStageBackground(chatId)
   }
 
+  /** @param {string|null} id 发送首轮时为空。 @param {string} requestId 业务请求身份。 @param {string} [proof] 原始材料摘要。 @returns {Promise<object>} 只读回执，不触发加载演出或重发。 */
+  async getSubmissionReceipt(id, requestId, proof) {
+    requireValue(typeof requestId === 'string' && requestId.length > 0 && requestId.length <= 256)
+    const chatId = id ?? 'first-' + fingerprint(requestId).slice(0, 32)
+    return this.queue.run(chatId, async () => {
+      const state = this.states.get(chatId)
+      const saved = state ? null : await this.store.load(chatId)
+      if (saved?.deleted) return { status: 'removed', chatId }
+      const chat = state?.chat ?? saved?.chat
+      if (!chat)
+        return { status: saved?.status === 'missing' ? (id ? 'removed' : 'absent') : 'unknown' }
+      const table = chat.meta.extensions?.acceptedRequests ?? {}
+      const turn = chat.turns.find((t) => t.meta?.requestId === requestId)
+      const receipt = Object.hasOwn(table, requestId) ? table[requestId] : null
+      if (proof != null && (receipt || turn)) {
+        const kind = id ? 'createTurn' : 'createChatWithTurn'
+        if (receipt?.kind !== kind || receipt.material !== proof) return { status: 'unknown' }
+      }
+      const turnId = receipt?.turnId ?? turn?.id
+      if (!turnId) return { status: 'absent' }
+      return {
+        status: chat.turns.some((t) => t.id === turnId) ? 'accepted' : 'removed',
+        chatId,
+        turnId
+      }
+    })
+  }
+
+  /** @param {object} chat 当前对话。 @param {object} turn 历史轮次。 @param {object} current 当前舞台。 @param {Map} [cache] 同一次读取中共享相同服装组合。 @returns {Promise<object>} 只替换历史姓名和可用的剧场服装，朝向与构图由当前配置决定。 */
+  async replayStage(chat, turn, current, cache = new Map()) {
+    const slots = turn.meta?.replayScene?.slots
+    if (!slots?.length) return current
+    let scene = current
+    if (chat.mode === 'scripted-dialogue') {
+      const key = JSON.stringify(
+        slots.map((slot) => [slot.id, slot.outfit ?? slot.outfitKey ?? slot.presentation?.model])
+      )
+      if (!cache.has(key)) {
+        const roles = await replayRoles(chat, this.characters)
+        const actors = replayIdentity({ slots }, roles).slots
+        const selected = replaySelections(chat, actors, roles)
+        let resolved = await this.scene(selected, false)
+        // 历史服装可能还在目录里，但文件已损坏。只回退该演员，并重新核对双方朝向。
+        const missing = resolved.slots.filter(
+          (slot, i) => !slot.presentation && current.slots[i]?.presentation
+        )
+        for (const { id } of missing)
+          selected.meta.settings.characters[id] = chat.meta.settings.characters[id]
+        if (missing.length) resolved = await this.scene(selected, false)
+        cache.set(key, resolved)
+      }
+      scene = cache.get(key)
+    }
+    return {
+      ...scene,
+      slots: scene.slots.map((slot) => ({
+        ...slot,
+        displayName: slots.find((a) => a.id === slot.id)?.displayName ?? slot.displayName
+      }))
+    }
+  }
+
+  /** @param {string[]} ids 舞台角色。 @param {object} characters 角色目录。 @returns {string} 角色修改独立于对话版本。 */
+  replayVersion(ids, characters) {
+    return fingerprint([2, ...ids.map((key) => characters[key]?.revision)])
+  }
+
+  /** @returns {Promise<object>} 只有完整目录能作为删除依据。 */
+  async getOfflineIndex() {
+    const entries = await this.store.list()
+    const { characters } = await this.characters.state()
+    const chats = entries.map(({ id, title, characterIds, mode, revision }) => ({
+      replayVersion: this.replayVersion(characterIds, characters),
+      id,
+      title,
+      characterIds,
+      mode,
+      revision
+    }))
+    return { complete: true, chats }
+  }
+
+  /** @param {string} chatId 会话标识。 @param {{replay?:boolean,before?:string,rowsVersion?:string}} options 手机按轮次分页。 @returns {Promise<object>} 只投影已结束轮次的可展示内容，禁止下发工具参数、提示词或供应商协议。 */
+  async getOfflineHistory(chatId, options = {}) {
+    const state = this.states.get(chatId)
+    const chat = state?.chat ?? (await this.store.load(chatId)).chat
+    requireValue(chat, 'chat_unavailable')
+    const active = state?.active?.turnId
+    const revision = chat.revision
+    const completed = chat.turns.filter((t) => t.id !== active)
+    const basis = historyBasis(chat)
+    const version = async () =>
+      this.replayVersion(chat.characterIds, (await this.characters.state()).characters)
+    const replayVersion = await version()
+    const rows = []
+    const names = historicalCharacterNames(chat)
+    const end = options?.before
+      ? completed.findIndex((t) => t.id === options.before)
+      : completed.length
+    requireValue(end >= 0, 'history_changed')
+    const batch = completed.slice(Math.max(0, end - 50), end)
+    const replays = []
+    const outfits = new Map()
+    const stage = options?.replay ? await this.scene(chat, false) : null
+    for (const turn of batch) {
+      const guides = []
+      if (
+        chat.meta.lotteries?.some((l) => l.deliveredTurnId === turn.id && l.revealAt > Date.now())
+      )
+        continue
+      for (const msg of turn.messages) {
+        if (msg.kind === 'user' && msg.source?.kind === 'manual') {
+          const files = msg.content?.attachments?.map((f) => ({
+            id: f.asset.id,
+            name: f.name,
+            type: f.mediaType
+          }))
+          rows.push({
+            id: msg.id,
+            turnId: turn.id,
+            kind: 'user',
+            name: '你',
+            text: msg.content?.text ?? msg.text ?? '',
+            files
+          })
+        }
+        if (msg.kind !== 'assistant') continue
+        for (const part of msg.parts ?? []) {
+          if (part.kind !== 'dialogue') continue
+          for (const line of part.lines) {
+            const ref = { turnId: turn.id, messageId: msg.id, partId: part.id, lineId: line.id }
+            if (stage && isReplayableDialogue(line))
+              guides.push(this.guide(line, ref, true, guides.length > 0))
+            rows.push({
+              id: line.id,
+              turnId: turn.id,
+              speakerId: line.speakerId,
+              messageId: msg.id,
+              partId: part.id,
+              name: names[line.speakerId] ?? line.speakerName ?? line.speakerId,
+              text: line.text,
+              translation: line.translation,
+              audio: line.audio?.asset?.id
+            })
+          }
+        }
+      }
+      if (guides.length) {
+        const scene = await this.replayStage(chat, turn, stage, outfits)
+        const materials = await this.performance.resolveReplay(
+          scene,
+          guides,
+          chat.mode === 'single-character'
+        )
+        replays.push({ turnId: turn.id, ...materials })
+      }
+    }
+    // 服装变化时只更新演出。摘要覆盖音频及附件，绝不按纯文本摘要复用旧媒体。
+    const rowsVersion = fingerprint([
+      basis.turns,
+      names,
+      active,
+      chat.meta.lotteries?.map((l) => [l.deliveredTurnId, l.revealAt > Date.now()])
+    ])
+    // 解析动作映射期间可能发生回溯或换装，禁止给旧材料标上新版本。
+    requireValue(chat.revision === revision && state?.active?.turnId === active, 'history_changed')
+    if (stage) requireValue(replayVersion === (await version()), 'history_changed')
+    // 正文由手机按行号补回，避免在 Guide 里重复传输整段历史。
+    if (options?.rowsVersion === rowsVersion)
+      for (const replay of replays)
+        for (const guide of replay.guides) {
+          delete guide.text
+          delete guide.translation
+        }
+    const presentation = chat.meta.settings.presentation
+    return {
+      replayVersion,
+      ...(stage && {
+        stage,
+        replays,
+        orientation: presentation.orientation,
+        frames: presentation.frames,
+        selections: Object.fromEntries(
+          chat.characterIds.map((id) => {
+            const selection = chat.meta.settings.characters[id]
+            return [id, { formId: selection?.formId, modelOverrides: selection?.modelOverrides }]
+          })
+        )
+      }),
+      id: chatId,
+      revision: chat.revision,
+      hash: basis.hash,
+      active: !!active,
+      rowsVersion,
+      ...(options?.rowsVersion === rowsVersion ? {} : { rows }),
+      truncated: end > 50,
+      before: end > 50 ? batch[0].id : null
+    }
+  }
+
+  /** @returns {Promise<object>} 仅投影已安装的服装、头像和对话关联背景。文件仍需单独申请租约。 */
+  async getOfflineCatalog() {
+    const roles = []
+    for (const item of await this.characters.list()) {
+      const role = await this.characters.get(item.id)
+      if (!role) continue
+      const outfits = role.forms.flatMap((form) =>
+        form.models.map(({ id, name, version, presentation }) => ({
+          id,
+          name,
+          version,
+          presentation,
+          formId: form.id,
+          formName: form.displayName,
+          primary: id === form.defaultModelId
+        }))
+      )
+      const primary = role.forms.find((form) => form.id === role.defaultFormId)
+      roles.push({
+        id: item.id,
+        name: item.name,
+        outfits,
+        defaultId: primary.defaultModelId,
+        avatars: role.forms.map((form) => form.avatar).filter(Boolean),
+        backgrounds: []
+      })
+    }
+    for (const chat of await this.store.list({ includeBackground: true })) {
+      const background = Object.hasOwn(chat, 'stageBackground')
+        ? chat.stageBackground
+        : await this.store.getStageBackground(chat.id)
+      if (!background) continue
+      for (const role of roles) {
+        if (chat.characterIds.includes(role.id) && !role.backgrounds.includes(background.id))
+          role.backgrounds.push(background.id)
+      }
+    }
+    return { version: 1, roles }
+  }
+
   /**
    * @param {string} chatId 已保存的对话。
    * @returns {Promise<import('../../shared/contracts/conversation.js').StagePreview>} 无需初始化演出序列即可恢复的舞台内容。
@@ -805,6 +1054,8 @@ export class Conversations {
                   text: line.text,
                   translation: line.translation,
                   emotion: line.emotion,
+                  ...(line.delivery && { delivery: line.delivery }),
+                  ...(line.voiceStyle && { voiceStyle: line.voiceStyle }),
                   performance: copy(line.performance)
                 }))
               }
@@ -982,7 +1233,13 @@ export class Conversations {
               : null
         }
       }
-      const capabilities = await this.capabilities(chat, resourceOwner)
+      const originals = await this.capabilities(chat, resourceOwner)
+      const capabilities = await Promise.all(
+        originals.map((role) => selectVoice(role, global, this.assets))
+      )
+      const switched = capabilities.filter((role, index) => role !== originals[index])
+      if (switched.length)
+        await this.assets.addReferences(resourceOwner, extractAssetReferences(switched))
       const scene = await this.scene(chat, true, resourceOwner, capabilities)
       const override = options.speech?.enabled ?? chat.meta.settings.speech.enabled
       const voicePreference =
@@ -1044,6 +1301,7 @@ export class Conversations {
             chat.mode === 'scripted-dialogue' ? scene.slots[index].layout.direction : null
           ),
           name: character.name,
+          voiceStyles: voiceStyleOptions(character.voice),
           selfNameMode: character.selfNameMode,
           forms: copy(character.forms),
           formId: character.formId,
@@ -1072,6 +1330,7 @@ export class Conversations {
       return {
         request,
         speech,
+        japaneseReadings: global.japaneseReadings,
         generation,
         capabilities,
         performanceSettings: performanceSettingsKey(chat),
@@ -1306,7 +1565,10 @@ export class Conversations {
           characters: copy(candidate.meta.settings.characters),
           characterContext: characterContext(prepared.request),
           ...(runtimeControls && { runtimeControls }),
-          replayScene: { ...copy(prepared.scene), background: null },
+          replayScene: replayIdentity(
+            prepared.scene,
+            await replayRoles(candidate, this.characters)
+          ),
           tools: prepared.request.tools.map((tool) => tool.name),
           worldbook: null,
           worldbookDiagnostics: [],
@@ -1667,7 +1929,14 @@ export class Conversations {
     if (!text) return
     const spoken = { text, language: run.prepared.generation.language, pronunciationOverrides: [] }
     const preview = {
-      key: fingerprint([line.speakerId, line.formId, line.emotion, spoken]),
+      key: fingerprint([
+        line.speakerId,
+        line.formId,
+        line.emotion,
+        line.delivery,
+        line.voiceStyle,
+        spoken
+      ]),
       pending: null
     }
     run.preview = preview
@@ -1698,16 +1967,59 @@ export class Conversations {
     run.previewCleanup.push(cleanup)
   }
 
+  /**
+   * 只试听角色默认形态。短音频随响应返回，不创建对话或持久的试听记录。
+   * @param {string} characterId 本地说话人。 @param {string} text 日语原文。
+   * @returns {Promise<string>} MP3 的 Base64 数据。
+   */
+  async previewReading(characterId, text) {
+    requireValue(typeof text === 'string' && text.trim() && text.length <= 120, 'invalid_preview')
+    return this.assets.using({}, async (owner) => {
+      const capability = await this.characters.acquireCapabilities(owner, characterId, {})
+      const global = await this.settings.get()
+      const selected = await selectVoice(capability, global, this.assets)
+      const request = await this.speechRequest(
+        {
+          speech: global.speech,
+          japaneseReadings: global.japaneseReadings,
+          capabilities: [selected]
+        },
+        { speakerId: characterId, formId: capability.formId, emotion: null },
+        { text: spokenText(text), language: 'ja' }
+      )
+      const taskId = await this.speech.submit(request)
+      try {
+        const result = await this.speech.waitForResult(taskId)
+        requireValue(
+          result.status === 'succeeded',
+          'preview_failed',
+          result.problem?.message ?? '试听未完成。'
+        )
+        return Buffer.from(await this.assets.read(result.audio.asset)).toString('base64')
+      } finally {
+        await this.speech.releaseTask(taskId)
+      }
+    })
+  }
+
   async speechRequest(prepared, line, spoken) {
     const capability = prepared.capabilities.find(
       (item) => item.id === line.speakerId && item.formId === line.formId
     )
-    const { voice } = await this.characters.resolveVoice(capability, line.emotion)
+    const { voice } = await this.characters.resolveVoice(
+      capability,
+      line.emotion,
+      line.delivery,
+      line.voiceStyle
+    )
     requireValue(voice, 'voice_unavailable', '当前人格没有可用声音。')
     return {
       speed: prepared.speech.speed,
+      v5Speed: prepared.speech.v5Speed,
       sentencePauseMs: prepared.speech.sentencePauseMs,
       sampling: prepared.speech.sampling,
+      japaneseReadings: prepared.japaneseReadings,
+      speaker: { id: capability.id, bangDreamId: capability.bangDreamId },
       ...spoken,
       textFormat: 'spoken',
       voice,
@@ -1722,7 +2034,15 @@ export class Conversations {
     if (!run.guides.length && run.preview) {
       if (
         voiced &&
-        run.preview.key === fingerprint([line.speakerId, line.formId, line.emotion, line.spoken])
+        run.preview.key ===
+          fingerprint([
+            line.speakerId,
+            line.formId,
+            line.emotion,
+            line.delivery,
+            line.voiceStyle,
+            line.spoken
+          ])
       )
         run.preview.lineId = ref.lineId
       else this.discardFirstLine(run)
@@ -2662,7 +2982,8 @@ export class Conversations {
     if (!script) requireValue(turns.length === 1, 'turn_missing')
     const guides = []
     const scenes = []
-    let fallback
+    const current = await this.scene(chat, false)
+    const outfits = new Map()
     let first
     for (const turn of turns) {
       let lines
@@ -2689,23 +3010,7 @@ export class Conversations {
       }
       const playable = lines.filter(({ line }) => isReplayableDialogue(line))
       if (!playable.length) continue
-      // 回放只还原演员与表演，背景使用该对话当前的舞台设置。
-      const saved = turn.meta?.replayScene ?? (fallback ??= await this.scene(chat, false))
-      const scene = copy(saved)
-      scene.background = chat.meta.settings.presentation.background
-      // 归档只携带模型引用。异机回放从本机角色目录解析相应形态，缺失时仍可播放台词。
-      for (const slot of scene.slots) {
-        const modelId = slot.presentation?.model?.externalModel
-        if (!modelId) continue
-        const local = await this.assets.inspect({ id: modelId }).catch(() => null)
-        if (local && ['model', 'live2d'].includes(local.purpose))
-          slot.presentation.model = local.asset
-        else {
-          fallback ??= await this.scene(chat, false)
-          slot.presentation =
-            fallback.slots.find((actor) => actor.id === slot.id)?.presentation ?? null
-        }
-      }
+      const scene = await this.replayStage(chat, turn, current, outfits)
       const materials = await this.performance.resolveReplay(
         scene,
         playable.map(({ line, ref }, index) =>
@@ -2921,8 +3226,14 @@ export class Conversations {
         const capability = await this.characters.acquireCapabilities(owner, target.speakerId, {
           formId: target.formId
         })
-        const speech = speechForChat((await this.settings.get()).speech, state.chat)
-        this.synthesize(state, line, { speech, capabilities: [capability] })
+        const global = await this.settings.get()
+        const speech = speechForChat(global.speech, state.chat)
+        const selected = await selectVoice(capability, global, this.assets)
+        this.synthesize(state, line, {
+          speech,
+          japaneseReadings: global.japaneseReadings,
+          capabilities: [selected]
+        })
           .catch((error) => {
             state.problem = problem(error, { notify: true, operation: 'speech.synthesize' })
             this.publish(state)
@@ -3811,6 +4122,7 @@ export class Conversations {
       return value
     }
     const chat = remap(copy(original))
+    await upgradeReplayScenes(chat, this.characters)
     chat.id = uuid()
     chat.revision = 0
     chat.meta.reminders.forEach((reminder) => {

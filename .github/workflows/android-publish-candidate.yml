@@ -1,0 +1,53 @@
+name: Android · 发布已验收候选
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 已验收的 Android 候选编号（运行编号-尝试次数）
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: android-release-state
+  queue: max
+
+env:
+  ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
+  ANDROID_INDEX_PUBLIC_KEY: ${{ vars.ANDROID_INDEX_PUBLIC_KEY }}
+
+jobs:
+  publish:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-desktop-updates
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - run: |
+          sdkmanager 'build-tools;37.0.0'
+          echo "$ANDROID_HOME/build-tools/37.0.0" >> "$GITHUB_PATH"
+      - name: 校验并发布原始签名包
+        run: node scripts/release/android.mjs publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CANDIDATE_ID: ${{ inputs.candidate }}
+          DSAKIKO_RELEASE_TAG_TOKEN: ${{ secrets.DSAKIKO_RELEASE_TAG_TOKEN }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          AWS_DEFAULT_REGION: auto
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

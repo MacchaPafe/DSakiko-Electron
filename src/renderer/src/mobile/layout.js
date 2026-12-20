@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import { installKeyboard } from './keyboard.js'
+import { installTapFeedback } from '../app/tap-feedback.js'
 
-// 仅 web.jsx 安装，Electron 小窗口仍然使用桌面交互。
+// 仅 WebUI 和 Android 入口安装，Electron 小窗口仍然使用桌面交互。
 const listeners = new Set()
 let compact = false
 function subscribe(listener) {
@@ -15,6 +16,7 @@ export function useMobileLayout() {
 
 /** @returns {void} 软键盘和浏览器工具条只改变可见区域，不参与横竖屏判断。 */
 export function installMobileLayout() {
+  installTapFeedback()
   const root = document.documentElement
   const query = window.matchMedia(
     '(max-width: 899px), (pointer: coarse) and (max-width: 1100px) and (max-height: 600px)'
@@ -23,13 +25,17 @@ export function installMobileLayout() {
   const keyboard = installKeyboard(measure)
   const miui = /Android.*MiuiBrowser\//i.test(navigator.userAgent)
   function measure() {
-    const next = query.matches
+    const android = root.hasAttribute('data-android')
+    const next = android || query.matches
     const visibleHeight = Math.round(viewport?.height ?? window.innerHeight)
-    const view = keyboard(next, visibleHeight)
+    const view = android ? { height: window.innerHeight } : keyboard(next, visibleHeight)
     if (next) {
       root.style.setProperty('--mobile-height', view.height + 'px')
-      root.style.setProperty('--mobile-offset', Math.round(viewport?.offsetTop ?? 0) + 'px')
-      root.toggleAttribute('data-keyboard', view.keyboard)
+      root.style.setProperty(
+        '--mobile-offset',
+        Math.round(android ? 0 : (viewport?.offsetTop ?? 0)) + 'px'
+      )
+      if (!android) root.toggleAttribute('data-keyboard', view.keyboard)
     } else if (compact) {
       root.removeAttribute('data-keyboard')
       root.style.removeProperty('--mobile-height')

@@ -13,6 +13,8 @@ const sources = {
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/character-voices/',
   asr: 'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/asr-whisper-small-q8/',
   gsv: 'https://www.modelscope.cn/models/XXXXRT/GPT-SoVITS-Pretrained/resolve/master/',
+  'gsv-turbo': 'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/',
+  'gsv-turbo-huggingface': 'https://huggingface.co/lj1995/GPT-SoVITS/resolve/main/',
   'gsv-huggingface': 'https://huggingface.co/XXXXRT/GPT-SoVITS-Pretrained/resolve/main/',
   runtimes:
     'https://www.modelscope.cn/datasets/Jerry4787/custom-gsv-model/resolve/master/runtimes/',
@@ -24,21 +26,28 @@ const sources = {
 /** @param {string} source 清单中的资源类别。 @param {string} mirror 语音来源偏好。 @returns {string} 本次下载使用的来源。 */
 export function voiceDownloadSource(source, mirror) {
   if (source === 'gsv' && mirror === 'huggingface') return 'gsv-huggingface'
+  if (source === 'gsv-turbo' && mirror === 'huggingface') return 'gsv-turbo-huggingface'
   return source
 }
 
 /** 资源地址只由已编译的来源和相对路径构造，不接受客户端或清单提供任意 URL。 */
 export function resourceUrl(source, name) {
   requireValue(Object.hasOwn(sources, source), 'resource_source_denied')
+  if (source === 'gsv-turbo' || source === 'gsv-turbo-huggingface')
+    requireValue(
+      ['gsv-v5-pretrained/s2Gv5turbo.pth', 'gsv-v5-pretrained/vocoder.pth'].includes(name),
+      'resource_source_denied'
+    )
   return sources[source] + relativeFile(name).split('/').map(encodeURIComponent).join('/')
 }
 
 function allowedRedirect(url, source) {
   const value = new URL(url)
   if (value.protocol !== 'https:' || value.username || value.password) return false
-  if (source === 'gsv-huggingface')
+  if (source === 'gsv-huggingface' || source === 'gsv-turbo-huggingface')
     return (
       value.hostname === 'huggingface.co' ||
+      value.hostname === 'us.aws.cdn.hf.co' ||
       /^cdn-lfs(?:-[a-z0-9-]+)?\.(?:huggingface\.co|hf\.co)$/.test(value.hostname) ||
       value.hostname === 'cas-bridge.xethub.hf.co'
     )

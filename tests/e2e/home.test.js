@@ -591,7 +591,7 @@ async function verifyDraftOutfit(page, backend, defaultName) {
       gaps: centers.slice(1).map((center, index) => center - centers[index])
     }
   })
-  expect(spacing).toEqual({ rotate: '90deg', gaps: Array(8).fill(48) })
+  expect(spacing).toEqual({ rotate: '90deg', gaps: Array(7).fill(48) })
   await toolbar.screenshot({ path: '/tmp/sakiko-stage-toolbar-horizontal.png' })
   await dragStageToolsOver(page, page.getByRole('textbox', { name: '消息' }))
   const grip = await page.getByRole('button', { name: '拖动舞台工具栏' }).boundingBox()
@@ -854,6 +854,10 @@ async function verifySidebar(page, application, backend, selected) {
 }
 
 async function verifyHistory(page, application, backend, selected) {
+  // 上一项用例停在 1024px 窗口。先恢复宽屏，为记录面板和舞台右上角的操作留足空间。
+  await application.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].setContentSize(1440, 1024)
+  })
   const wav = new wavefile.WaveFile()
   wav.fromScratch(1, 16000, '16', new Int16Array(48000))
   const { asset } = await backend.assets.importAsset(
@@ -1306,7 +1310,7 @@ async function verifyTheatre(page, backend, agent) {
   await stop.click()
   expect((await snapshot()).chat.turns).toHaveLength(1)
   await page.getByRole('button', { name: '展开舞台工具' }).click()
-  await page.getByRole('button', { name: '全窗口舞台' }).click()
+  await page.getByRole('button', { name: '进入剧情模式' }).click()
   await page.getByRole('navigation', { name: '剧情舞台工具栏' }).waitFor()
   await page.screenshot({ path: '/tmp/sakiko-story-theatre.png', scale: 'css' })
   await page.keyboard.press('Escape')
@@ -1935,10 +1939,19 @@ test.each(['production', 'development'])(
       await page.getByRole('textbox', { name: '消息' }).press('Shift+Enter')
       expect(await page.getByRole('textbox', { name: '消息' }).inputValue()).toContain('\n')
       await verifyPersonaDraft(page)
+      // 从新默认位置拖回旧版左下角，继续验证向上展开时的手柄转向。
+      const initialStage = await page.locator('.home-stage').boundingBox()
+      const tools = await page.getByRole('button', { name: '展开舞台工具' }).boundingBox()
+      await page.mouse.move(tools.x + 20, tools.y + 20)
+      await page.mouse.down()
+      await page.mouse.move(initialStage.x + 48, initialStage.y + initialStage.height - 54, {
+        steps: 8
+      })
+      await page.mouse.up()
       await page.getByRole('button', { name: '展开舞台工具' }).click()
       await verifyDraftOutfit(page, backend, defaultName)
       const background = await verifyBackgroundDraft(page, backend)
-      await page.getByRole('button', { name: '全窗口舞台' }).click()
+      await page.getByRole('button', { name: '进入剧情模式' }).click()
       await page.getByRole('button', { name: '展开工具栏' }).click()
       const auto = page.getByRole('button', { name: '自动', exact: true })
       expect(await auto.getAttribute('aria-pressed')).toBe('true')

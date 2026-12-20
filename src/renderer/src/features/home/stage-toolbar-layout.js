@@ -1,5 +1,7 @@
 /** @typedef {{left: number, top: number, width: number, height: number}} StageRect 舞台局部坐标中的矩形。 */
 const gap = 8
+const rightInset = 20
+const topInset = 12
 /** @typedef {{width: number, height: number, gripX: number, gripY: number}} ToolbarSize 工具栏尺寸及手柄中心相对工具栏的位置。 */
 /**
  * @typedef {{x:number,y:number,orientation:'vertical'|'horizontal',reverse:boolean}} ToolAnchor 舞台内开关中心的相对坐标及展开方向。
@@ -9,14 +11,16 @@ const gap = 8
  * @returns {object} 尽量保持开关中心不动，空间不足时向另一侧展开。
  */
 export function placeFromToggle(saved, stage, sizes) {
-  const x = saved ? saved.x * stage.width : 48
-  const y = saved ? saved.y * stage.height : stage.height - 54
+  const x = saved ? saved.x * stage.width : stage.width - rightInset - 24
+  const y = saved ? saved.y * stage.height : stage.top + topInset + 24
   const orientation = saved?.orientation ?? 'vertical'
-  const reverse = saved?.reverse ?? false
+  const reverse = saved ? (saved.reverse ?? false) : true
   const directions = [orientation, orientation === 'vertical' ? 'horizontal' : 'vertical']
   let best
   for (const axis of directions) {
     const { width, height } = sizes[axis]
+    // 记录展开后舞台可能放不下原先的横排，此时只临时换向。
+    if (width > stage.width - 2 * gap && sizes.vertical.width <= stage.width - 2 * gap) continue
     for (const flip of [reverse, !reverse]) {
       const horizontal = axis === 'horizontal'
       const dx = horizontal && !flip ? width - 24 : 24
@@ -30,6 +34,27 @@ export function placeFromToggle(saved, stage, sizes) {
     }
   }
   return best
+}
+
+/**
+ * @param {StageRect} stage 可见舞台，已扣除聊天记录。
+ * @param {StageRect} toolbar 当前工具条，含用户自定义位置。
+ * @param {{width:number,height:number}} button 剧情入口的实际尺寸。
+ * @returns {{left:number,top:number}} 入口靠右，遇到工具条优先排在它左侧。
+ */
+export function placeStoryButton(stage, toolbar, button) {
+  const left = stage.width - rightInset - button.width
+  const top = stage.top + topInset + (48 - button.height) / 2
+  const bottom = toolbar.top + toolbar.height
+  if (
+    toolbar.left + toolbar.width + gap <= left ||
+    toolbar.top >= top + button.height + gap ||
+    bottom + gap <= top
+  )
+    return { left, top }
+  const beside = toolbar.left - gap - button.width
+  if (beside >= gap) return { left: beside, top }
+  return { left, top: bottom + gap }
 }
 
 /** @param {StageRect} toggle 相对于舞台的开关矩形。 @param {StageRect} stage 舞台尺寸。

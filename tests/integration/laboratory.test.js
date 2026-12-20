@@ -44,7 +44,7 @@ test('设备项不污染严格校验的旧文件，单项并发写入保留音�
     expect(await store.get()).toEqual(old)
     await writeFile(
       join(directory, 'ui-preferences.device.json'),
-      JSON.stringify({ stageLighting: 'wrong', theme: 'dark', 'lab.meter': 0, unknown: true })
+      JSON.stringify({ stageLighting: 'wrong', theme: 'dark', 'lab.flashlight': 0, unknown: true })
     )
     expect(await store.get()).toEqual({ ...old, theme: 'dark' })
     const navigation = { characterId: 'anon', chatId: null, tab: 'single-character' }
@@ -55,7 +55,9 @@ test('设备项不污染严格校验的旧文件，单项并发写入保留音�
         historySize,
         theme: 'light',
         stageLighting: true,
-        'lab.meter': true
+        tapStars: false,
+        tapSound: true,
+        'lab.flashlight': true
       }).map(([k, v]) => store.set(k, v))
     )
     await store.flush()
@@ -66,23 +68,19 @@ test('设备项不污染严格校验的旧文件，单项并发写入保留音�
       historySize,
       theme: 'light',
       stageLighting: true,
-      'lab.meter': true
+      tapStars: false,
+      tapSound: true,
+      'lab.flashlight': true
     })
-    const meter = { position: 'right', interval: 750, showTime: true }
-    await store.set('labOptions.frame-meter', meter)
-    await store.set('lab.frame-meter', true)
-    await store.set('lab.frame-meter', false)
-    expect(await createUiPreferences(path).get()).toMatchObject({
-      'lab.frame-meter': false,
-      'labOptions.frame-meter': meter
-    })
+    await store.set('lab.flashlight', false)
+    expect(await createUiPreferences(path).get()).toMatchObject({ 'lab.flashlight': false })
     expect(await createUiPreferences(join(directory, 'other.json')).get()).toEqual({})
     for (const [key, value] of [
-      ['labOptions.frame-meter', { ...meter, interval: 0 }],
-      ['labOptions.frame-meter', { ...meter, position: 'invalid' }],
-      ['labOptions.unknown', meter],
+      ['labOptions.unknown', {}],
       ['lab../escape', true],
-      ['lab.meter', 'true'],
+      ['lab.flashlight', 'true'],
+      ['tapStars', 'true'],
+      ['tapSound', 'false'],
       ['theme', 'blue'],
       ['toString', 1]
     ])

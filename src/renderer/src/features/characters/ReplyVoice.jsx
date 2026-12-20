@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { TurboVoice } from './TurboVoice.jsx'
 import { Play, Square, Trash2 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
@@ -8,6 +9,7 @@ import { catalogTextSaveDelay } from '../../hooks/use-catalog-editor.js'
 import { formatBytes } from '../setup/presentation.js'
 import {
   configuredVoice,
+  deliveryNames,
   emotionNames,
   hasAnyVoiceMaterials,
   missingVoiceMaterials,
@@ -209,8 +211,129 @@ function Reference({ value, label, onChange, ...props }) {
   )
 }
 
+function ReferenceGroup({ title, hint, names, references = {}, language, onChange, ...fileProps }) {
+  const [active, setActive] = useState(null)
+  const entries = [
+    ...Object.entries(names),
+    ...Object.keys(references)
+      .filter((key) => !Object.hasOwn(names, key))
+      .map((key) => [key, key])
+  ]
+  const configuredCount = Object.keys(references).length
+  const activeLabel = names[active] ?? active
+  // 展开空槽时不写入残缺材料，避免单纯查看配置就关闭角色语音。
+  const activeReference = active
+    ? (references[active] ?? { audio: null, text: '', language: language ?? '' })
+    : null
+
+  function update(reference, delay) {
+    onChange({ ...references, [active]: reference }, delay)
+  }
+
+  function close() {
+    setActive(null)
+  }
+
+  function remove() {
+    const next = { ...references }
+    delete next[active]
+    onChange(next)
+    close()
+  }
+
+  function chooseReference(event) {
+    const key = event.currentTarget.value
+    setActive(active === key ? null : key)
+  }
+
+  function renderChoice([key, label]) {
+    return (
+      <button
+        key={key}
+        type="button"
+        value={key}
+        className="role-emotion-pill"
+        data-configured={Boolean(references[key]) || undefined}
+        aria-pressed={active === key}
+        onClick={chooseReference}
+      >
+        <span className="role-emotion-dot" aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+    )
+  }
+
+  return (
+    <div className="role-emotions-block">
+      <div className="role-row">
+        <div className="role-emotions-heading">
+          <h4>{title}</h4>
+          <span className="role-emotion-count">
+            已配置 {configuredCount}/{entries.length}
+          </span>
+        </div>
+      </div>
+      <p className="role-section-desc">{hint}</p>
+      <div
+        className={
+          names !== emotionNames ? 'role-emotion-pills role-deliveries' : 'role-emotion-pills'
+        }
+        role="group"
+        aria-label={title + '列表'}
+      >
+        {entries.map(renderChoice)}
+      </div>
+      {activeReference && (
+        <div className="role-emotion-editor">
+          <div className="role-row">
+            <h5>{activeLabel}参考音频</h5>
+            <div className="role-actions">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="role-danger"
+                disabled={!references[active] || active === 'defaultReference'}
+                onClick={remove}
+              >
+                移除
+              </Button>
+              <Button type="button" variant="ghost" size="xs" onClick={close}>
+                收起
+              </Button>
+            </div>
+          </div>
+          <Reference {...fileProps} label={activeLabel} value={activeReference} onChange={update} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+const styleReferenceNames = { defaultReference: '默认', ...deliveryNames }
+
+/** 在同一组里编辑声线默认参考和语气覆盖，移除语气后仍保留本声线。 */
+function StyleReferences({ styleId, style, onChange, ...fileProps }) {
+  function update(references, delay) {
+    const { defaultReference, ...deliveries } = references
+    onChange(styleId, { ...style, defaultReference, deliveries }, delay)
+  }
+  return (
+    <ReferenceGroup
+      {...fileProps}
+      title={'声线 · ' + style.name}
+      hint={style.description}
+      names={styleReferenceNames}
+      references={{ defaultReference: style.defaultReference, ...style.deliveries }}
+      language={style.defaultReference?.language}
+      onChange={update}
+    />
+  )
+}
+
 /** @param {object} props 当前形态、草稿资源入口及修改回调。 @returns {import('react').ReactElement} 当前形态的语音编辑区域。 */
 export function ReplyVoice({
+  characterId,
   client,
   form,
   changeForm,
@@ -220,7 +343,6 @@ export function ReplyVoice({
   onDeleteVoice
 }) {
   const enableId = useId()
-  const [activeEmotion, setActiveEmotion] = useState(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteEstimateBytes, setDeleteEstimateBytes] = useState(null)
@@ -234,16 +356,6 @@ export function ReplyVoice({
   const enabled = Boolean(form.voice)
   const hasVoiceData = hasAnyVoiceMaterials(form)
   const missing = missingVoiceMaterials(voice)
-  const emotions = voice.emotions ?? {}
-  const emotionEntries = [
-    ...Object.entries(emotionNames),
-    ...Object.keys(emotions)
-      .filter((key) => !(key in emotionNames))
-      .map((key) => [key, key])
-  ]
-  const configuredCount = Object.keys(emotions).length
-  const activeReference = activeEmotion ? emotions[activeEmotion] : null
-
   async function handleRequestDeleteVoice() {
     setDeleteStatus('')
     setConfirmDelete(true)
@@ -252,7 +364,14 @@ export function ReplyVoice({
     if (voice.gptWeights?.id) ids.add(voice.gptWeights.id)
     if (voice.sovitsWeights?.id) ids.add(voice.sovitsWeights.id)
     if (voice.defaultReference?.audio?.id) ids.add(voice.defaultReference.audio.id)
-    for (const ref of Object.values(emotions)) {
+    for (const ref of [
+      ...Object.values(voice.emotions ?? {}),
+      ...Object.values(voice.deliveries ?? {}),
+      ...Object.values(voice.voiceStyles ?? {}).flatMap((style) => [
+        style.defaultReference,
+        ...Object.values(style.deliveries ?? {})
+      ])
+    ]) {
       if (ref?.audio?.id) ids.add(ref.audio.id)
     }
     if (!ids.size) {
@@ -273,7 +392,6 @@ export function ReplyVoice({
     try {
       const feedback = await onDeleteVoice()
       setConfirmDelete(false)
-      setActiveEmotion(null)
       if (feedback) setDeleteStatus(feedback)
     } finally {
       setDeleteBusy(false)
@@ -287,15 +405,16 @@ export function ReplyVoice({
     )
   }
 
-  function changeEmotion(key, reference, delay) {
-    const nextEmotions = { ...emotions }
-    if (reference) nextEmotions[key] = reference
-    else delete nextEmotions[key]
-    write({ ...voice, emotions: nextEmotions }, enabled, delay)
+  function changeEmotions(emotions, delay) {
+    write({ ...voice, emotions }, enabled, delay)
   }
 
-  function addEmotion(key) {
-    changeEmotion(key, { audio: null, language: voice.defaultReference?.language ?? '', text: '' })
+  function changeDeliveries(deliveries, delay) {
+    write({ ...voice, deliveries }, enabled, delay)
+  }
+
+  function changeStyle(key, style, delay) {
+    write({ ...voice, voiceStyles: { ...voice.voiceStyles, [key]: style } }, enabled, delay)
   }
 
   function handleToggleVoice(checked) {
@@ -312,31 +431,6 @@ export function ReplyVoice({
 
   function handleDefaultReferenceChange(defaultReference, delay) {
     write({ ...voice, defaultReference }, enabled, delay)
-  }
-
-  function handleSelectEmotion(event) {
-    const key = event.currentTarget.value
-    if (activeEmotion === key) {
-      setActiveEmotion(null)
-      return
-    }
-    if (!emotions[key]) addEmotion(key)
-    setActiveEmotion(key)
-  }
-
-  function handleRemoveActiveEmotion() {
-    if (!activeEmotion) return
-    changeEmotion(activeEmotion, null)
-    setActiveEmotion(null)
-  }
-
-  function handleCloseActiveEmotion() {
-    setActiveEmotion(null)
-  }
-
-  function handleUpdateActiveEmotion(nextReference, delay) {
-    if (!activeEmotion) return
-    changeEmotion(activeEmotion, nextReference, delay)
   }
 
   const fileProps = { client, choose }
@@ -429,6 +523,7 @@ export function ReplyVoice({
         </p>
       )}
 
+      {characterId && hasVoiceData && <TurboVoice client={client} characterId={characterId} />}
       <div className="role-file-group">
         <FileSlot
           key={'gpt-' + voice.gptWeights?.id}
@@ -457,64 +552,37 @@ export function ReplyVoice({
         onChange={handleDefaultReferenceChange}
       />
 
-      <div className="role-emotions-block">
-        <div className="role-row">
-          <div className="role-emotions-heading">
-            <h4>情绪参考音频</h4>
-            <span className="role-emotion-count">
-              已配置 {configuredCount}/{emotionEntries.length}
-            </span>
-          </div>
-        </div>
-        <p className="role-section-desc">可选配置不同情绪的参考录音。</p>
-        <div className="role-emotion-pills" role="group" aria-label="情绪参考音频列表">
-          {emotionEntries.map(([key, label]) => {
-            const configured = Boolean(emotions[key])
-            const selected = activeEmotion === key
-            return (
-              <button
-                key={key}
-                type="button"
-                value={key}
-                className="role-emotion-pill"
-                data-configured={configured || undefined}
-                aria-pressed={selected}
-                onClick={handleSelectEmotion}
-              >
-                <span className="role-emotion-dot" aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            )
-          })}
-        </div>
-        {activeReference && (
-          <div className="role-emotion-editor">
-            <div className="role-row">
-              <h5>{emotionNames[activeEmotion] ?? activeEmotion}参考音频</h5>
-              <div className="role-actions">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="role-danger"
-                  onClick={handleRemoveActiveEmotion}
-                >
-                  移除
-                </Button>
-                <Button type="button" variant="ghost" size="xs" onClick={handleCloseActiveEmotion}>
-                  收起
-                </Button>
-              </div>
-            </div>
-            <Reference
-              {...fileProps}
-              label={emotionNames[activeEmotion] ?? activeEmotion}
-              value={activeReference}
-              onChange={handleUpdateActiveEmotion}
-            />
-          </div>
-        )}
-      </div>
+      {Object.entries(voice.voiceStyles ?? {}).map(([key, style]) => (
+        <StyleReferences
+          key={key}
+          {...fileProps}
+          styleId={key}
+          style={style}
+          onChange={changeStyle}
+        />
+      ))}
+      <ReferenceGroup
+        {...fileProps}
+        title="语气参考音频"
+        hint={
+          Object.keys(voice.voiceStyles ?? {}).length
+            ? '台词未指定可用声线时，优先采用这里的语气参考。'
+            : '为轻快、低声等不同说话语气设置参考录音，让配音更贴合台词。'
+        }
+        names={deliveryNames}
+        references={voice.deliveries}
+        language={voice.defaultReference?.language}
+        onChange={changeDeliveries}
+      />
+      <ReferenceGroup
+        {...fileProps}
+        title="情绪参考音频"
+        hint="为不同情绪设置参考录音，让配音更有感情。"
+        names={emotionNames}
+        references={voice.emotions}
+        language={voice.defaultReference?.language}
+        onChange={changeEmotions}
+      />
     </section>
   )
 }

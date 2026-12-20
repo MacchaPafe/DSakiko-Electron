@@ -23,7 +23,15 @@ html[data-mobile] dialog.floating-dialog {
   height: var(--mobile-height);
   border: 0;
   border-radius: 0;
+  box-shadow: none;
   padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+}
+/* 输入法改变可用高度时，整个视口仍有不透明底色。只让子页参与转场。 */
+html[data-mobile] dialog.floating-dialog::backdrop {
+  background: transparent;
+}
+html[data-mobile][data-keyboard] dialog.floating-dialog::backdrop {
+  background: var(--background);
 }
 html[data-mobile] .floating-dialog-page {
   min-height: 0;
@@ -150,11 +158,32 @@ html[data-mobile] .settings-content .quality-choice .settings-segment {
   --tab-padding: 2px;
   --tab-font-size: 12px;
 }
-html[data-mobile]
-  .role-manager[data-role-detail]
-  > header:has([aria-label='返回角色列表'])
-  > button {
-  order: -1;
+html[data-mobile] .role-manager > header {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  padding: 4px 12px 10px;
+  row-gap: 4px;
+}
+html[data-mobile] .role-manager > header h2 {
+  grid-area: 1 / 2;
+  text-align: center;
+  margin: 0;
+}
+html[data-mobile] .role-manager > header > button {
+  grid-area: 1 / 3;
+  width: 44px;
+}
+html[data-mobile] .role-manager > header > button[aria-label='返回角色列表'] {
+  grid-column: 1;
+}
+html[data-mobile] .role-manager > header .segmented-tabs {
+  grid-area: 2 / 1 / 3 / -1;
+  margin: 0;
+  --tab-font-size: 15px;
+}
+html[data-mobile] .role-manager > header .segmented-tabs button {
+  flex: 1;
+  padding-inline: 4px;
 }
 html[data-mobile] .quality-settings .quality-rows {
   padding: 0 12px;
@@ -176,17 +205,48 @@ html[data-mobile]
   display: none;
 }
 html[data-mobile] .role-columns.persona-columns {
-  grid-template-rows: minmax(116px, 32%) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+html[data-mobile] .role-columns > aside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 10px 12px;
+  gap: 10px;
+  border-right: none;
+}
+html[data-mobile] .role-columns > aside .role-search {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+html[data-mobile] .role-search .field-input {
+  min-width: 0;
+  height: 44px;
+}
+html[data-mobile] .role-columns aside nav {
+  grid-column: 1/-1;
+  min-width: 0;
 }
 html[data-mobile] .persona-columns aside {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  padding: 6px 12px;
-  gap: 4px;
+  grid-template-rows: auto auto;
+  border-bottom: 1px solid var(--border);
 }
+/* 少量身份只占实际高度，更多选项在列表内滚动，保留下面的编辑区。 */
 html[data-mobile] .persona-columns aside nav {
-  grid-column: 1/-1;
+  max-height: clamp(52px, 18dvh, 156px);
+  overscroll-behavior: contain;
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-mobile] .persona-columns aside nav button {
+  min-width: 0;
+}
+@media (max-height: 480px) {
+  html[data-mobile] .role-manager > header {
+    padding-block: 2px;
+  }
+  html[data-mobile] .persona-columns aside nav {
+    max-height: 52px;
+  }
 }
 html[data-mobile]
   :is(
@@ -359,5 +419,41 @@ html[data-mobile] .setup-footer-actions button {
   }
   html[data-mobile] .welcome-entry {
     max-height: 100%;
+  }
+}
+
+/* 只动当前页面。前一个面板保留在原处，输入法和横竖屏重排不触发过渡。 */
+@keyframes mobile-page-in {
+  from {
+    opacity: 0.35;
+    transform: translateX(18%);
+  }
+}
+@keyframes mobile-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(18%, 0, 0);
+  }
+}
+@keyframes mobile-page-back {
+  from {
+    opacity: 0.45;
+    transform: translateX(-9%);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile] dialog.floating-dialog[open] {
+    animation: mobile-dialog-in 0.26s cubic-bezier(0.2, 0.78, 0.24, 1);
+  }
+  html[data-mobile]
+    :is(.settings-main, .role-manager[data-role-detail] .role-columns > .role-detail) {
+    animation: mobile-page-in 0.23s cubic-bezier(0.2, 0.78, 0.24, 1);
+  }
+  html[data-mobile]
+    :is(
+      .settings-sidebar,
+      .role-manager:not([data-role-detail]) .role-columns:not(.persona-columns) > aside
+    ) {
+    animation: mobile-page-back 0.21s cubic-bezier(0.2, 0.78, 0.24, 1);
   }
 }

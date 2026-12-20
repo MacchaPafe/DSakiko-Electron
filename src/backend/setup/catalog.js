@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { architectureOptions, gsvComponents, voiceArchitecture } from './gsv-components.js'
 import { readJson, requireValue, copy, failure } from '../core/support.js'
 import { relativeFile } from './files.js'
 import { resourceFetch } from './download.js'
@@ -17,7 +18,7 @@ export const setupGroups = [
     id: 'speech',
     name: '语音合成模型',
     description: '让角色开口说话',
-    options: [{ id: 'gsv', name: 'GPT-SoVITS' }]
+    options: [{ id: 'gsv', name: 'GPT-SoVITS 公共资源' }, ...architectureOptions]
   },
   {
     id: 'voices',
@@ -266,16 +267,11 @@ export class SetupCatalog {
         requires: [],
         files: releases.asr.files.map((file) => ({ ...file, source: 'asr' }))
       },
-      {
-        id: 'gsv.models',
-        kind: 'gsv',
-        version: this.gsvModels?.version ?? '2026-11-01',
-        available: true,
-        requires: [],
-        files:
-          this.gsvModels?.files.map((file) => ({ ...file, source: 'gsv' })) ??
-          (await readJson(path.join(this.directory, 'gsv-files.json')))
-      }
+      ...gsvComponents(
+        this.gsvModels?.files.map((file) => ({ ...file, source: 'gsv' })) ??
+          (await readJson(path.join(this.directory, 'gsv-files.json'))),
+        this.gsvModels?.version ?? '2026-11-01'
+      )
     ]
     for (const id of ['anon', 'soyo', 'sakiko'])
       result.push({
@@ -286,7 +282,9 @@ export class SetupCatalog {
           releases.voices.components?.find((component) => component.id === 'voice.' + id)
             ?.version ?? releases.voices.version,
         available: true,
-        requires: ['gsv.models', 'gsv.runtime'],
+        requires: [
+          voiceArchitecture(releases.voices.components?.find((item) => item.id === 'voice.' + id))
+        ],
         files: releases.voices.files
           .filter((file) => file.path.startsWith(id + '/'))
           .map((file) => ({ ...file, source: 'voices' }))
@@ -310,7 +308,7 @@ export class SetupCatalog {
     requireValue(
       Array.isArray(selection) &&
         selection.every((id) =>
-          ['asr', 'gsv', 'voice.anon', 'voice.soyo', 'voice.sakiko'].includes(id)
+          setupGroups.some((group) => group.options.some((option) => option.id === id))
         ),
       'invalid_resource_selection'
     )

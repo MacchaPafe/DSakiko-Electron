@@ -110,27 +110,6 @@
   z-index: 3;
   pointer-events: none;
 }
-.lab-overlays [data-position='right'] {
-  order: 1;
-  margin-left: auto;
-}
-.lab-overlays [data-position='center'] {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-}
-.lab-overlays .lab-frame-meter {
-  white-space: pre;
-}
-.lab-overlays span {
-  font:
-    500 12px/1.4 ui-monospace,
-    monospace;
-  color: var(--foreground);
-  background: var(--glass-toolbar);
-  padding: 5px 9px;
-  border-radius: 7px;
-}
 @media (max-width: 720px) {
   .settings-card.lab-item {
     padding: 14px;

@@ -12,7 +12,7 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union, cast
 
-from .contracts import DEFAULT_SPEECH_PAUSE_MS, DEFAULT_SPEECH_SPEED, SpeechRequest, ModelWeights
+from .contracts import DEFAULT_SPEECH_PAUSE_MS, SpeechRequest, ModelWeights
 from .gpt_sovits_resources import GptSovitsResources, GptSovitsResourceSet, configure_text_resources
 from .runtime import remove_runtime_path, temporary_audio_path
 
@@ -36,6 +36,15 @@ def write_mp3(output: Path, samples: object, sample_rate: int) -> None:
         compression_level=(320 - 64) / (320 - 32),
     )
     os.replace(temporary, output)
+
+
+def inference_device(preference: str, version: str, mps_available: bool) -> str:
+    """共享进程可驻留不同架构，自动模式按本次实际加载的权重选择设备。"""
+    if preference != "auto":
+        return preference
+    if version == "v5turbo" and mps_available:
+        return "mps"
+    return "cpu"
 
 
 def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovitsResourceSet], device: str, directory: str, precision: str = "float32", architecture: str = "v2", font_cache: Optional[Path] = None) -> None:
@@ -70,16 +79,16 @@ def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovits
         torch.set_num_threads(2)
         if device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("配置了 CUDA，但设备不可用")
-        if device == "mps" and not torch.backends.mps.is_available():
+        mps_available = device in ("auto", "mps") and torch.backends.mps.is_available()
+        if device == "mps" and not mps_available:
             raise RuntimeError("配置了 MPS，但设备不可用")
         configure_text_resources(next(iter(resources.versions.values())) if isinstance(resources, GptSovitsResourceSet) else resources)
         from TTS_infer_pack.TTS import TTS, TTS_Config, SharedFrontendModels
         pipelines: Dict[Tuple[str, str], TTS] = {}
-        frontend: Optional[SharedFrontendModels] = None
+        frontends: Dict[str, SharedFrontendModels] = {}
 
         def load_model(profile: ModelWeights) -> TTS:
             """加载角色独立权重，进程内的公共语言与音频前端只创建一次。"""
-            nonlocal frontend
             key = (profile.gpt_weights_path, profile.sovits_weights_path)
             if key in pipelines:
                 return pipelines[key]
@@ -90,14 +99,20 @@ def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovits
                 if version != architecture:
                     raise RuntimeError("权重结构与固定启动配置不一致")
                 selected = resources
+            selected_device = inference_device(device, version, mps_available)
+            print(f"Voice inference: {version} / {selected_device} / {precision}", flush=True)
             config = TTS_Config({
-                "device": device, "is_half": precision == "float16", "version": version,
+                "device": selected_device,
+                "is_half": precision == "float16", "version": version,
                 "t2s_weights_path": profile.gpt_weights_path,
                 "vits_weights_path": profile.sovits_weights_path,
             }, selected)
-            if frontend is None:
-                frontend = TTS.create_frontend_models(selected.bert, selected.hubert, device, config.is_half)
-            pipelines[key] = TTS(config, frontend_models=frontend)
+            frontend_device = str(config.device)
+            if frontend_device not in frontends:
+                frontends[frontend_device] = TTS.create_frontend_models(
+                    selected.bert, selected.hubert, frontend_device, config.is_half
+                )
+            pipelines[key] = TTS(config, frontend_models=frontends[frontend_device])
             print(f"Loaded voice model: {Path(profile.sovits_weights_path).name}", flush=True)
             return pipelines[key]
 
@@ -108,7 +123,7 @@ def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovits
                 "text": request.text, "text_lang": request.language,
                 "ref_audio_path": request.voice.reference_audio_path,
                 "prompt_text": request.voice.reference_text, "prompt_lang": request.voice.reference_language,
-                "text_split_method": "cut0", "speed_factor": request.speed or DEFAULT_SPEECH_SPEED,
+                "text_split_method": "cut0", "speed_factor": request.speed_for(pipeline.configs.version),
                 "fragment_interval": (request.sentence_pause_ms if request.sentence_pause_ms is not None else DEFAULT_SPEECH_PAUSE_MS) / 1000,
                 "top_k": 15, "top_p": 1.0, "temperature": 1.0, "seed": -1,
                 "parallel_infer": False, "use_cuda_graph": False, "sample_steps": 16,
@@ -136,7 +151,7 @@ def worker_main(pipe: Connection, resources: Union[GptSovitsResources, GptSovits
                     gc.collect()
                     if device == "cuda":
                         torch.cuda.empty_cache()
-                    elif device == "mps":
+                    elif mps_available:
                         torch.mps.empty_cache()
                     duration = 0.0
                 elif action == "prepare":

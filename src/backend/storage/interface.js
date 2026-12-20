@@ -1,3 +1,4 @@
+import { upgradeReplayScenes } from '../conversation/replay-scene.js'
 import { extractAssetReferences } from '../resources/references.js'
 import { encodeArchive, decodeArchive } from './portable-archive.js'
 import { dialogueSpeakerNames, lastDialogueEntry } from '../../shared/chat-history.js'
@@ -50,6 +51,44 @@ export class ChatStore {
       requireValue(loaded.status !== 'corrupt', 'corrupt_archive')
       return loaded.status === 'loaded' ? loaded.chat : null
     })
+  }
+
+  /** @param {object} characters 角色目录。 @returns {Promise<void>} 启动时逐个提交，损坏或无法读取的存档留待恢复。 */
+  async migrateReplayScenes(characters) {
+    const index = await this.index()
+    if (index.replayVersion === 2) return
+    const released = new Map()
+    let complete = true
+    for (const entry of index.entries) {
+      try {
+        const loaded = await this.loadEntry(entry)
+        if (loaded.status !== 'loaded') {
+          complete = false
+          continue
+        }
+        const models = loaded.chat.turns.flatMap(
+          (turn) => turn.meta?.replayScene?.slots?.map((slot) => slot.presentation?.model) ?? []
+        )
+        if (await upgradeReplayScenes(loaded.chat, characters)) {
+          await this.save(loaded.chat, { deferCleanup: true })
+          for (const ref of extractAssetReferences(models)) released.set(ref.id, ref)
+        }
+      } catch (error) {
+        complete = false
+        this.assets.reportMaintenance(error)
+      }
+    }
+    // 仅处理已成功交接的旧模型。回收器在资源锁内重新核对其他会话、角色与在用租约。
+    if (released.size) {
+      const result = await this.assets.collectUnused({ resources: [...released.values()] })
+      for (const failure of result.failed)
+        this.assets.reportMaintenance({ problem: failure.problem })
+    }
+    if (complete)
+      await this.queue.run('index', async () => {
+        const latest = await this.index()
+        if (latest.entries.length) await writeJson(this.manifest, { ...latest, replayVersion: 2 })
+      })
   }
 
   file(id) {
@@ -128,9 +167,10 @@ export class ChatStore {
 
   /**
    * 获取所有已保存对话的摘要列表。
+   * @param {{includeBackground?: boolean}} [options] 离线目录同步时一并返回索引已有的背景引用。
    * @returns {Promise<import('../../shared/contracts/conversation.js').ChatSummary[]>} 对话摘要列表。
    */
-  async list() {
+  async list({ includeBackground = false } = {}) {
     return this.queue.run('index', async () => {
       const index = await this.index()
       let changed = false
@@ -157,7 +197,7 @@ export class ChatStore {
       if (changed) await writeJson(this.manifest, index)
       return index.entries.map((entry) => {
         const result = copy(entry)
-        delete result.stageBackground
+        if (!includeBackground) delete result.stageBackground
         delete result.stageSubtitle
         delete result.reminderIds
         return result
@@ -328,10 +368,10 @@ export class ChatStore {
   /**
    * 保存新建或更新后的对话存档。
    * @param {Chat} snapshot 完整的对话数据快照。新建时 revision 为 0，更新时需传入所基于的 revision 版本号。
-   * @param {{onCommitted?: (saved: Chat) => void}} [options] 索引锁内、通知前同步对齐内存。禁止重入存储、等待锁或执行耗时工作。
+   * @param {{onCommitted?: (saved: Chat) => void, deferCleanup?:boolean}} [options] 启动迁移结束后统一清理旧版文件。 索引锁内、通知前同步对齐内存。禁止重入存储、等待锁或执行耗时工作。
    * @returns {Promise<Chat>} 保存成功并递增版本号后的对话数据副本。
    */
-  async save(snapshot, { onCommitted } = {}) {
+  async save(snapshot, { onCommitted, deferCleanup = false } = {}) {
     snapshot = copy(snapshot)
     // 为什么使用统一的 'index' 锁而不是按 chatId 加锁：
     // 所有对话共享同一个 index.json 且需要校验跨对话提醒 ID 唯一性，统一串行化可防止不同对话并发保存时互相覆盖索引。
@@ -363,7 +403,7 @@ export class ChatStore {
         else index.entries.push(entry)
         await writeJson(this.manifest, index)
       })
-      await this.cleanupVersionsUnlocked()
+      if (!deferCleanup) await this.cleanupVersionsUnlocked()
       const saved = copy(next)
       // 磁盘已经提交。此处只允许同步登记现有内存对象，回调异常不能让调用方误判为写入失败。
       if (onCommitted) {

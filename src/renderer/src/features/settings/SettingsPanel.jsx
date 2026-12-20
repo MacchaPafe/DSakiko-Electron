@@ -1,7 +1,8 @@
 import { useMobileLayout } from '../../mobile/layout.js'
+import { tapEnabled, previewTapSound } from '../../app/tap-feedback.js'
 import { useSaveAction } from '../../components/ui/use-save-action.js'
 import { Choice } from '../../components/ui/Choice.jsx'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Archive,
   FlaskConical,
@@ -24,6 +25,7 @@ import { platformHost } from '../../host/platform.js'
 import { Connections } from './Connections.jsx'
 import { Resources } from './Resources.jsx'
 import { DownloadMirrors } from './DownloadMirrors.jsx'
+import { BackgroundSettings } from './BackgroundSettings.jsx'
 import { ApplicationUpdate } from './ApplicationUpdate.jsx'
 import { ChatArchive } from '../home/ChatArchive.jsx'
 import { FeedbackSettings } from './FeedbackSettings.jsx'
@@ -167,6 +169,42 @@ function ThemePreference() {
   )
 }
 
+function TapPreferences() {
+  const [stars, setStars] = useState(() => tapEnabled('tapStars'))
+  const [sound, setSound] = useState(() => tapEnabled('tapSound'))
+  const device = platformHost().preferences.device
+  async function saveStars(value) {
+    await device.saveItem('tapStars', JSON.stringify(value))
+    setStars(value)
+  }
+  async function saveSound(value) {
+    await device.saveItem('tapSound', JSON.stringify(value))
+    setSound(value)
+    if (value) previewTapSound()
+  }
+  return (
+    <>
+      <SwitchSetting
+        title="点击星光"
+        hint="轻触屏幕时显示星光特效。"
+        checked={stars}
+        onChange={saveStars}
+      />
+      <SwitchSetting
+        title="按钮音效"
+        hint="点击按钮时播放轻快音效。"
+        checked={sound}
+        onChange={saveSound}
+      />
+    </>
+  )
+}
+
+function preferenceLabel(value) {
+  if (typeof value !== 'boolean') return '暂无记录'
+  return value ? '已开启' : '已关闭'
+}
+
 function ChatAndDisplayPreferences({ settings, client, focusReplyLanguage }) {
   if (!settings) return null
   return (
@@ -174,36 +212,56 @@ function ChatAndDisplayPreferences({ settings, client, focusReplyLanguage }) {
       <h3>对话与显示</h3>
       <div className="settings-stack">
         <ThemePreference />
-        {settings.generation && (
-          <ReplyLanguagePreference
-            generation={settings.generation}
-            client={client}
-            focused={focusReplyLanguage}
-          />
+        <TapPreferences />
+        {platformHost().computer?.offline ? (
+          <article className="settings-card settings-stack">
+            <h4>电脑上的设置</h4>
+            <p>
+              全局回复语言{' '}
+              {REPLY_LANGUAGE_OPTIONS.find(
+                (option) =>
+                  option.language === settings.generation?.language &&
+                  option.translationLanguage === settings.generation?.translationLanguage
+              )?.label ?? '暂无记录'}
+            </p>
+            <p>侧边栏预览翻译 {preferenceLabel(settings.display?.preferChinesePreview)}</p>
+            <p>显示模型思考 {preferenceLabel(settings.display?.showModelThinking)}</p>
+            <small>连接电脑后可修改。</small>
+          </article>
+        ) : (
+          <>
+            {settings.generation && (
+              <ReplyLanguagePreference
+                generation={settings.generation}
+                client={client}
+                focused={focusReplyLanguage}
+              />
+            )}
+            <SwitchPreference
+              settings={settings}
+              section="display"
+              client={client}
+              setting="preferChinesePreview"
+              title="侧边栏预览翻译"
+              hint="在侧边栏中优先显示翻译。"
+            />
+            <SwitchPreference
+              settings={settings}
+              section="display"
+              client={client}
+              setting="showModelThinking"
+              title="显示模型思考内容"
+              hint="在聊天记录中查看模型的思考。"
+            />
+          </>
         )}
-        <SwitchPreference
-          settings={settings}
-          section="display"
-          client={client}
-          setting="preferChinesePreview"
-          title="侧边栏预览翻译"
-          hint="开启时优先显示翻译，关闭后显示原文。"
-        />
-        <SwitchPreference
-          settings={settings}
-          section="display"
-          client={client}
-          setting="showModelThinking"
-          title="显示模型思考内容"
-          hint="在聊天记录中查看模型的思考。"
-        />
       </div>
     </section>
   )
 }
 
 function Application({ settings, client, focusTarget, applicationUpdate }) {
-  const { windowControls, feedback, updates } = platformHost()
+  const { windowControls, feedback, updates, computer } = platformHost()
   const [state, setState] = useState(null)
   const [problem, setProblem] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -265,6 +323,20 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
   }
   return (
     <>
+      {platformHost().alerts && (
+        <section className="settings-card settings-stack">
+          <h4>通知</h4>
+          <ReplyAlerts alerts={platformHost().alerts} />
+        </section>
+      )}
+      {computer?.webviewVersion && (
+        <section className="settings-card settings-stack">
+          <h4>关于</h4>
+          {computer.Updates ? <computer.Updates /> : <p>数字小祥 · Android</p>}
+          <p>系统 WebView {computer.webviewVersion}</p>
+          {computer.legacy && <p>更新电脑端后即可同步离线舞台与记录。</p>}
+        </section>
+      )}
       {updates && (
         <ApplicationUpdate
           preferences={settings?.downloads}
@@ -283,35 +355,34 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
       />
       {windowControls && (
         <section aria-label="窗口行为">
-          <h3>窗口行为</h3>
-          <div className="settings-card settings-window-card">
-            {state?.kind === 'configurable' ? (
-              <div className="settings-switch-row">
-                <div>
-                  <h4 id={closeBehaviorTitleId}>关闭窗口时</h4>
-                  {!state.behavior && <p id={closeBehaviorHintId}>首次关闭时询问</p>}
+          <h3>窗口行为与后台运行</h3>
+          <div className="settings-stack">
+            {state?.kind === 'configurable' && (
+              <article className="settings-card settings-switch-card">
+                <div className="settings-switch-row settings-reply-language-row">
+                  <div className="settings-switch-copy">
+                    <h4 id={closeBehaviorTitleId}>关闭窗口时</h4>
+                    {!state.behavior && <p id={closeBehaviorHintId}>首次关闭时询问</p>}
+                  </div>
+                  <Choice
+                    segmented
+                    label="关闭窗口时"
+                    describedBy={state.behavior ? undefined : closeBehaviorHintId}
+                    options={WINDOW_CLOSE_OPTIONS}
+                    value={state.behavior}
+                    disabled={saving}
+                    onChange={handleCloseBehaviorChange}
+                  />
                 </div>
-                <Choice
-                  segmented
-                  label="关闭窗口时"
-                  describedBy={state.behavior ? undefined : closeBehaviorHintId}
-                  options={WINDOW_CLOSE_OPTIONS}
-                  value={state.behavior}
-                  disabled={saving}
-                  onChange={handleCloseBehaviorChange}
-                />
-              </div>
-            ) : (
-              state && (
-                <div>
-                  <h4>关闭窗口时</h4>
-                  {state.kind === 'keep-running' ? (
-                    <p>按照 macOS 规范，关闭窗口时，应用将继续运行。请按 ⌘Q 退出应用。</p>
-                  ) : (
-                    <p>退出应用。</p>
-                  )}
-                </div>
-              )
+              </article>
+            )}
+            {state?.kind === 'quit' && (
+              <article className="settings-card">
+                <p>关闭窗口时退出应用。</p>
+              </article>
+            )}
+            {state && state.kind !== 'quit' && (
+              <BackgroundSettings mac={state.kind === 'keep-running'} />
             )}
             {!state && !problem && (
               <p className="settings-status-delayed" role="status">
@@ -463,16 +534,16 @@ export function SettingsPanel({
     : []
   const storageAvailable = Boolean(platformHost().localAdministration?.storage)
   const resourceCache = platformHost().resourceCache
-  const visibleCore = coreSections.filter(
-    (item) => item.id !== 'storage' || storageAvailable || resourceCache
-  )
+  const StageStorage = platformHost().offline?.Storage
+  const offline = !!platformHost().offline && !setupState.connected
+  const visibleCore = coreSections
+    .filter((item) => !offline || ['application', 'quality', 'storage'].includes(item.id))
+    .filter((item) => item.id !== 'storage' || storageAvailable || resourceCache)
   if (platformHost().localAdministration?.devices)
     visibleCore.push({ id: 'devices', name: '连接设备', Icon: Smartphone })
   const allVisibleSections = [
     ...visibleCore,
-    ...extensionSections,
-    ...labSections,
-    ...diagnosticSections
+    ...(offline ? [] : [...extensionSections, ...labSections, ...diagnosticSections])
   ]
   // 未运行的实验也能从卡片进入，侧栏仍高亮实验室。
   const selected = allVisibleSections.find((item) => item.id === section)
@@ -604,7 +675,12 @@ export function SettingsPanel({
             <X />
           </Button>
         </header>
-        <div className="settings-content" key={effectiveSection} ref={content}>
+        <div
+          className="settings-content"
+          data-section={effectiveSection}
+          key={effectiveSection}
+          ref={content}
+        >
           {effectiveSection === 'labs' && <LaboratoryPage onConfigure={openExperiment} />}
           {detail && <ExperimentSettings entry={detail} />}
           {effectiveSection === 'connections' && (
@@ -639,9 +715,14 @@ export function SettingsPanel({
           )}
           {effectiveSection === 'quality' && <QualitySettings />}
           {effectiveSection === 'devices' && <DeviceSettings />}
-          {effectiveSection === 'storage' && !storageAvailable && resourceCache && (
-            <CacheSettings cache={resourceCache} />
-          )}
+          {effectiveSection === 'storage' &&
+            !storageAvailable &&
+            resourceCache &&
+            (StageStorage ? (
+              <StageStorage offline={offline} />
+            ) : (
+              <CacheSettings cache={resourceCache} />
+            ))}
           {effectiveSection === 'storage' && storageAvailable && (
             <StoragePage
               client={client}
@@ -663,7 +744,12 @@ export function SettingsPanel({
             />
           )}
           {effectiveSection === 'speech' && gsvReady && (
-            <SpeechSettings settings={state.settings} client={client} flow={flow} />
+            <SpeechSettings
+              settings={state.settings}
+              client={client}
+              flow={flow}
+              appleSilicon={setupState.features.appleSilicon}
+            />
           )}
           {effectiveSection === 'diagnostics' && diagEnabled && (
             <DiagnosticsSettings
@@ -682,5 +768,34 @@ export function SettingsPanel({
         </div>
       </section>
     </div>
+  )
+}
+
+function ReplyAlerts({ alerts }) {
+  const enabled = useSyncExternalStore(alerts.subscribe, alerts.get)
+  const [denied, setDenied] = useState(false)
+  async function change() {
+    const granted = await alerts.set(!enabled)
+    setDenied(!enabled && !granted)
+  }
+  return (
+    <>
+      <button
+        className="android-pc"
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        onClick={change}
+      >
+        <span>后台回复通知</span>
+        <span>{enabled ? '已开启' : '已关闭'}</span>
+      </button>
+      <p>应用在后台时，收到新回复后发送通知提醒。</p>
+      {denied && !enabled && (
+        <button className="android-pc" type="button" onClick={alerts.settings}>
+          请在系统设置中允许通知
+        </button>
+      )}
+    </>
   )
 }

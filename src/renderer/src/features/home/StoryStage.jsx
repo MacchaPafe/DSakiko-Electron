@@ -6,6 +6,7 @@ import { useId, useLayoutEffect, useMemo, useRef } from 'react'
 import {
   BookOpenText,
   ChevronDown,
+  EyeOff,
   Pencil,
   Drama,
   LockKeyhole,
@@ -17,6 +18,7 @@ import {
   X
 } from 'lucide-react'
 import { ReminderBell, ReminderList } from './Reminders.jsx'
+import { HistoryList } from './HistoryList.jsx'
 import { storyHistoryRows } from './history.js'
 import { MessageText, PlayingSubtitle, SubtitleText } from './DialogueMarkdown.jsx'
 import './story-stage.css'
@@ -73,6 +75,7 @@ export function StoryRail({
   client,
   expanded,
   onExpand,
+  onHide,
   onExit,
   onLog,
   toolsOpen,
@@ -112,7 +115,7 @@ export function StoryRail({
           aria-disabled={!canToggleAuto}
           aria-pressed={auto}
           className="story-auto"
-          title={canToggleAuto ? '回放时自动推进台词' : '新回复自动播放，结束后恢复回放设置'}
+          title={canToggleAuto ? '自动推进台词' : '新回复自动播放，结束后恢复回放设置'}
         >
           <Glyph kind="auto" />
           {!canToggleAuto && <LockKeyhole className="story-lock" />}
@@ -139,7 +142,13 @@ export function StoryRail({
           <BookOpenText />
           <span>记录</span>
         </button>
-        <button onClick={onExit} title="放大 (Esc)">
+        {onHide && (
+          <button onClick={onHide} aria-label="隐藏界面">
+            <EyeOff />
+            <span>隐藏</span>
+          </button>
+        )}
+        <button onClick={onExit} title="退出剧情模式 (Esc)">
           <Minimize />
           <span>退出</span>
         </button>
@@ -252,6 +261,45 @@ export function StoryLog({ sound, snapshot, characters, now, onClose, play, onRe
   useLayoutEffect(() => {
     list.current.scrollTop = list.current.scrollHeight
   }, [])
+  function renderEntry(row) {
+    return (
+      <article key={row.id} className="story-entry" data-kind={row.kind}>
+        <div className="story-speaker">{row.name}</div>
+        <MessageText text={row.text} chat={snapshot?.chat} />
+        {row.attachments?.map((file) => (
+          <small key={file.id ?? file.name}>{file.name ?? file.filename}</small>
+        ))}
+        {row.translation && (
+          <div className="story-translation">
+            <MessageText text={row.translation} chat={snapshot?.chat} />
+          </div>
+        )}
+        {row.kind === 'user' && row.replayTurnId && (
+          <button
+            className="story-entry-action"
+            aria-label="回放本轮回复"
+            title="回放本轮回复"
+            onClick={() => onReplayTurn(row.replayTurnId)}
+          >
+            <Play size={18} fill="currentColor" aria-hidden="true" />
+          </button>
+        )}
+        {row.audio && (
+          <button
+            className="story-entry-action"
+            aria-label={playing === row.id ? '停止试听' : '重播语音'}
+            onClick={() => preview.toggle(row.id, row.audio)}
+          >
+            {playing === row.id ? <Square /> : <Glyph kind="voice" />}
+          </button>
+        )}
+        {playback?.id === row.id && playback.blocked && (
+          <MutedPreviewNotice onPlay={() => preview.unmuteAndPlay(row.id, row.audio)} />
+        )}
+        {playback?.id === row.id && playback.error && <p role="alert">{playback.error.message}</p>}
+      </article>
+    )
+  }
   return (
     <dialog {...dialog} className="story-log" aria-label="剧情记录">
       <button className="story-log-close" aria-label="关闭剧情记录" onClick={onClose} autoFocus>
@@ -259,45 +307,9 @@ export function StoryLog({ sound, snapshot, characters, now, onClose, play, onRe
       </button>
       <div className="story-log-list" ref={list} tabIndex={0}>
         {rows.length === 0 && <p className="story-log-empty">暂无台词</p>}
-        {rows.map((row) => (
-          <article key={row.id} className="story-entry" data-kind={row.kind}>
-            <div className="story-speaker">{row.name}</div>
-            <MessageText text={row.text} chat={snapshot?.chat} />
-            {row.attachments?.map((file) => (
-              <small key={file.id ?? file.name}>{file.name ?? file.filename}</small>
-            ))}
-            {row.translation && (
-              <div className="story-translation">
-                <MessageText text={row.translation} chat={snapshot?.chat} />
-              </div>
-            )}
-            {row.kind === 'user' && row.replayTurnId && (
-              <button
-                className="story-entry-action"
-                aria-label="回放本轮回复"
-                title="回放本轮回复"
-                onClick={() => onReplayTurn(row.replayTurnId)}
-              >
-                <Play size={18} fill="currentColor" aria-hidden="true" />
-              </button>
-            )}
-            {row.audio && (
-              <button
-                className="story-entry-action"
-                aria-label={playing === row.id ? '停止试听' : '重播语音'}
-                onClick={() => preview.toggle(row.id, row.audio)}
-              >
-                {playing === row.id ? <Square /> : <Glyph kind="voice" />}
-              </button>
-            )}
-            {playback?.id === row.id && playback.blocked && (
-              <MutedPreviewNotice onPlay={() => preview.unmuteAndPlay(row.id, row.audio)} />
-            )}
-            {playback?.id === row.id && playback.error && (
-              <p role="alert">{playback.error.message}</p>
-            )}
-          </article>
-        ))}
+        <HistoryList items={rows} story>
+          {renderEntry}
+        </HistoryList>
       </div>
     </dialog>
   )

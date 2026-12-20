@@ -4,6 +4,10 @@
  * @typedef {object} WindowControls
  * @property {(listener:()=>void)=>()=>void} subscribe 观察标题栏变化。
  * @property {()=>'system'|'left'|'right'|undefined} getPlacement 当前窗口按钮保留区域。
+ * @property {import('../../../shared/contracts/api.js').DesktopHost['getBackgroundSettings']} getBackgroundSettings 后台偏好。
+ * @property {import('../../../shared/contracts/api.js').DesktopHost['setBackgroundSetting']} setBackgroundSetting 更新后台偏好。
+ * @property {import('../../../shared/contracts/api.js').DesktopHost['onOpenDevices']} onOpenDevices 处理原生菜单。
+ * @property {(canRelease:()=>boolean)=>()=>void} onPrepareRelease 仅在没有未提交操作时允许释放。
  * @property {()=>Promise<{kind:'configurable'|'keep-running'|'quit',behavior?:'quit'|'tray'|null}>} getClosePolicy 当前关闭策略。
  * @property {(value:'tray'|'quit')=>Promise<'tray'|'quit'>} setCloseBehavior 仅在可配置时使用。
  */
@@ -39,6 +43,10 @@
  * @property {{openExternal?:(url:string)=>Promise<void>,openProviderKeyPage:(id:string)=>Promise<void>}} links 外部链接。
  * @property {{writeText:(text:string)=>Promise<void>}} clipboard 剪贴板。
  * @property {{requestMicrophone:()=>Promise<MediaStream>}} [media] 录音授权。
+ * @property {Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>} [drafts] 本机持久化输入和阅读位置，已按电脑身份隔离。
+ * @property {{get:()=>boolean,subscribe:Function,set:Function,settings:Function,completed:Function}} [alerts] 仅后台在线回复提醒。
+ * @property {{name:string,disconnect:()=>void,webviewVersion?:string,legacy?:boolean,Updates?:Function,retained?:boolean,offline?:boolean,problem?:string,Menu?:Function,reconnect?:()=>Promise<void>}} [computer] 当前连接的电脑。
+ * @property {ReturnType<typeof import('../android/stage-library.js').createStageLibrary> & {Storage:Function,Status:Function,Looks:Function,history:ReturnType<typeof import('../android/phone-history.js').createPhoneHistory>}} [offline] APK 独有的离线资源管理。
  * @property {'meta'|'ctrl'} shortcutModifier 主快捷键。
  * @property {()=>()=>void} [enterStoryDisplay] 可选的横屏全屏请求。退出剧情或卸载时调用返回的恢复函数，宿主负责处理申请尚未完成的情况。
  * @property {{kind:'application'|'page',run:()=>Promise<void>}} [restart] 桌面应用正常退出后重启，开发服务器和浏览器仅重载页面。

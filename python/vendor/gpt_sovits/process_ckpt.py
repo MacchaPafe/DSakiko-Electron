@@ -22,6 +22,7 @@ from io import BytesIO
 model_version2byte = {
     "v3": b"03",
     "v4": b"04",
+    "v5turbo": b"08",
     "v2Pro": b"05",
     "v2ProPlus": b"06",
 }
@@ -76,9 +77,11 @@ head2version = {
     b"03": ["v2", "v3", True],
     b"04": ["v2", "v4", True],
     b"05": ["v2", "v2Pro", False],
+    b"08": ["v2", "v5turbo", True],
     b"06": ["v2", "v2ProPlus", False],
 }
 hash_pretrained_dict = {
+    "6bc5cb2a195cc8ec22b2e723cd4d6f47": ["v2", "v5turbo", False],
     "dc3c97e17592963677a4a1681f30c653": ["v2", "v2", False],  # s2G488k.pth#sovits_v1_pretrained
     "43797be674a37c1c83ee81081941ed0f": ["v2", "v3", False],  # s2Gv3.pth#sovits_v3_pretrained
     "6642b37f3dbb1f76882b69937c95a5f3": ["v2", "v2", False],  # s2G2333K.pth#sovits_v2_pretrained
@@ -107,6 +110,10 @@ def get_sovits_version_from_path_fast(sovits_path):
         version = f.read(2)
     if version != b"PK":
         return head2version[version]
+    # 完整微调包可保留模型版本元数据，不能仅按大文件推断为 v3。
+    with open(sovits_path, "rb") as stream:
+        if b"v5turbo" in stream.read(8192):
+            return ["v2", "v5turbo", False]
     ###3-old weights, by file size
     if_lora_v3 = False
     size = os.path.getsize(sovits_path)

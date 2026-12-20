@@ -4,12 +4,15 @@
 
 ## 如何看实验室
 
-运行 `pnpm dev`，进入「设置 → 实验性功能 → 实验室」。开发服务器关闭会让页面失去连接，临时档案还可能被清理，所以开发模式和 WebUI 提供「立即刷新」，桌面构建提供「立即重启」。两者都先在原处确认，可以选「稍后」或直接关闭设置。演出中断和未发送内容的风险会在确认前提示。
+桌面端开发版和发布版在「设置 → 实验性功能 → 实验室」中都只提供「角色手电筒」。WebUI 和 Android 暂无可用实验，设置中隐藏该入口。开发版使用同一份声明表，启停、重启和共享偏好的通用逻辑由测试替身覆盖。
 
-- 每个功能独立成卡。有详细设置的项目可以在关闭时提前配置。运行成功后，设置侧栏在实验室下方增加同一配置页的快捷入口。等待启用时没有入口，等待关闭时保留入口。没有配置页的项目只显示卡片。从卡片进入后可用「返回实验室」或 Esc 返回原位置。
-- 舞台帧率可以调整显示位置、采样间隔和平均帧时间的显示。运行中修改即时生效。两行读数使用同一采样窗口。舞台统计 Pixi 主画布绘制，排除剪影等离屏绘制，页面统计 requestAnimationFrame 回调。毫秒数表示各自的平均间隔。关闭时解除绘制监听并取消页面回调。
-- 启动计时显示页面加载到实验启动时的耗时，适合观察重启前后的差异。开关表示想要的状态，标题和状态点只统计当前运行的项目。
-- 两项默认关闭，只出现在开发和 `labs-test` 构建。普通构建没有可试项目时，设置中隐藏整个入口。普通 `pnpm dev` 会预构建生产 WebUI，要在浏览器检查样例需单独构建测试版 WebUI。
+## 角色手电筒
+
+Electron 桌面版可在「设置 → 实验室」开启「角色手电筒」，默认关闭，切换立即生效。移动鼠标照亮舞台，Shift 加单击固定或释放光源。固定后可以点击角色触发动作，也可以拖动角色经过光束。顶部工具条可以暂时关灯、切换冷暖、调整半径和显示定位点。开关按设备保存，工具条参数只在当前实验运行期间保留。
+
+默认开启「角色受光」，关闭「背景遮罩」。角色受光只调整 Live2D 网格乘色，背景遮罩的柔边光束画在角色后方。两个开关互相独立，关闭两者后仍可观察定位点。固定光源后反复切换「角色受光」，可在同一位置对比受光前后。原有场景光照和深色主题不受影响。
+
+支持的 Live2D 模型使用 `.cdi3.json` 中的部件名识别网格。在初次开启时同步探测分组透明度变化，随即还原部件和参数。绘制时按变形后的眼、鼻、嘴和下巴位置更新标记，结合不同网格的距离和材质调整乘色。定位点代表网格位置，可能略偏离可见线条。未识别部位的模型只能使用背景遮罩，需要手动开启。
 
 ## 代码边界
 
@@ -17,7 +20,7 @@
 2. [演出计划](../../src/shared/contracts/presentation.js) 的可选 `lineRef` 由后端从原始对话产生。实时台词、静态末句与整轮回放使用相同的对话、轮次、消息、段落、台词五级标识。旧服务没有完整引用时不输出定位键。后续动画应直接展开记录，禁止用台词字符串猜测。当前没有接入位移动画。
 3. [桌面偏好](../../src/main/ui-preferences.js) 保持现有文件的严格格式。新增 `theme`、`stageLighting` 和 `lab.<id>` 单独写入 `ui-preferences.device.json`，与旧键共用串行写队列。坏字段单独忽略。设备文件无法解析时仍可读旧设置，写入失败可重试，不擅自覆盖坏文件。WebUI 以浏览器站点存储为边界，清理站点数据或更换源会重置本机偏好。
 4. [声明表](../../src/renderer/src/features/labs/registry.js) 只接受随包模块。[运行控制器](../../src/renderer/src/features/labs/runtime.js) 为每个项目串行保存和启停。保存确认前不改变入口，加载失败保留重试。过期启动结果立即释放。模块应响应取消信号并在 dispose 中撤销订阅和任务，组件的副作用还需在卸载时清理。退出设置不影响实验。重启项按启动值运行，撤回修改可消除等待状态。
-5. 实验声明的 `Icon` 供卡片和导航共用。可选的 `loadSettings` 单独加载默认导出的配置组件，不能要求实验实例已经启动。设备示例使用 `labOptions.frame-meter`，主进程校验选项。关闭只停用功能、释放运行资源和移除入口，保留配置及业务数据。
+5. 实验声明的 `Icon` 供卡片和导航共用。可选的 `loadSettings` 单独加载默认导出的配置组件，不能要求实验实例已经启动。关闭只停用功能、释放运行资源和移除入口，保留配置及业务数据。
 6. 开发模式由主进程校验 IPC 来源、等待偏好写入并重载当前窗口。保留 `will-navigate` 保护，不接收页面提供的地址。浏览器仍走页面刷新。若页面没有完成刷新，8 秒后显示重试提示。
 7. 共享实验只用测试替身验证，缺少权威读取、写入与订阅实现时隐藏。真实共享项目需要后端校验和推送。
 
@@ -40,7 +43,7 @@ macOS 27.3 arm64，Electron 44.9.3，1440 × 1024，DPR 2。使用独立临时�
 - 每个页面观测到一个舞台画布，开合记录和切换布局均保留原节点。两次重新加载各请求一次模型，换装增加一次，打开副本再增加一次。记录开合没有额外模型请求。回放切入剧情前后媒体起播累计一次。模型请求是网络层计数，不能推导 GPU 实例总数。
 - 每页尺寸缓存读取一次，写入零次。浏览器报告的 JS 堆在各自采样点约为 29.4 和 33.1 MB，均未逐次攀升。单次粗粒度采样不足以归因或排除泄漏。未测显存、手机温升、真机旋转和 Windows 原生重启。
 - 两句同文的实时台词分别指向正确记录，逐字阶段即可定位。重新加载后显示第二句，回放从第一句开始，音频启动可能早于字幕提交，测试等待键匹配。长记录折叠后可恢复阅读位置。
-- Electron 与独立 Edge 在本机配对。浏览器的帧率开关在刷新后保留，桌面保持关闭。两端仍能同步新增、删除及断线重连后的对话。桌面退出测试经过真实 IPC 和清理，替换系统拉起调用为标记，再用同一测试目录启动并检查新旧设置。
+- Electron 与独立 Edge 在本机配对。两端仍能同步新增、删除及断线重连后的对话。桌面退出测试经过真实 IPC 和清理，替换系统拉起调用为标记，再用同一测试目录启动并检查新旧设置。
 
 ## 肖像与光照
 
@@ -52,17 +55,13 @@ macOS 27.3 arm64，Electron 44.9.3，1440 × 1024，DPR 2。使用独立临时�
 
 ## 复现
 
-以下从 Electron 仓库根目录执行，使用已安装依赖。先运行测试构建，最后恢复普通构建。配对测试使用本机回环地址与新的浏览器配置。
+以下从 Electron 仓库根目录执行，使用已安装依赖。配对测试使用本机回环地址与新的浏览器配置。
 
 ```sh
-node_modules/.bin/electron-vite build --mode labs-test
-node_modules/.bin/vite build --config vite.web.config.js --mode labs-test
-DSAKIKO_LAB_UI=1 DSAKIKO_LAB_REPORT=.scratch/stage-check/labs DSAKIKO_STAGE_REPORT=.scratch/stage-check WEBUI_TEST_BROWSER=msedge \
+pnpm build
+DSAKIKO_STAGE_REPORT=.scratch/stage-check WEBUI_TEST_BROWSER=msedge \
   node_modules/.bin/vitest run --config vitest.e2e.config.js \
-  tests/e2e/lab-development.test.js tests/e2e/stage-foundation.test.js tests/e2e/devices.test.js tests/e2e/host.test.js tests/e2e/storage.test.js
-node_modules/.bin/electron-vite build
-node_modules/.bin/vite build --config vite.web.config.js
-node_modules/.bin/vitest run --config vitest.e2e.config.js tests/e2e/home.test.js tests/e2e/stage-foundation.test.js
+  tests/e2e/lab-development.test.js tests/e2e/stage-foundation.test.js tests/e2e/devices.test.js tests/e2e/host.test.js tests/e2e/storage.test.js tests/e2e/home.test.js
 node_modules/.bin/vitest run --maxWorkers=2 --testTimeout=20000
 ```
 

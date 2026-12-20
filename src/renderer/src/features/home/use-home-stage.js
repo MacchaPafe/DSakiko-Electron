@@ -7,7 +7,16 @@ import { initialStageState, StageController, SubtitleProgress } from './stage-co
  * @param {object} options 业务连接、对话状态与本机播放策略。
  * @returns {object} 稳定的挂载点、展示快照和本机控制入口。
  */
-export function useHomeStage({ client, flow, state, isTheatre, revealPending, story, auto }) {
+export function useHomeStage({
+  client,
+  flow,
+  state,
+  isTheatre,
+  revealPending,
+  story,
+  mobile,
+  auto
+}) {
   const [stageState, setStageState] = useState(initialStageState)
   const [subtitles] = useState(() => new SubtitleProgress())
   const canvas = useRef(null)
@@ -32,6 +41,19 @@ export function useHomeStage({ client, flow, state, isTheatre, revealPending, st
     if (!stageTarget) return
     if (stage.current)
       stage.current.player.suppressScript = isTheatre && flow.liveTheatre !== stageTarget
+    // 离线阅读时切换为真实订阅，只更新实时锚点，不重置正在回放的句子。
+    const current = stage.current
+    if (
+      platformHost().offline &&
+      stageTarget.chatId &&
+      current?.chatId === stageTarget.chatId &&
+      current.player.mode === 'replay' &&
+      sequenceId &&
+      current.player.sequenceId !== sequenceId
+    ) {
+      current.player.follow(sequenceId, true)
+      return
+    }
     void stage.current?.select(
       stageTarget.characterId,
       stageTarget.chatId,
@@ -52,6 +74,9 @@ export function useHomeStage({ client, flow, state, isTheatre, revealPending, st
     stage.current?.player.setReplayAuto(!story || stageState.replayingLine || auto)
   }, [story, auto, stageState.replayingLine])
 
+  useEffect(() => {
+    stage.current?.player.readStory(mobile && story, state.snapshot)
+  }, [mobile, story, state.snapshot, sequenceId])
   useEffect(() => {
     if (story) return platformHost().enterStoryDisplay?.()
   }, [story])

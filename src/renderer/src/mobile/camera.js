@@ -1,13 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { optionalPlatform } from '../host/platform.js'
+import { bindStageGestures } from './stage-gestures.js'
 import { mobileFrame } from './geometry.js'
 import { StageLayouts } from '../performance/stage-layout.js'
 
 // 不将手机缩放写进桌面镜头或对话存档。只在松手和离开时保存。
-function readLayouts(preference) {
+function readLayouts(store, preference) {
   const layouts = new StageLayouts()
   try {
-    const entries = JSON.parse(optionalPlatform()?.preferences.device.getItem(preference) ?? '[]')
+    const entries = JSON.parse(store?.getItem(preference) ?? '[]')
     for (const [key, value] of entries.slice(-48)) {
       if (
         typeof key === 'string' &&
@@ -27,80 +28,39 @@ export function useMobileCamera(stage, active, speaker, dual, story) {
   useEffect(() => {
     if (!active) return
     const controller = stage.current
-    const element = controller.element
-    // 沿用旧键保存普通构图，剧情首次使用独立默认值。旋转或键盘改变尺寸不会切换偏好。
-    const preference = story ? 'mobile.storyCamera' : 'mobile.camera'
-    const layouts = readLayouts(preference)
-    const actor = controller.actors[0]
-    const original = actor.layouts
-    actor.layouts = layouts
-    function sync() {
-      if (!actor.layoutScope && actor.surface.model && actor.modelKey) {
-        actor.surface.stageLayout = actor.layouts.get(actor.modelKey, actor.surface.adapter.version)
-      }
+    // 普通舞台和剧情采用不同键。键盘改变视口时仍使用同一套本机构图。
+    const preferences = optionalPlatform()?.preferences
+    // 剧场 ID 只在所属电脑内唯一。backend 是按电脑隔离的本机存储，绝不下发站位。
+    const store = dual ? preferences?.backend : preferences?.device
+    let preference = story ? 'mobile.storyCamera' : 'mobile.camera'
+    if (dual) preference = story ? 'mobile.theatreStoryCamera' : 'mobile.theatreCamera'
+    const layouts = readLayouts(store, preference)
+    const actors = [...controller.actors]
+    for (const actor of actors) {
+      actor.mobileLayouts = layouts
+      actor.restoreLayout()
     }
-    sync()
+    controller.publishActors()
     function save() {
       try {
-        optionalPlatform()?.preferences.device.setItem(
-          preference,
-          JSON.stringify([...layouts.values].slice(-48))
-        )
+        store?.setItem(preference, JSON.stringify([...layouts.values].slice(-48)))
       } catch {
         /* 本机空间不足时仅保留当前会话。 */
       }
     }
-    const points = new Map()
-    let pinch
-    function distance() {
-      const [a, b] = points.values()
-      return Math.hypot(a.x - b.x, a.y - b.y)
-    }
-    function start(event) {
-      if (controller.dual || event.pointerType !== 'touch' || !actor.surface.model) return
-      points.set(event.pointerId, { x: event.clientX, y: event.clientY })
-      if (points.size < 2) return
-      controller.drag = null
-      element.setPointerCapture(event.pointerId)
-      pinch = { distance: Math.max(1, distance()), layout: actor.layout(), model: actor.modelKey }
-      event.stopImmediatePropagation()
-    }
-    function move(event) {
-      if (!points.has(event.pointerId)) return
-      points.set(event.pointerId, { x: event.clientX, y: event.clientY })
-      if (points.size === 2 && pinch?.model === actor.modelKey && pinch) {
-        actor.applyLayout({
-          ...pinch.layout,
-          scale: (pinch.layout.scale * distance()) / pinch.distance
-        })
-      }
-    }
-    function end(event) {
-      points.delete(event.pointerId)
-      if (points.size < 2) pinch = null
-      save()
-    }
-    function saveToolbar(event) {
-      if (event.target.closest('.stage-toolbar')) save()
-    }
-    const parent = element.parentElement
-    parent.addEventListener('click', saveToolbar)
-    element.addEventListener('pointerdown', start, true)
-    element.addEventListener('pointermove', move)
-    element.addEventListener('lostpointercapture', end)
+    const unbind = bindStageGestures(controller, save)
     window.addEventListener('pagehide', save)
     return () => {
-      parent.removeEventListener('click', saveToolbar)
-      element.removeEventListener('pointerdown', start, true)
-      element.removeEventListener('pointermove', move)
-      element.removeEventListener('lostpointercapture', end)
+      unbind()
       window.removeEventListener('pagehide', save)
       save()
       controller.drag = null
-      actor.layouts = original
-      if (!controller.closed) sync()
+      for (const actor of actors) {
+        actor.mobileLayouts = null
+        actor.restoreLayout()
+      }
     }
-  }, [active, stage, story])
+  }, [active, stage, story, dual])
   useEffect(() => {
     if (!active) return
     const controller = stage.current

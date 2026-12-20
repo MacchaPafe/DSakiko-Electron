@@ -1,7 +1,7 @@
 import { randomUuid } from '../../host/random.js'
 /**
  * @typedef {import('../../../../shared/contracts/setup.js').SetupSnapshot} SetupSnapshot
- * @typedef {{id: string, name: string, ready: boolean, available: boolean, sizeKnown: boolean, downloadBytes: number, accelerator?: 'cpu'|'cuda', requiresSelection?: string|null, unavailableReason: string|null}} ResourceOption
+ * @typedef {{id: string, name: string, ready: boolean, available: boolean, sizeKnown: boolean, downloadBytes: number, appleSilicon?: boolean, accelerator?: 'cpu'|'cuda', requiresSelection?: string|null, unavailableReason: string|null}} ResourceOption
  * @typedef {{groups: Array<{id: string, options: ResourceOption[]}>, selectionDownloadBytes: number|null, accelerator?: 'cpu'|'cuda', refreshProblem?: import('../../../../shared/contracts/common.js').Problem}} ResourceCatalog
  * @typedef {object} SetupFlowState
  * @property {'loading'|'welcome'|'legacy'|'import'|'resources'|'download'|'home'|'error'} view 当前页面；快速开始返回前需确认后端撤回准备身份。
@@ -281,10 +281,22 @@ export class SetupFlow {
     const selection = new Set(this.state.selection)
     if (selection.has(id)) {
       selection.delete(id)
-      for (const item of options) if (item.requiresSelection === id) selection.delete(item.id)
+      const removed = new Set([id])
+      for (const key of removed)
+        for (const item of options) {
+          if (item.requiresSelection === key) {
+            removed.add(item.id)
+            selection.delete(item.id)
+          }
+        }
     } else {
-      if (option.requiresSelection) selection.add(option.requiresSelection)
-      selection.add(id)
+      const chain = []
+      let current = option
+      while (current && !chain.includes(current.id)) {
+        chain.push(current.id)
+        current = options.find((item) => item.id === current.requiresSelection)
+      }
+      for (const key of chain.reverse()) selection.add(key)
     }
     this.planRequest = null
     this.update({ selection: [...selection], problem: null })
@@ -388,7 +400,7 @@ export class SetupFlow {
   }
 
   /**
-   * @param {string} selection 设置页选中的资源。
+   * @param {string|string[]} selection 设置页选中的资源。
    * @param {import('../../../../shared/contracts/setup.js').VoiceUpdateSelection|undefined} voiceUpdate 已核对的推荐语音改动。
    * @param {'cpu'|'cuda'} [accelerator] 用户已核对下载量的推理设备。
    * @returns {Promise<void>} 安装任务在页面关闭后仍继续。
@@ -408,7 +420,7 @@ export class SetupFlow {
         (await this.client.setup.createPlan({
           kind: 'download',
           managed: true,
-          selection: [selection],
+          selection: Array.isArray(selection) ? selection : [selection],
           accelerator,
           voiceUpdate
         }))

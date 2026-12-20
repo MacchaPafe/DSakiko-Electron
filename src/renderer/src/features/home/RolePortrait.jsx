@@ -76,6 +76,13 @@ async function drain() {
       })
       const task = tasks.shift()
       if (!task || task.signal.aborted) continue
+      if (document.documentElement.hasAttribute('data-mobile')) {
+        const sidebar = document.querySelector('.home-sidebar')
+        const flight =
+          sidebar?.getAnimations().filter((a) => a.transitionProperty === 'transform') ?? []
+        if (flight.length) await Promise.allSettled(flight.map((a) => a.finished))
+        if (task.signal.aborted) continue
+      }
       // 同一时间至多一个临时实例。模型缺失、离线或缓存配额不足都允许继续使用头像。
       try {
         await readPortrait(task)
@@ -142,28 +149,34 @@ export function RolePortrait({ role, client, renderPortrait, retry }) {
         if (!signal.aborted) await portraitCache().remove(digest)
       }
     }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) {
-        controller?.abort()
-        controller = null
-        return
-      }
-      if (controller) return
-      controller = new AbortController()
-      const { signal } = controller
-      const task = {
-        renderPortrait,
-        client,
-        role,
-        signal,
-        current: () => current.current?.digest,
-        clear,
-        show: (blob, digest) => show(blob, digest, signal)
-      }
-      if (entry.target.closest('[aria-current]')) tasks.unshift(task)
-      else tasks.push(task)
-      void drain()
-    })
+    // 隐藏的抽屉在视口外。以导航滚动区为根，空闲时提前准备首屏，避免首次展开才建立 WebGL 实例。
+    const mobile = document.documentElement.hasAttribute('data-mobile')
+    const root = mobile ? container.current.closest('.home-navigation') : null
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) {
+          controller?.abort()
+          controller = null
+          return
+        }
+        if (controller) return
+        controller = new AbortController()
+        const { signal } = controller
+        const task = {
+          renderPortrait,
+          client,
+          role,
+          signal,
+          current: () => current.current?.digest,
+          clear,
+          show: (blob, digest) => show(blob, digest, signal)
+        }
+        if (entry.target.closest('[aria-current]')) tasks.unshift(task)
+        else tasks.push(task)
+        void drain()
+      },
+      { root, rootMargin: root ? '64px 0px' : '0px' }
+    )
     observer.observe(container.current)
     return () => {
       observer.disconnect()

@@ -15,57 +15,101 @@ export function authenticationMessage({ serverId, deviceId, challenge }) {
   return JSON.stringify(['dsakiko/session/v2', serverId, deviceId, challenge])
 }
 
-/**
- * 浏览器直接打开网页，原生客户端只解析本地二维码，核验指纹后再连接同一主机的 TLS 端口。
- * @param {{webOrigin:string,endpoint:string,serverId:string,fingerprint:string,invitation:string,expiresAt:number}} invite 两个已绑定的入口。
- * @returns {string} 邀请机密只放在片段中。
- */
-export function deviceLink({ webOrigin, endpoint, serverId, fingerprint, invitation, expiresAt }) {
+/** @typedef {{serverId:string,invitation:string,expiresAt:number,endpoint:string,fingerprint?:string}} DeviceInvite 单入口邀请，只有原生端携带公钥指纹。 */
+
+/** @param {DeviceInvite} invite 实际监听的入口。 @returns {string} 密钥材料只放入片段，不随 HTTP 请求发送。 */
+export function deviceLink({ endpoint, serverId, fingerprint, invitation, expiresAt }) {
   const target = new globalThis.URL(endpoint)
-  const web = new globalThis.URL(webOrigin)
+  const native = target.protocol === 'https:'
   if (
-    target.protocol !== 'https:' ||
+    (!native && target.protocol !== 'http:') ||
     target.origin !== endpoint ||
-    web.origin !== webOrigin ||
-    web.protocol !== 'http:' ||
-    !web.port ||
     !target.port ||
-    web.hostname !== target.hostname ||
-    web.port === target.port
+    (native && !fingerprint)
   )
     throw new Error('连接地址无效。')
-  return (
-    webOrigin +
-    '/connect#' +
-    ['v2', serverId, fingerprint, invitation, expiresAt, target.port].join('.')
-  )
+  const fields = [native ? 'native2' : 'web2', serverId, invitation, expiresAt]
+  if (native) fields.push(fingerprint)
+  return endpoint + '/connect#' + fields.join('.')
 }
 
 /**
- * @param {string} text 桌面生成的完整邀请。
- * @returns {{version:number,webOrigin:string,endpoint:string,serverId:string,fingerprint:string,invitation:string,expiresAt:number}} 端口不能改变 TLS 对端主机。
+ * @param {DeviceInvite} web 网页邀请。
+ * @param {DeviceInvite} native 同机的原生邀请。
+ * @returns {string} 两个入口各自签名，手机只从链接读取同一主机的 TLS 端口。
  */
-export function parseDeviceLink(text) {
-  const invalid = () => new Error('连接链接无效，请重新复制。')
+export function sharedDeviceLink(web, native) {
+  const target = new globalThis.URL(web.endpoint)
+  const phone = new globalThis.URL(native.endpoint)
+  if (
+    target.protocol !== 'http:' ||
+    phone.protocol !== 'https:' ||
+    target.origin !== web.endpoint ||
+    phone.origin !== native.endpoint ||
+    target.hostname !== phone.hostname ||
+    Number(target.port) < 1024 ||
+    Number(phone.port) < 1024 ||
+    phone.port === target.port ||
+    web.serverId !== native.serverId ||
+    web.expiresAt !== native.expiresAt ||
+    !native.fingerprint ||
+    web.invitation === native.invitation
+  )
+    throw new Error('连接地址无效。')
+  const fields = [
+    'pair3',
+    web.serverId,
+    web.invitation,
+    web.expiresAt,
+    phone.port,
+    native.invitation,
+    native.fingerprint
+  ]
+  return web.endpoint + '/connect#' + fields.join('.')
+}
+
+/**
+ * @param {string} text 完整链接。
+ * @param {'web'|'native'} [preferred] 共用二维码的读取方。返回值只包含该端需要的凭据。
+ * @returns {DeviceInvite & {version:number,kind:'native'|'web'}} 单入口邀请不能通过改变协议互换。
+ */
+export function parseDeviceLink(text, preferred = 'web') {
   try {
     const url = new globalThis.URL(text)
-    const match = /^#v2\.([a-f0-9-]{36})\.([\w-]{43})\.([\w-]{43})\.(\d{1,15})\.(\d{1,5})$/.exec(
-      url.hash
-    )
-    if (!match || !url.hostname) throw invalid()
-    const [, serverId, fingerprint, invitation, expires, tlsPort] = match
-    const invite = {
-      version: 2,
-      webOrigin: url.origin,
-      endpoint: 'https://' + url.hostname + ':' + tlsPort,
-      serverId,
-      fingerprint,
-      invitation,
-      expiresAt: Number(expires)
+    const shared =
+      /^#pair3\.([a-f0-9-]{36})\.([\w-]{43})\.(\d{1,15})\.(\d{4,5})\.([\w-]{43})\.([\w-]{43})$/.exec(
+        url.hash
+      )
+    if (shared) {
+      const [, serverId, invitation, expires, port, secret, fingerprint] = shared
+      const info = { serverId, expiresAt: Number(expires), version: 3 }
+      const web = { ...info, kind: 'web', endpoint: url.origin, invitation }
+      const native = {
+        ...info,
+        kind: 'native',
+        endpoint: 'https://' + url.hostname + ':' + port,
+        invitation: secret,
+        fingerprint
+      }
+      if (sharedDeviceLink(web, native) === text) return preferred === 'native' ? native : web
     }
-    if (deviceLink(invite) !== text) throw invalid()
-    return invite
+    const match =
+      /^#(native|web)2\.([a-f0-9-]{36})\.([\w-]{43})\.(\d{1,15})(?:\.([\w-]{43}))?$/.exec(url.hash)
+    if (match) {
+      const [, kind, serverId, invitation, expires, fingerprint] = match
+      const invite = {
+        version: 2,
+        kind,
+        serverId,
+        endpoint: url.origin,
+        invitation,
+        expiresAt: Number(expires),
+        ...(fingerprint && { fingerprint })
+      }
+      if (deviceLink(invite) === text) return invite
+    }
   } catch {
-    throw invalid()
+    // 统一隐藏错误中的原始链接。
   }
+  throw new Error('连接链接无效，请重新复制。')
 }

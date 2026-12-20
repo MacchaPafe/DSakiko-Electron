@@ -136,9 +136,12 @@ html[data-mobile] .history-handle.reminder-handle {
   height: 44px;
   transform: none;
 }
+html[data-mobile] .home-canvas.two-actors {
+  touch-action: none;
+}
 html[data-mobile] .home-page:not([data-story]) .home-canvas {
   transform-origin: 50% 0;
-  transform: scale(var(--camera-scale, 1));
+  transform: translate3d(0, 0, 0) scale(var(--camera-scale, 1));
   touch-action: none;
 }
 html[data-mobile] .home-page:not([data-story]) .home-bottom {
@@ -190,8 +193,12 @@ html[data-mobile] .mobile-grip {
   height: 44px;
   width: clamp(48px, calc(100% - 274px), 176px);
   left: 50%;
-  transform: translateX(-50%);
-  top: max(var(--bar-t), calc(100% - var(--sheet-height)));
+  top: 100%;
+  transform: translate3d(
+    -50%,
+    max(var(--bar-t) - var(--mobile-height), -1 * var(--sheet-height)),
+    0
+  );
   z-index: 6;
   display: grid;
   place-items: center;
@@ -511,7 +518,7 @@ html[data-mobile] .home-page[data-story] .home-stage {
 }
 html[data-mobile] .home-page[data-story] .stage-scrim {
   min-height: 0;
-  height: 44%;
+  height: 55%;
   background: linear-gradient(transparent, #211e344d 33%, #191629a6 74%, #171426b8);
 }
 html[data-mobile] .home-page[data-story] .home-bottom {
@@ -529,7 +536,7 @@ html[data-mobile] .story-line {
   padding: 0 0 4px;
 }
 html[data-mobile] .mobile-story-body {
-  max-height: clamp(66px, var(--mobile-height) * 0.24, 155px);
+  max-height: clamp(88px, var(--mobile-height) * 0.36, 210px);
   overflow-y: auto;
   scrollbar-width: thin;
   overscroll-behavior: contain;
@@ -634,8 +641,8 @@ html[data-mobile] .story-summary button {
   height: 44px;
 }
 html[data-mobile][data-keyboard] .home-page[data-story][data-writing] .home-bottom {
-  bottom: 4px;
-  max-height: calc(100% - 8px);
+  bottom: calc(4px + var(--ime-overlay, 0px));
+  max-height: calc(100% - 8px - var(--ime-overlay, 0px));
   width: calc(100% - 2 * var(--story-edge));
 }
 html[data-mobile][data-keyboard] [data-writing] .home-composer-group {
@@ -643,10 +650,10 @@ html[data-mobile][data-keyboard] [data-writing] .home-composer-group {
   max-height: none;
 }
 html[data-mobile][data-keyboard] [data-writing] .home-composer textarea {
-  max-height: clamp(44px, var(--mobile-height) - 64px, 96px);
+  max-height: clamp(44px, var(--mobile-height) - var(--ime-overlay, 0px) - 64px, 96px);
 }
 html[data-mobile][data-keyboard] [data-writing] .home-composer[data-mobile-tools] textarea {
-  max-height: clamp(44px, var(--mobile-height) - 108px, 96px);
+  max-height: clamp(44px, var(--mobile-height) - var(--ime-overlay, 0px) - 108px, 96px);
 }
 html[data-mobile][data-keyboard] [data-writing] .story-rail,
 html[data-mobile][data-keyboard]
@@ -684,9 +691,13 @@ html[data-mobile] .home-page[data-story] .story-rail {
   background: none;
   max-height: calc(100% - var(--story-rail-top) - var(--base-b));
 }
+/* 小剧场多一项剧场设定。先收紧按钮内边距，极矮视口仍可滚动。 */
 html[data-mobile] .story-rail .story-strip button {
-  min-height: 44px;
-  padding: 3px 1px;
+  flex: 0 1 44px;
+  min-height: 38px;
+  padding: 1px;
+  line-height: 1.2;
+  gap: 1px;
 }
 html[data-mobile]
   .story-rail
@@ -779,5 +790,41 @@ html[data-mobile] .home-page[data-story] .home-stage .stage-toolbar {
     width: auto;
     max-width: calc(100% - 178px);
     max-height: 52px;
+  }
+}
+
+html[data-mobile] .mobile-stage-tools {
+  display: grid;
+  place-items: center;
+}
+html[data-mobile] .mobile-stage-tools[aria-expanded='true'] {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+html[data-mobile]
+  .home-page:not([data-story])
+  .home-composer[data-mobile-tools]
+  :is(.home-model-picker, .home-model-configure) {
+  max-width: min(37vw, 150px);
+  align-self: center;
+  height: 44px;
+  display: flex;
+  align-items: center;
+}
+html[data-mobile] .home-page:not([data-story]) .home-model-picker .field-input {
+  border-radius: 11px;
+  font-size: 14px;
+  min-height: 34px;
+  height: 34px;
+  padding-block: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile] .home-sidebar .role-frame {
+    animation: portrait-ready 180ms ease-out;
+  }
+}
+@keyframes portrait-ready {
+  from {
+    opacity: 0.3;
   }
 }

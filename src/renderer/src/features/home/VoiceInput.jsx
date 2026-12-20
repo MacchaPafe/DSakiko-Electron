@@ -92,6 +92,20 @@ export function VoiceInput({
     [client]
   )
 
+  useEffect(() => {
+    if (!platformHost().computer) return
+    return platformHost().lifecycle.subscribe(({ visible }) => {
+      const operation = active.current
+      if (visible || !operation || operation.requested) return
+      if (operation.recorder) releaseRecorder(operation)
+      else if (!operation.stream) {
+        active.current = null
+        operation.abort.abort()
+        setStatus('idle')
+      }
+    })
+  }, [])
+
   function finish(operation, error) {
     if (active.current !== operation) return
     active.current = null
@@ -193,7 +207,7 @@ export function VoiceInput({
   if (status === 'transcribing') label = '正在识别'
   const processing = status === 'starting' || status === 'transcribing'
   return (
-    <div className="home-voice-input">
+    <div className="home-voice-input" data-keep-window={status !== 'idle' || undefined}>
       {problem && (
         <span className="home-voice-problem" role="alert">
           {problem}

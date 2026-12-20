@@ -53,7 +53,8 @@ export function useMobileBack(enabled, dismiss, sheet) {
       event.preventDefault()
       close()
     }
-    if (window.CloseWatcher && !fallback) arm()
+    if (window.CloseWatcher && !fallback && !document.documentElement.hasAttribute('data-android'))
+      arm()
     else window.addEventListener('keydown', key)
     return () => {
       watcher?.destroy()

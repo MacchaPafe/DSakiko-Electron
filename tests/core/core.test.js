@@ -1015,7 +1015,7 @@ test('小剧场首句就绪即进入演出，纯动作台词无声，后续合�
     title: '排练',
     mode: 'scripted-dialogue',
     characterIds: ['sakiko', 'tomori'],
-    settings: { speech: { enabled: true, speed: 1.2, sentencePauseMs: 300 } }
+    settings: { speech: { enabled: true, speed: 1.2, v5Speed: 1.15, sentencePauseMs: 300 } }
   })
   const gates = [Promise.withResolvers(), Promise.withResolvers()]
   backend.characters.resolveVoice = async () => ({ voice: {} })
@@ -1030,7 +1030,7 @@ test('小剧场首句就绪即进入演出，纯动作台词无声，后续合�
       ['我在', '我想说（等一下'].sort()
     )
     for (const [request] of submit.mock.calls)
-      expect(request).toMatchObject({ speed: 0.88, sentencePauseMs: 500 })
+      expect(request).toMatchObject({ speed: 0.88, v5Speed: 1, sentencePauseMs: 500 })
     gates[0].resolve({ status: 'cancelled' })
     await until(async () => (await phase()) === 'presentation')
     const snapshot = await chats.getSnapshot(id)
@@ -1645,10 +1645,44 @@ test('删除已成功创建的首轮后，迟到的同一业务请求不能重�
       { text: '消息', attachments: [] },
       { requestId: 'first-delete' }
     )
+  expect(await api.getSubmissionReceipt(null, 'first-delete')).toMatchObject({ status: 'absent' })
   const { chatId } = await create()
   await until(async () => (await api.getSnapshot(chatId)).admission.canGenerate)
+  const proof = fingerprint({
+    chatOptions: { title: '迟到测试', characterIds: ['sakiko'], mode: 'single-character' },
+    submission: { text: '消息', attachments: [] },
+    options: { requestId: 'first-delete' }
+  })
+  expect(await api.getSubmissionReceipt(null, 'first-delete', proof)).toMatchObject({
+    status: 'accepted'
+  })
+  expect(await api.getSubmissionReceipt(null, 'first-delete', 'bad')).toEqual({ status: 'unknown' })
   const snapshot = await api.getSnapshot(chatId)
+  expect(await api.getSubmissionReceipt(null, 'first-delete')).toMatchObject({
+    status: 'accepted',
+    chatId
+  })
+  expect(await api.getOfflineIndex()).toMatchObject({ complete: true })
+  const history = await api.getOfflineHistory(chatId)
+  expect(history.rows[0]).toMatchObject({ text: '消息' })
+  expect(history.hash).toBe(snapshot.history.hash)
+  expect(history).not.toHaveProperty('meta')
+  const offline = await api.getOfflineHistory(chatId, { replay: true })
+  expect(offline.stage.slots[0].id).toBe('sakiko')
+  const refresh = await api.getOfflineHistory(chatId, {
+    replay: true,
+    rowsVersion: offline.rowsVersion
+  })
+  expect(refresh.rows).toBeUndefined()
+  expect(refresh.replays[0].guides[0]).not.toHaveProperty('text')
+  expect(refresh.replays[0].guides[0].lineRef).toEqual(offline.replays[0].guides[0].lineRef)
+  expect(offline.replays[0].guides[0].lineRef.lineId).toBe(offline.rows[1].id)
+  expect(JSON.stringify(offline)).not.toMatch(/requestFingerprint|runtimeControls|providerOptions/)
   await api.deleteChat(chatId, snapshot.chat.revision)
+  expect(await api.getSubmissionReceipt(null, 'first-delete')).toMatchObject({
+    status: 'removed',
+    chatId
+  })
   await expect(create()).rejects.toHaveProperty('problem.code', 'chat_deleted')
   expect((await api.listChats()).some((item) => item.id === chatId)).toBe(false)
   expect(agent.run).toHaveBeenCalledTimes(1)
@@ -1683,6 +1717,15 @@ test('回溯后仅保留受理摘要，编辑和重生成不混用业务身份�
     material: expect.any(String),
     turnId: first
   })
+  expect(await api.getSubmissionReceipt(chatId, 'first')).toMatchObject({
+    status: 'removed',
+    turnId: first
+  })
+  expect(await api.getSubmissionReceipt(chatId, 'edit')).toMatchObject({
+    status: 'removed',
+    turnId: second
+  })
+  expect((await api.getOfflineHistory(chatId)).rows).toEqual([])
   expect(receipts.edit).toEqual({
     kind: 'editAndRecreateTurn',
     material: expect.any(String),
@@ -1733,4 +1776,140 @@ test('旧版回执精简后仍能按原始提交识别编辑，已复制到工�
   expect(acceptedTurn(chat, 'old', 'recreateTurn', replacementMaterial('source', options))).toBe(
     'result'
   )
+})
+
+test('声线和语气随台词进入历史、重配音和归档，旧台词仍按情绪回退', async () => {
+  const { backend, chatId, agent } = await fixture(async (request, observer) => {
+    const result = response(request.turnId)
+    Object.assign(result.appendParts[0].lines[0], {
+      emotion: 'like',
+      delivery: 'comforting',
+      voiceStyle: 'soft'
+    })
+    await observer.onResponse(result)
+    return { status: 'completed', usage: null }
+  })
+  const { characters, conversations, speech } = backend
+  const role = await characters.get('sakiko')
+  const asset = async (name, purpose = 'audio') =>
+    (
+      await backend.assets.importAsset(
+        {
+          kind: 'bytes',
+          name,
+          mediaType: purpose === 'audio' ? 'audio/wav' : 'application/octet-stream',
+          bytes: Buffer.from(name)
+        },
+        'test-source',
+        purpose
+      )
+    ).asset
+  const reference = async (text) => ({ audio: await asset(text + '.wav'), text, language: 'ja' })
+  const voice = {
+    gptWeights: await asset('a.ckpt', 'model'),
+    sovitsWeights: await asset('b.pth', 'model'),
+    defaultReference: await reference('默认'),
+    emotions: { like: await reference('喜欢') },
+    deliveries: { comforting: await reference('安抚') },
+    voiceStyles: {
+      soft: {
+        name: '轻柔',
+        description: '气氛柔和时使用',
+        defaultReference: await reference('轻柔默认'),
+        deliveries: { comforting: await reference('轻柔安抚') }
+      }
+    }
+  }
+  role.forms[0].voice = voice
+  await characters.save(role)
+  expect(await characters.resolveVoice({ voice }, 'like', 'comforting')).toMatchObject({
+    selected: 'delivery',
+    voice: { referenceAudio: voice.deliveries.comforting.audio, referenceText: '安抚' }
+  })
+  for (const style of ['missing', '__proto__', 'constructor', undefined])
+    expect((await characters.resolveVoice({ voice }, 'like', 'comforting', style)).selected).toBe(
+      'delivery'
+    )
+  expect(await characters.resolveVoice({ voice }, 'like', 'upbeat', 'soft')).toMatchObject({
+    selected: 'styleDefault',
+    voice: { referenceText: '轻柔默认' }
+  })
+  for (const mode of [undefined, 'quiet', '__proto__'])
+    expect((await characters.resolveVoice({ voice }, 'like', mode)).selected).toBe('emotion')
+  expect((await characters.resolveVoice({ voice }, 'fear', 'quiet')).selected).toBe('default')
+  await conversations.createTurn(
+    chatId,
+    { text: 'hi', attachments: [] },
+    { requestId: 'with-delivery' }
+  )
+  await until(async () => !(await conversations.getSnapshot(chatId)).activeTurnId)
+  const snap = await conversations.getSnapshot(chatId)
+  const ref = snap.presentation.lines[0].line
+  const line = conversations.locate(snap.chat, ref)
+  expect(line.delivery).toBe('comforting')
+  expect(line.voiceStyle).toBe('soft')
+  expect(agent.run.mock.calls[0][0].characters[0].voiceStyles).toEqual([
+    { id: 'soft', name: '轻柔', description: '气氛柔和时使用' }
+  ])
+  const archive = await conversations.exportChats([chatId])
+  const imported = await conversations.importChats(archive)
+  const restored = (await backend.store.load(imported.chatIds[0])).chat
+  expect(restored.turns[0].messages.at(-1).parts[0].lines[0]).toMatchObject({
+    delivery: 'comforting',
+    voiceStyle: 'soft'
+  })
+  speech.submit = vi.fn(async () => 'retry')
+  speech.waitForResult = async () => ({
+    status: 'succeeded',
+    audio: { asset: voice.defaultReference.audio, durationMs: 25 }
+  })
+  await backend.settings.update({ speech: { speed: 0.85, v5Speed: 1.05 } })
+  await conversations.regenerateAudio(chatId, ref)
+  await until(() => speech.submit.mock.calls.length === 1)
+  expect(speech.submit.mock.calls[0][0]).toMatchObject({
+    speed: 0.85,
+    v5Speed: 1.05,
+    voice: { referenceText: '轻柔安抚' }
+  })
+  await until(async () => !(await conversations.getSnapshot(chatId)).synthesizingLines.length)
+})
+
+test('旧单人存档逐轮迁移，保留姓名，解除模型引用且再次迁移不改版本', async () => {
+  const { backend, chatId, directory } = await fixture()
+  const { store, assets, characters } = backend
+  const root = path.join(directory, 'former')
+  await mkdir(root)
+  await writeFile(path.join(root, 'old.model3.json'), '{}')
+  const old = await assets.using({}, async (owner) => {
+    const { asset } = await assets.importAsset(
+      { kind: 'local-directory', path: root, entry: 'old.model3.json' },
+      owner,
+      'live2d'
+    )
+    const { chat } = await store.load(chatId)
+    chat.turns.push({
+      id: 'old-turn',
+      meta: {
+        replayScene: {
+          background: null,
+          slots: [{ id: 'sakiko', displayName: '过去的姓名', presentation: { model: asset } }]
+        }
+      },
+      messages: []
+    })
+    await store.save(chat)
+    return asset
+  })
+  const owner = 'chat:' + chatId
+  expect((await assets.state()).owners[owner]).toContain(old.id)
+  await store.migrateReplayScenes(characters)
+  const { chat } = await store.load(chatId)
+  expect(chat.turns[0].meta.replayScene).toEqual({
+    version: 2,
+    slots: [{ id: 'sakiko', displayName: '过去的姓名' }]
+  })
+  expect((await assets.state()).owners[owner] ?? []).not.toContain(old.id)
+  expect((await assets.state()).assets[old.id]).toBeUndefined()
+  await store.migrateReplayScenes(characters)
+  expect((await store.load(chatId)).chat.revision).toBe(chat.revision)
 })

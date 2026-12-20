@@ -24,4 +24,4 @@
 
 参见[资源生命周期](../../docs/data-directories-and-resources.md#引用生命周期与聊天版本清理)。
 
-可选的设备入口由 [device-service.js](device-service.js) 管理，默认关闭。网页同源 HTTP / WS 和原生 HTTPS / WSS 由 [device-listeners.js](device-listeners.js) 成组启动。桌面管理、签名编码、认证与撤销规则见[连接设备和访问会话](../../docs/device-pairing.md)。
+可选的设备入口由 [device-service.js](device-service.js) 管理，默认关闭。网页同源 HTTP / WS 和原生 HTTPS / WSS 由 [device-listeners.js](device-listeners.js) 独立启停，原生网卡变化时同步更新 mDNS。桌面管理、签名编码、认证与撤销规则见[连接设备和访问会话](../../docs/device-pairing.md)。

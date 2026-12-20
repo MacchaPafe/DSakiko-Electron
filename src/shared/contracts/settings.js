@@ -38,7 +38,8 @@
 /**
  * @typedef {object} SpeechOptions
  * @property {boolean} [enabled] Turn 开始时固定，只控制本轮自动合成。
- * @property {number} [speed] 全局朗读语速，轮次保留实际倍率；历史对话中的局部值不再生效。
+ * @property {number} [speed] 除 V5 Turbo 外的全局朗读语速。
+ * @property {number} [v5Speed] V5 Turbo 全局朗读语速。两档语速在轮次开始时固定。
  * @property {number} [sentencePauseMs] 全局合成片段停顿，轮次保留实际毫秒数。
  * @property {SpeechSampling} [sampling] 整组覆盖，新任务固定使用。
  */
@@ -92,7 +93,7 @@
 /**
  * @typedef {object} GptSovitsStartupSettings
  * @property {import('./speech-resources.js').GptSovitsResourceManifest} resources 按用途组织的基础资源引用。
- * @property {'cpu' | 'cuda' | 'mps'} device 推理设备，下次进程启动生效。
+ * @property {'auto' | 'cpu' | 'cuda' | 'mps'} device 自动模式只为 V5 Turbo 尝试 MPS，空闲后下次加载生效。
  * @property {'float32' | 'float16'} precision 仅 CUDA 可选 float16；CPU 和 MPS 使用 float32。
  * @property {string} architecture 模型结构配置，不能运行中切换。
  */
@@ -118,6 +119,8 @@
  * @property {number} revision 原子保存版本，新配置为 0。
  * @property {BuiltinToolSettings} tools 内置工具的全局配置。
  * @property {GenerationOptions} generation 生成默认值；执行前校验必需值完整，不猜连接。
+ * @property {import('../japanese-readings.js').ReadingRule[]} japaneseReadings 本地日语读音和称呼覆盖。
+ * @property {string[]} v5TurboCharacters 使用共享声学模型的本地角色。
  * @property {SpeechOptions} speech 语音默认值。
  * @property {SpeechStartupSettings} speechStartup 语音服务配置。驻留预算可即时调整。
  * @property {import('./presentation.js').BgmSettings} bgm 曲目、开关及循环的全局持久偏好；音量由客户端保存，播放位置和错误是运行态。
@@ -137,6 +140,8 @@
  * @typedef {object} SettingsUpdate
  * @property {Partial<GlobalSettings['application']>} [application] 要修改的桌面应用设置。
  * @property {GenerationUpdate} [generation] 要修改的模型生成参数。
+ * @property {import('../japanese-readings.js').ReadingRule[]} [japaneseReadings] 本地日语读音和称呼覆盖。
+ * @property {string[]} [v5TurboCharacters] 使用共享声学模型的本地角色。
  * @property {Partial<SpeechOptions>} [speech] 要修改的语音合成参数。
  * @property {Partial<SpeechStartupSettings>} [speechStartup] 要修改的语音服务配置。设备、精度和推理并发在下次启动时生效。
  * @property {Partial<GlobalSettings['bgm']>} [bgm] 要修改的背景音乐设置。

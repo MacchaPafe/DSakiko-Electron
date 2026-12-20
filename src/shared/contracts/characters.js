@@ -8,10 +8,20 @@
  */
 
 /**
+ * @typedef {object} VoiceStyle
+ * @property {string} name 声线显示名称。
+ * @property {string} description 模型选择该声线的场景说明。
+ * @property {VoiceReference} defaultReference 该声线下未指定语气时使用的参考。
+ * @property {Partial<Record<keyof typeof import('../reply-voice.js').deliveryNames, VoiceReference>>} [deliveries] 声线内的语气参考。
+ */
+
+/**
  * @typedef {object} FormVoice
+ * @property {Record<string, VoiceStyle>} [voiceStyles] 当前形态可用的声线。
  * @property {import('./common.js').AssetRef} gptWeights 当前人格 GPT 权重。
  * @property {import('./common.js').AssetRef} sovitsWeights 当前人格 SoVITS 权重。
  * @property {VoiceReference | null} defaultReference 同人格默认材料。
+ * @property {Partial<Record<keyof typeof import('../reply-voice.js').deliveryNames, VoiceReference>>} [deliveries] 优先于情绪的逐语气参考录音。
  * @property {Object<string, VoiceReference>} emotions 按情绪选择材料，不隐式跨人格降级。
  */
 
@@ -83,7 +93,7 @@
 /**
  * @typedef {object} VoiceResolution
  * @property {import('./speech.js').VoiceProfile | null} voice 完整权重/音频/文本/语言，不能只返回音频路径。
- * @property {'emotion' | 'default' | 'silent'} selected 先本人格情绪、后默认、最后无声。
+ * @property {'styleDelivery' | 'styleDefault' | 'delivery' | 'emotion' | 'default' | 'silent'} selected 优先匹配声线内的语气和默认参考，再匹配形态通用材料。
  * @property {import('./common.js').Problem[]} problems 降级原因，不能静默换人格。
  */
 

@@ -64,7 +64,12 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
     let application
     try {
       application = await launchElectron({
-        args: [root, '--user-data-dir=' + join(directory, 'desktop')],
+        // 截图后 Chromium 可能恢复原屏幕倍率，和视口模拟使用相同倍率以隔离分栏动画。
+        args: [
+          root,
+          '--force-device-scale-factor=1',
+          '--user-data-dir=' + join(directory, 'desktop')
+        ],
         env
       })
       const page = await application.firstWindow()
@@ -95,7 +100,9 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       expect(
         await page.getByRole('button', { name: '从旧版本导入数据', exact: true }).isDisabled()
       ).toBe(false)
-      expect(await page.locator('canvas').count()).toBe(1)
+      // 点击星光会临时创建额外画布，这里只检查角色预览的画布。
+      const previewCanvas = page.locator('.welcome-stage canvas')
+      expect(await previewCanvas.count()).toBe(1)
 
       // 仅在测试中读取实际送入 Cubism 的值，验证追踪不是静态图片或仅有鼠标事件。
       await page.evaluate(() => {
@@ -170,7 +177,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       ]) {
         await page.getByRole('button', { name: '预览' + name, exact: true }).click()
         await page.waitForSelector(`[data-character="${id}"][data-preview-state="ready"]`)
-        expect(await page.locator('canvas').count()).toBe(1)
+        expect(await previewCanvas.count()).toBe(1)
       }
       await screen.send('Emulation.setDeviceMetricsOverride', {
         width: 1024,
@@ -226,7 +233,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       })
       expect(state).toMatchObject({ stage: 'welcome', initialized: false })
       await page.evaluate(() => {
-        window.retainedPreviewCanvas = document.querySelector('canvas')
+        window.retainedPreviewCanvas = document.querySelector('.welcome-stage canvas')
         window.retainedPreviewModel = window.previewModel
       })
       const previewRequests = []
@@ -254,7 +261,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       expect(
         await page.evaluate(
           () =>
-            document.querySelector('canvas') === window.retainedPreviewCanvas &&
+            document.querySelector('.welcome-stage canvas') === window.retainedPreviewCanvas &&
             window.previewModel === window.retainedPreviewModel
         )
       ).toBe(true)
@@ -270,9 +277,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         deviceScaleFactor: 1,
         mobile: false
       })
-      await expect
-        .poll(() => page.locator('canvas').evaluate((canvas) => canvas.clientWidth))
-        .toBe(864)
+      await expect.poll(() => previewCanvas.evaluate((canvas) => canvas.clientWidth)).toBe(864)
       await recordComposition(page)
       await page.getByRole('button', { name: '快速开始', exact: true }).click()
       await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
@@ -298,7 +303,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         mobile: false
       })
       expect(
-        await page.evaluate(() => document.querySelector('canvas') === window.retainedPreviewCanvas)
+        await previewCanvas.evaluate((canvas) => canvas === window.retainedPreviewCanvas)
       ).toBe(true)
       expect(previewRequests).toEqual([])
       const target = `${process.platform}-${process.arch}`

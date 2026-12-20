@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import io
 import json
 import multiprocessing
@@ -183,6 +184,7 @@ class ServerRuntimeTests(unittest.IsolatedAsyncioTestCase):
 class InferenceImportTests(unittest.TestCase):
     """验证训练演示的绘图模块不会由调度器导入触发。"""
 
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "调度器导入测试需要 PyTorch")
     def test_scheduler_import_does_not_import_matplotlib(self) -> None:
         """在新解释器阻止 Matplotlib 导入，实际导入学习率调度器仍应成功。"""
         vendor = Path(__file__).resolve().parents[1] / "vendor" / "gpt_sovits"

@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url'
 
 /**
  * 创建桌面主窗口；页面加载由应用入口负责。
+ * @param {import('electron').Rectangle} [bounds] 同一次运行中已释放窗口的位置。
  * @returns {BrowserWindow} 尚未加载页面的窗口。
  */
-export function createMainWindow() {
+export function createMainWindow(bounds) {
   const resourceRoot = app.isPackaged ? process.resourcesPath : app.getAppPath()
   const background = () => (nativeTheme.shouldUseDarkColors ? '#22242D' : '#FAF9F6')
   const overlay = () => ({
@@ -49,6 +50,19 @@ export function createMainWindow() {
     windowOptions.titleBarOverlay = overlay()
   }
 
+  if (
+    bounds &&
+    screen
+      .getAllDisplays()
+      .some(
+        ({ workArea: area }) =>
+          bounds.x + bounds.width > area.x + 80 &&
+          bounds.x < area.x + area.width - 80 &&
+          bounds.y >= area.y &&
+          bounds.y < area.y + area.height - 80
+      )
+  )
+    Object.assign(windowOptions, bounds)
   const window = new BrowserWindow(windowOptions)
 
   function updateTheme() {
@@ -56,25 +70,26 @@ export function createMainWindow() {
     if (process.platform !== 'darwin') window.setBackgroundColor(background())
   }
   nativeTheme.on('updated', updateTheme)
-  window.once('closed', () => nativeTheme.off('updated', updateTheme))
-  window.once('ready-to-show', function showWindow() {
-    window.show()
+  const session = window.webContents.session
+  window.once('closed', () => {
+    nativeTheme.off('updated', updateTheme)
+    // 默认会话的生命周期比窗口长，避免权限回调一直持有已经销毁的窗口。
+    session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  window.webContents.session.setPermissionRequestHandler(
-    (contents, permission, callback, details) => {
-      const mainPage =
-        contents === window.webContents &&
-        details.isMainFrame &&
-        details.requestingUrl === contents.getURL()
-      const microphone =
-        permission === 'media' &&
-        details.mediaTypes?.length === 1 &&
-        details.mediaTypes[0] === 'audio'
-      // navigator.clipboard.writeText 也经过这里，无需授予剪贴板读取权限。
-      callback(mainPage && (microphone || permission === 'clipboard-sanitized-write'))
-    }
-  )
+  session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const mainPage =
+      !window.isDestroyed() &&
+      contents === window.webContents &&
+      details.isMainFrame &&
+      details.requestingUrl === contents.getURL()
+    const microphone =
+      permission === 'media' &&
+      details.mediaTypes?.length === 1 &&
+      details.mediaTypes[0] === 'audio'
+    // navigator.clipboard.writeText 也经过这里，无需授予剪贴板读取权限。
+    callback(mainPage && (microphone || permission === 'clipboard-sanitized-write'))
+  })
   window.webContents.on('will-navigate', function preventNavigation(event) {
     event.preventDefault()
   })
