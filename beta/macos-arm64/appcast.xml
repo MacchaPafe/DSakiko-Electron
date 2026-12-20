@@ -4,6 +4,37 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>数字小祥</title>
     <item>
+      <title>0.2.0-beta.1</title>
+      <pubDate>Sun, 20 Dec 2026 13:49:40 +0000</pubDate>
+      <sparkle:version>17</sparkle:version>
+      <sparkle:shortVersionString>0.2.0-beta.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description sparkle:format="markdown">## 📱 在手机上继续你的对话
+
+- 新增 Android 客户端，支持在局域网内连接电脑，继续已有的对话。
+- 新增浏览器 WebUI，支持通过浏览器访问数字小祥。
+
+可在「设置 → 连接设备」中开启以上功能。
+
+## 🎙️ 全新的角色语音
+
+- 新增 GPT-SoVITS V5 Turbo 语音合成模型。
+- 全面更新爱音、素世、祥子的语音包，支持 V5 Turbo，带来更自然、更丰富的语音表现。
+
+**体验新版语音**需要在「设置 → 附加资源下载」中安装 V5 Turbo，并更新对应的角色语音包。
+
+## ✨ 舞台与性能优化
+
+- 优化 Live2D 渲染、模型加载与资源缓存。
+- 新增「画质与性能」设置，支持节能、均衡、高画质与自定义模式。
+- 支持调整帧率、渲染倍率、抗锯齿和场景光照。</description>
+      <enclosure url="https://github.com/MacchaPafe/DSakiko-Electron/releases/download/desktop-v0.2.0-beta.1/dsakiko-next-0.2.0-beta.1-macos-arm64.zip" length="194476417" type="application/octet-stream" sparkle:edSignature="wqPIimExofG0jSEJoLSA3QVemyBB4eTxbLYrIqbYmLkZzq7UPH1Y9OeWwu5KhbY75G6N40tWRg9EecCOEF3jCg=="></enclosure>
+      <sparkle:deltas>
+        <enclosure url="https://github.com/MacchaPafe/DSakiko-Electron/releases/download/desktop-v0.2.0-beta.1/dsakiko-0.2.0-beta.1-macos-arm64-from-16.delta" sparkle:deltaFrom="16" length="5958104" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="1013136" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="csoHm41oiTalr9ZvFp9JvYspS5ANNHgQHS7/UVSzJHQTJKFiscnOA6V4Dvv4eRnMCCrwLSJdQ1g5RDkCXh4tDw=="></enclosure>
+      </sparkle:deltas>
+    </item>
+    <item>
       <title>0.1.0-beta.6</title>
       <pubDate>Sat, 05 Dec 2026 04:51:27 +0000</pubDate>
       <sparkle:version>16</sparkle:version>
@@ -41,6 +72,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 51Y07EVal7iUa3sS18MnEdLshIjerjdWi+OgDc6qbaYaOV5lAnAYVEMz7fUV/lBj9roijKWMlG+e53plI8/wDQ==
-length: 3844
+edSignature: xGvihQWUJCTgOshGq2vZleSmIgKT215dAGVX0QZIb+2G+5fhRdDL7Ywh+C7ajsxJbSR/8On3h9R9DSbxZfBYBg==
+length: 5949
 -->
