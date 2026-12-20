@@ -190,3 +190,50 @@
   color: var(--primary);
   white-space: pre;
 }
+
+.device-switches .device-download-link {
+  height: auto;
+  padding: 0;
+  vertical-align: baseline;
+  font-size: inherit;
+}
+.android-download-dialog {
+  --dialog-width: 396px;
+}
+.android-download {
+  overflow: auto;
+  padding: 16px 24px 24px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+.android-download header {
+  display: grid;
+  grid-template-columns: 36px 1fr 36px;
+  align-items: center;
+  margin: 0 -8px 16px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.android-package,
+.android-download-status {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+}
+.android-download-status {
+  min-height: 240px;
+  align-content: center;
+}
+.android-package h3 {
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 600;
+}
+.android-pair-hint {
+  margin-top: 4px;
+  padding: 14px 12px 0;
+  border-top: 1px solid var(--border);
+}

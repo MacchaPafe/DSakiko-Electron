@@ -298,7 +298,7 @@ function ConnectionPanel({ state, busy, change }) {
   )
 }
 
-function NetworkSettings({ state, busy, configure, change }) {
+function NetworkSettings({ state, busy, configure, change, onAndroidDownload }) {
   const { network } = state
   const [confirm, setConfirm] = useState(false)
   function toggle(enabled) {
@@ -316,7 +316,12 @@ function NetworkSettings({ state, busy, configure, change }) {
     failure = '原地址 ' + network.address + ' 已不可用，请选择当前地址。'
   return (
     <div className="settings-card device-switches">
-      <NativeSwitch state={state.native} busy={busy} change={change} />
+      <NativeSwitch
+        state={state.native}
+        busy={busy}
+        change={change}
+        onDownload={onAndroidDownload}
+      />
       <div>
         <SwitchRow
           title="浏览器 WebUI"
@@ -495,8 +500,8 @@ async function readDevices(manage, action, id) {
   }
 }
 
-/** @returns {import('react').ReactElement} 只有桌面主窗口可以允许设备连接。 */
-export function DeviceSettings() {
+/** @param {object} props 下载入口。 @returns {import('react').ReactElement} 只有桌面主窗口可以允许设备连接。 */
+export function DeviceSettings({ onAndroidDownload }) {
   const manage = platformHost().localAdministration.devices
   const [state, setState] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -585,7 +590,13 @@ export function DeviceSettings() {
   return (
     <div ref={section} className="device-sections">
       {network && (
-        <NetworkSettings state={state} busy={busy} configure={configure} change={change} />
+        <NetworkSettings
+          state={state}
+          busy={busy}
+          configure={configure}
+          change={change}
+          onAndroidDownload={onAndroidDownload}
+        />
       )}
       {state?.legacy && (
         <section className="settings-card settings-stack">

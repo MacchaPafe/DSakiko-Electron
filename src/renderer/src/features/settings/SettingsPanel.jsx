@@ -420,6 +420,7 @@ export function SettingsPanel({
   onDownload,
   onShowDownloads,
   onStorageDownloads,
+  onAndroidDownload,
   onManageStoredCharacter,
   realScenarios
 }) {
@@ -714,7 +715,9 @@ export function SettingsPanel({
             />
           )}
           {effectiveSection === 'quality' && <QualitySettings />}
-          {effectiveSection === 'devices' && <DeviceSettings />}
+          {effectiveSection === 'devices' && (
+            <DeviceSettings onAndroidDownload={onAndroidDownload} />
+          )}
           {effectiveSection === 'storage' &&
             !storageAvailable &&
             resourceCache &&

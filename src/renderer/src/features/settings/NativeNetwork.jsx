@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react'
+import { QrCode, RefreshCw } from 'lucide-react'
 import { SwitchRow } from './SwitchSetting.jsx'
 import { Button } from '../../components/ui/button.jsx'
 import { SelectField } from '../../components/ui/SelectField.jsx'
@@ -51,17 +51,27 @@ function adapterStatus(item, port) {
 }
 
 /** @param {object} props 手机入口开关，失败时可直接重试。 @returns {import('react').ReactElement} */
-export function NativeSwitch({ state, change, busy }) {
+export function NativeSwitch({ state, change, busy, onDownload }) {
   const { enabled, all, running, tlsPort } = state.network
   const failed = state.addresses.filter(
     (item) => item.error && item.error !== 'address_unavailable'
   )
   const conflict = failed.some((item) => item.error === 'port_conflict')
   const configure = (patch) => change('configureNative', patch)
-  let hint = all
-    ? '使用数字小祥手机客户端连接这台电脑。当前允许所有网络，包含公共网络。'
-    : '使用数字小祥手机客户端连接这台电脑。'
-  if (enabled && !running && !failed.length) hint = '正在等待网络，恢复后将自动开启。'
+  const waiting = enabled && !running && !failed.length
+  const hint = (
+    <>
+      使用数字小祥手机客户端连接这台电脑。
+      <Button variant="link" size="xs" className="device-download-link" onClick={onDownload}>
+        <QrCode />
+        下载客户端
+      </Button>
+      {all && (
+        <span className="block">{enabled ? '当前' : '开启后'}允许所有网络，包含公共网络。</span>
+      )}
+      {waiting && <span className="block">正在等待网络，恢复后将自动开启。</span>}
+    </>
+  )
   return (
     <section aria-label="手机客户端连接">
       <SwitchRow

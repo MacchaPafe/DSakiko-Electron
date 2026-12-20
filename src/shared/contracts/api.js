@@ -222,6 +222,7 @@ export const API_METHODS = {
  * @property {() => Promise<BackendConnection>} getBackendConnection 获取本次运行的业务连接，不把令牌写入日志或持久 URL。
  * @property {() => Promise<{platform: string, appVersion: string}>} getRuntimeInfo 宿主平台与应用版本。
  * @property {(provider: string) => Promise<void>} openProviderKeyPage 在默认浏览器打开受支持的密钥管理页。
+ * @property {()=>Promise<import('../../main/updates/android-downloads.js').AndroidDownloads>} androidDownloads 已验签的公开安装包。
  * @property {(href:string)=>Promise<void>} openWebSource 打开用户选择的网页来源。
  * @property {(request: import('../../main/dialogue-file-links.js').DialogueFileRequest) => Promise<void>} dialogueFile 定位聊天文件或显示其系统菜单。
  * @property {(input:{bytes:Uint8Array,name:string,mediaType:string,draftId:string})=>Promise<object>} importAttachment 导入已选文件到对应草稿。

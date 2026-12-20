@@ -25,6 +25,7 @@
  */
 /**
  * @typedef {object} LocalAdministration
+ * @property {import('../../../shared/contracts/api.js').DesktopHost['androidDownloads']} [androidDownloads] 桌面端获取公开的手机安装包。
  * @property {import('../../../shared/contracts/api.js').DesktopHost['manageDevices']} [devices] 后端所在电脑管理配对。
  * @property {{overview:()=>Promise<object[]>, characterUsage:()=>Promise<Record<string,object>>,previewCleanup:()=>Promise<object[]>,clean:(ids:string[])=>Promise<object[]>}} [storage] 当前安装的存储统计与清理。
  * @property {()=>Promise<{sourceId:string,name:string}|null>} [selectLegacyDirectory] 选择旧版数据源。

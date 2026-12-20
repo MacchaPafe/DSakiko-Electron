@@ -106,6 +106,8 @@ gh secret set ANDROID_INDEX_PRIVATE_KEY -R "$repo" < "$keys/index.pem"
 
 R2 沿用仓库变量 `R2_ENDPOINT`、`R2_BUCKET` 和仓库密钥 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。确认 `updates.dsakiko.com/android/` 对应该存储桶的 `android/`，更新索引不得被强制缓存。发布任务可选用已有的 `DSAKIKO_RELEASE_TAG_TOKEN`，遇到历史标签权限问题按上文处理。
 
+桌面端「连接设备 → 手机客户端 → 下载客户端」仅在打开下载页时查询两个公开渠道。每个渠道先读取 CDN，再回退到 GitHub 的 `update-index` 分支。验签后按实际版本去重，优先推荐稳定版。二维码与复制链接指向对应来源的 APK，GitHub 按钮指向该版本的 `android-v<版本>` 发布页。所有来源均为 404 时显示尚未发布。轮换 `ANDROID_INDEX_PUBLIC_KEY` 时须同步更新[桌面端内置公钥](../src/main/updates/android-downloads.js)，并考虑已安装的旧版客户端。
+
 ### 构建与实机验收
 
 候选上传后，工作流从手机更新域名回读索引、二维码和 APK。请求失败会在摘要中警告，文件内容不一致会中止构建。若 R2 上传成功但回读返回 403，请检查 Cloudflare 安全事件，确认允许公开读取候选目录中的 `index.json`、`qr.png` 和 APK，以及 `android/beta/`、`android/stable/` 下的更新索引和安装包。无需公开版本码记录、发布记录或存储桶列表。

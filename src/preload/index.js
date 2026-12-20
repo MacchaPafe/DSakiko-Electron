@@ -22,6 +22,7 @@ const host = {
     ipcRenderer.on('feedback:changed', receive)
     return () => ipcRenderer.removeListener('feedback:changed', receive)
   },
+  androidDownloads: () => ipcRenderer.invoke('host:android-downloads'),
   manageDevices: (action, id) => ipcRenderer.invoke('host:devices', action, id),
   getBackendConnection: () => ipcRenderer.invoke('host:backend-connection'),
   getRuntimeInfo: () => ipcRenderer.invoke('host:runtime-info'),

@@ -1,7 +1,7 @@
 import { installFeedback } from './feedback-host.js'
 import { loggedOperation, logEvent, logFault } from '../backend/core/operation-log.js'
 import { installSingleInstance } from './single-instance.js'
-import { app, dialog, ipcMain, Menu, nativeTheme, session, shell, Tray } from 'electron'
+import { app, dialog, ipcMain, Menu, nativeTheme, net, session, shell, Tray } from 'electron'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { problem, readJson, requireValue } from '../backend/core/support.js'
@@ -23,6 +23,7 @@ import { createStatusMenu } from './windows/status-menu.js'
 import { installWindowCloseBehavior } from './windows/close-behavior.js'
 import { createUiPreferences } from './ui-preferences.js'
 import { resolveApplicationBundlePath, StorageSpace } from './storage-space.js'
+import { androidDownloads } from './updates/android-downloads.js'
 import { createUpdateController } from './updates/controller.js'
 
 Error.stackTraceLimit = 50
@@ -141,6 +142,7 @@ async function startApplication() {
     onDeviceError: (error) =>
       logFault(error, { source: 'main', operation: 'devices.start', notify: true })
   })
+  handleHost('host:android-downloads', () => androidDownloads((url, init) => net.fetch(url, init)))
   handleHost('host:devices', (action, id) => {
     requireValue(transport.manageDevices, 'device_service_unavailable', '设备连接服务不可用。')
     // 即使页面还没收到隐藏通知，也不能由后台窗口继续为附近配对续期。

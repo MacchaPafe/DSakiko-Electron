@@ -2,8 +2,8 @@
   "voices": {
     "schemaVersion": 1,
     "packageId": "character-voices",
-    "version": "1.2.0",
-    "createdAt": "2026-12-20T09:08:14.487Z",
+    "version": "1.3.0",
+    "createdAt": "2026-12-20T11:46:53.875Z",
     "components": [
       {
         "id": "voice.anon",
@@ -27,7 +27,7 @@
       },
       {
         "id": "voice.sakiko",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "metadata": "sakiko/voice.json",
         "requires": [
           "gsv.shared",
@@ -178,9 +178,9 @@
         "sha256": "30f16e5ae9113ca38baf3ab5e1b15da440981e10764791e4f0402079fea10e31"
       },
       {
-        "path": "sakiko/black_sakiko.wav",
-        "sizeBytes": 427564,
-        "sha256": "451e721bacb1fda40960e61b3d35277b31840fabe4031322d7ed16fbfafae342"
+        "path": "sakiko/GPT-SoVITS_models/sakiko_v2pp-e15.ckpt",
+        "sizeBytes": 155313075,
+        "sha256": "da684e318fe5f6b6746429d544063db6fd46a61e8e482c8c73c1fe23e56b00f1"
       },
       {
         "path": "sakiko/GPT-SoVITS_models/sakiko_v2pp_e8_s520.pth",
@@ -188,22 +188,92 @@
         "sha256": "69d7a2e9163467099151acb16b09fab2b56ee04057fda38446b868bd1abb759d"
       },
       {
-        "path": "sakiko/GPT-SoVITS_models/sakiko_v2pp-e15.ckpt",
-        "sizeBytes": 155313075,
-        "sha256": "da684e318fe5f6b6746429d544063db6fd46a61e8e482c8c73c1fe23e56b00f1"
+        "path": "sakiko/references/sakiko-0166.wav",
+        "sizeBytes": 435528,
+        "sha256": "9b7d2440f4615abb4990c5373ea6b7be536ba94f8dc0d069b6e98ef4d961828d"
+      },
+      {
+        "path": "sakiko/references/sakiko-0275.wav",
+        "sizeBytes": 475058,
+        "sha256": "f0e1d49ee00fd77a3d6117d0abee2eae87d18aa0ea6f18a9ddb487da3a696d21"
+      },
+      {
+        "path": "sakiko/references/sakiko-0286.wav",
+        "sizeBytes": 430406,
+        "sha256": "5dcc29cdfa2425a6cda50d5c66735ccbee84bc51d73d358352220b66a610d46d"
+      },
+      {
+        "path": "sakiko/references/sakiko-0360.wav",
+        "sizeBytes": 581324,
+        "sha256": "e0500eed46e8598bc2137bd97ecf760cca5ac691e9eadce950ea66446b55cb9f"
+      },
+      {
+        "path": "sakiko/references/sakiko-0367.wav",
+        "sizeBytes": 575938,
+        "sha256": "10bc9af40fc52866c89283512b546267504b7ef859e704e5eee29e12aa653f20"
+      },
+      {
+        "path": "sakiko/references/sakiko-0761.wav",
+        "sizeBytes": 681004,
+        "sha256": "34058221ea979a0322c667c2e9e6f23e684b4c2eff4a59428cbb3e5552b7df51"
+      },
+      {
+        "path": "sakiko/references/sakiko-1055.wav",
+        "sizeBytes": 557210,
+        "sha256": "27077f48dfe0e26f2ae70304ddef084b292de883343334f3d88b3f06bde4dffc"
+      },
+      {
+        "path": "sakiko/references/sakiko-1075.wav",
+        "sizeBytes": 430930,
+        "sha256": "e987d3b336ac3c4fdc2b292e1be8084d178c8863ebe2559527bff875a6eb7e02"
+      },
+      {
+        "path": "sakiko/references/sakiko-1155.wav",
+        "sizeBytes": 599472,
+        "sha256": "4bec4955872d6cd9db6608300e34f9f429de1083a4fef54fa0437561e6badc23"
+      },
+      {
+        "path": "sakiko/references/sakiko-1162.wav",
+        "sizeBytes": 393830,
+        "sha256": "e16365ac510c0ecc3e5fb764cbaed7559ecb33378675e9710aef8220e2e29258"
+      },
+      {
+        "path": "sakiko/references/sakiko-1225.wav",
+        "sizeBytes": 464818,
+        "sha256": "fbd67a09429fe1e7d541af1f0f4546685f0b7e79e50bba305ff71b7e7ecad0f4"
+      },
+      {
+        "path": "sakiko/references/sakiko-1232.wav",
+        "sizeBytes": 421298,
+        "sha256": "ea49f866b2800bd6ec2dc3c18e07683e87b54c4afcd86c3c3a699a347694b21b"
+      },
+      {
+        "path": "sakiko/references/sakiko-1236.wav",
+        "sizeBytes": 577458,
+        "sha256": "8a60e7e235e6bea7644d222d742ff9759e7f521bd3011d4d98c53701579c4977"
+      },
+      {
+        "path": "sakiko/references/sakiko-1238.wav",
+        "sizeBytes": 666034,
+        "sha256": "4303025f1d396fc9f157748f3fb50726ff33dc011a96e323eeff37f8e0821f8d"
+      },
+      {
+        "path": "sakiko/references/sakiko-1245.wav",
+        "sizeBytes": 324018,
+        "sha256": "1703636f0c8a0032d1c38cc3f53bb5c326fe64283ab170f5f00d577bdf19ab41"
+      },
+      {
+        "path": "sakiko/references/sakiko-1287.wav",
+        "sizeBytes": 541106,
+        "sha256": "a975a6d429e61d7e8b2a6b3cc028d355c1d5231d4ee2d22c8c98fbb1cb049ef7"
       },
       {
         "path": "sakiko/voice.json",
-        "sizeBytes": 768,
-        "sha256": "54eefa2a83bdeb463b4b7082eb7711c65f7cd8d95018e2b4d197ba1661d73af4"
-      },
-      {
-        "path": "sakiko/white_sakiko.wav",
-        "sizeBytes": 388524,
-        "sha256": "ab64e1a9fed1f144c00ff80d427dd6d91f014b19bd69a421eedaa32bed2a3dc2"
+        "sizeBytes": 7518,
+        "sha256": "50a3af5590b895024f86d189e4dd08247dc407e892fab9bea57ce1bf85130344"
       }
     ],
-    "totalPayloadBytes": 994394779,
+    "totalPayloadBytes": 1001740873,
     "note": "路径相对于本声明所在目录；files 不包含 release.json 本身。"
   },
   "asr": {

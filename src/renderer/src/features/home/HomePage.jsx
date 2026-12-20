@@ -60,6 +60,7 @@ import { CharacterManager } from '../characters/CharacterManager.jsx'
 import { IdentityButton, PersonaPicker } from '../personas/PersonaPicker.jsx'
 import { OutfitManager } from './OutfitManager.jsx'
 import { VoiceInstallDialog } from './VoiceInput.jsx'
+import { AndroidDownload } from '../settings/AndroidDownload.jsx'
 import { SettingsPanel } from '../settings/SettingsPanel.jsx'
 import { useApplicationUpdate } from '../settings/use-application-update.js'
 import { ComposerDiagnosticsMenu, DiagnosticsViewer } from '../diagnostics/DiagnosticsViewer.jsx'
@@ -85,7 +86,7 @@ import './home.css'
 const storyControls =
   'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="menu"], [role="dialog"], [popover], .home-composer, .interaction-card, .story-rail'
 
-/** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind:'chat-download',chat:object} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
+/** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind:'android-download'} | {kind:'chat-download',chat:object} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
 /** @typedef {HomeDialogContent & import('../../components/ui/use-dialog-navigation.js').DialogPage} HomeDialogPage */
 
 function downloadPage(category) {
@@ -1004,6 +1005,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     cancelVoiceInstall()
     openSettings('resources', voiceInstall)
   }
+  function showAndroidDownload() {
+    push({ kind: 'android-download', title: '下载手机客户端', layout: 'android-download-dialog' })
+  }
   function openDownload(target, title, formId) {
     push({ kind: 'resource', target, title, formId, layout: 'outfit-detail-dialog' })
   }
@@ -1525,6 +1529,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             onCreated={mobile ? () => setDrawer(false) : undefined}
           />
         )
+      case 'android-download':
+        return <AndroidDownload onBack={onDismiss} />
       case 'settings':
         return (
           <SettingsPanel
@@ -1537,6 +1543,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             setupState={setupState}
             onClose={onDismiss}
             onDownload={openDownload}
+            onAndroidDownload={showAndroidDownload}
             onShowDownloads={showResourceDownloads}
             onStorageDownloads={showStorageDownloads}
             onManageStoredCharacter={manageStoredCharacter}

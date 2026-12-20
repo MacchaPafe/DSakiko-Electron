@@ -161,6 +161,7 @@ export function createElectronPlatform(view, createClient, createTransport) {
     },
     localAdministration: {
       devices: bridge.manageDevices,
+      androidDownloads: bridge.androidDownloads,
       storage: {
         overview: bridge.getStorageOverview,
         characterUsage: bridge.getCharacterStorageUsage,
