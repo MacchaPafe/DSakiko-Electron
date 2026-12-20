@@ -1,13 +1,17 @@
 import { useState, useEffect, useRef } from 'react'
 import { ScanLine } from 'lucide-react'
 import { acceptsPrereleases } from '../../../shared/contracts/downloads.js'
+import { Button } from '../components/ui/button.jsx'
+import { SwitchSetting } from '../features/settings/SwitchSetting.jsx'
+import { formatBytes } from '../features/setup/presentation.js'
+import '../features/settings/settings.css'
 import { native } from './bridge.js'
 
 const betaKey = 'dsakiko.ui.android.beta'
 const developerKey = 'dsakiko.ui.android.developer'
 
-/** @returns {import('react').ReactElement} 更新只由用户发起，安装需再次确认。 */
-export function AndroidUpdates() {
+/** @param {{webviewVersion?:string}} props 本机系统组件版本。 @returns {import('react').ReactElement} 更新只由用户发起，安装需再次确认。 */
+export function AndroidUpdates({ webviewVersion }) {
   const [app, setApp] = useState(null)
   const [beta, setBeta] = useState(false)
   const [candidate, setCandidate] = useState(null)
@@ -30,8 +34,7 @@ export function AndroidUpdates() {
       })
       .catch((e) => show(e.message))
   }, [])
-  function changeBeta(event) {
-    const checked = event.target.checked
+  function changeBeta(checked) {
     localStorage.setItem(betaKey, String(checked))
     setBeta(checked)
     setCandidate(null)
@@ -111,80 +114,108 @@ export function AndroidUpdates() {
       setBusy('')
     }
   }
+  const checking = busy === 'checkUpdate'
+  const downloading = busy === 'downloadUpdate'
+  const cancellable = checking || downloading
+  const developerVisible = developer && app?.updates
+  function cancel() {
+    void native('cancelUpdate').catch((error) => show(error.message))
+  }
   return (
-    <div className="android-updates">
-      <button
-        type="button"
-        className="android-version"
-        disabled={!app?.updates || !!busy}
-        onClick={tapVersion}
-      >
-        数字小祥 · Android {app?.version} {app ? '(' + app.code + ')' : ''}
-      </button>
-      {app?.updates ? (
-        <>
-          <label>
-            <input type="checkbox" checked={beta} disabled={!!busy} onChange={changeBeta} />{' '}
-            接收测试版
-          </label>
-          <button disabled={!!busy} onClick={() => run('checkUpdate')}>
-            检查更新
+    <div className="android-updates settings-stack">
+      <article className="settings-card settings-stack">
+        <div className="android-version-row">
+          <button
+            type="button"
+            className="android-version"
+            disabled={!app?.updates || !!busy}
+            onClick={tapVersion}
+          >
+            <strong>数字小祥</strong>
+            <span>
+              Android {app?.version}
+              {developerVisible && ' (' + app.code + ')'}
+            </span>
           </button>
-          {developer && (
-            <div className="android-developer">
-              <button disabled={!!busy} onClick={scanCandidate}>
-                <ScanLine size={18} /> 扫码检查候选
-              </button>
-              <button disabled={!!busy} onClick={leaveDeveloper}>
-                退出开发者模式
-              </button>
-            </div>
+          {app?.updates && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!!busy && !checking}
+              onClick={checking ? cancel : () => run('checkUpdate')}
+            >
+              {checking ? '取消检查' : '检查更新'}
+            </Button>
           )}
-          {candidate && (
-            <>
-              {candidate.channel === 'candidate' && (
-                <small>
-                  {candidate.smokeOnly ? '冒烟测试' : '验收候选'} · {candidate.candidateId} · 版本码{' '}
-                  {candidate.versionCode}
-                </small>
-              )}
-              <strong>
-                {candidate.versionName} · {(candidate.size / 1e6).toFixed(1)} MB
-              </strong>
-              <p>{candidate.notes}</p>
-              <button
+        </div>
+        {webviewVersion && <small>系统 WebView {webviewVersion}</small>}
+        {app && !app.updates && <small>当前为测试构建，请手动安装更新包</small>}
+        {candidate && (
+          <div className="android-update-result settings-stack">
+            {candidate.channel === 'candidate' && (
+              <small>
+                {candidate.smokeOnly ? '冒烟测试' : '验收候选'} · {candidate.candidateId} · 版本码{' '}
+                {candidate.versionCode}
+              </small>
+            )}
+            <strong>
+              {candidate.versionName} · {formatBytes(candidate.size)}
+            </strong>
+            {candidate.notes && <p>{candidate.notes}</p>}
+            {downloading ? (
+              <Button variant="outline" onClick={cancel}>
+                取消下载
+              </Button>
+            ) : (
+              <Button
                 disabled={!!busy}
                 onClick={() => run(ready ? 'installUpdate' : 'downloadUpdate')}
               >
                 {ready ? '安装更新' : '下载安装包'}
-              </button>
-              {ready && (
-                <details>
-                  <summary>安装遇到问题？</summary>
-                  <p>如果安装器提示需要授权，可打开安装来源设置。也可以保存 APK 后手动安装。</p>
-                  <button disabled={!!busy} onClick={() => run('installSettings')}>
-                    安装来源设置
-                  </button>
-                  <button disabled={!!busy} onClick={() => run('exportUpdate')}>
-                    另存安装包
-                  </button>
-                  <button disabled={!!busy} onClick={() => run('downloadUpdate')}>
-                    重新下载
-                  </button>
-                </details>
-              )}
-            </>
-          )}
-          {['checkUpdate', 'downloadUpdate'].includes(busy) && (
-            <button onClick={() => native('cancelUpdate')}>
-              {busy === 'checkUpdate' ? '检查中…' : '下载中…'} · 取消
-            </button>
-          )}
-        </>
-      ) : (
-        app && <small>当前为测试构建，请手动安装更新包</small>
+              </Button>
+            )}
+            {ready && !downloading && (
+              <details>
+                <summary>安装遇到问题？</summary>
+                <p>如果安装器提示需要授权，可打开安装来源设置。也可以保存 APK 后手动安装。</p>
+                <Button variant="outline" disabled={!!busy} onClick={() => run('installSettings')}>
+                  安装来源设置
+                </Button>
+                <Button variant="outline" disabled={!!busy} onClick={() => run('exportUpdate')}>
+                  另存安装包
+                </Button>
+                <Button variant="outline" disabled={!!busy} onClick={() => run('downloadUpdate')}>
+                  重新下载
+                </Button>
+              </details>
+            )}
+          </div>
+        )}
+        {cancellable && <p role="status">{checking ? '正在检查更新…' : '正在下载…'}</p>}
+        {message && <p role="status">{message}</p>}
+      </article>
+      {app?.updates && (
+        <SwitchSetting
+          title="接收测试版更新"
+          hint="提前体验新功能，测试版可能不够稳定。"
+          checked={beta}
+          disabled={!!busy}
+          onChange={changeBeta}
+        />
       )}
-      {message && <p role="status">{message}</p>}
+      {developerVisible && (
+        <div className="android-developer settings-stack">
+          <h3>开发者选项</h3>
+          <article className="settings-card">
+            <Button variant="outline" disabled={!!busy} onClick={scanCandidate}>
+              <ScanLine size={18} /> 扫码检查候选
+            </Button>
+            <Button variant="ghost" disabled={!!busy} onClick={leaveDeveloper}>
+              退出开发者模式
+            </Button>
+          </article>
+        </div>
+      )}
     </div>
   )
 }

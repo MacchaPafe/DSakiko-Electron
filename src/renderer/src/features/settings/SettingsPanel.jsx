@@ -324,16 +324,15 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
   return (
     <>
       {platformHost().alerts && (
-        <section className="settings-card settings-stack">
-          <h4>通知</h4>
+        <section>
+          <h3>通知</h3>
           <ReplyAlerts alerts={platformHost().alerts} />
         </section>
       )}
-      {computer?.webviewVersion && (
-        <section className="settings-card settings-stack">
-          <h4>关于</h4>
-          {computer.Updates ? <computer.Updates /> : <p>数字小祥 · Android</p>}
-          <p>系统 WebView {computer.webviewVersion}</p>
+      {computer?.Updates && (
+        <section>
+          <h3>应用更新</h3>
+          <computer.Updates webviewVersion={computer.webviewVersion} />
           {computer.legacy && <p>更新电脑端后即可同步离线舞台与记录。</p>}
         </section>
       )}
@@ -349,6 +348,7 @@ function Application({ settings, client, focusTarget, applicationUpdate }) {
       )}
       <DownloadMirrors
         ref={mirrorsRef}
+        remote={!windowControls}
         preferences={settings?.downloads}
         client={client}
         highlighted={highlightMirrors}
@@ -774,27 +774,22 @@ export function SettingsPanel({
 function ReplyAlerts({ alerts }) {
   const enabled = useSyncExternalStore(alerts.subscribe, alerts.get)
   const [denied, setDenied] = useState(false)
-  async function change() {
-    const granted = await alerts.set(!enabled)
-    setDenied(!enabled && !granted)
+  async function change(next) {
+    const granted = await alerts.set(next)
+    setDenied(next && !granted)
   }
   return (
     <>
-      <button
-        className="android-pc"
-        type="button"
-        role="switch"
-        aria-checked={enabled}
-        onClick={change}
-      >
-        <span>后台回复通知</span>
-        <span>{enabled ? '已开启' : '已关闭'}</span>
-      </button>
-      <p>应用在后台时，收到新回复后发送通知提醒。</p>
+      <SwitchSetting
+        title="后台回复通知"
+        hint="应用在后台时，收到新回复后提醒。"
+        checked={enabled}
+        onChange={change}
+      />
       {denied && !enabled && (
-        <button className="android-pc" type="button" onClick={alerts.settings}>
+        <Button variant="link" onClick={alerts.settings}>
           请在系统设置中允许通知
-        </button>
+        </Button>
       )}
     </>
   )

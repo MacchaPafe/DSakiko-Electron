@@ -20,10 +20,10 @@ function offlineBridge() {
       const replies = {
         init: { computers: [pc], version: '159' },
         computers: { computers: [pc], permitted: false },
-        stageOpen: { base: '', files: {}, state: {} },
+        stageOpen: { base: '', files: { ['a'.repeat(64)]: 35700000 }, state: {} },
         historyRead: {},
         stageUsage: 0,
-        appVersion: { updates: false }
+        appVersion: { updates: true, version: '0.2.0-beta.1', code: 5 }
       }
       queueMicrotask(() =>
         window.Sakiko.onmessage({ data: JSON.stringify({ id, value: replies[op] ?? true }) })
@@ -131,6 +131,63 @@ test('Android 切换电脑面板按点击位置收起，返回与退出过渡保
   })
 }, 60000)
 
+test('Android 离线设置复用开关，存储概览区分缓存与离线保存', async () => {
+  await withAndroid(offlineBridge, async (page, cdp) => {
+    const btn = (name) => page.getByRole('button', { name, exact: true })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    async function inspect(name) {
+      const content = page.locator('.settings-content')
+      await page.evaluate(() =>
+        Promise.allSettled(
+          document
+            .getAnimations()
+            .filter((a) => a.effect.getTiming().iterations !== Infinity)
+            .map((a) => a.finished)
+        )
+      )
+      expect(await content.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      if (process.env.DSAKIKO_MOBILE_REPORT) {
+        await page.locator('canvas.tap-stars').first().waitFor({ state: 'detached' })
+        await page.screenshot({
+          scale: 'css',
+          path: join(process.env.DSAKIKO_MOBILE_REPORT, name + '.png')
+        })
+      }
+    }
+    await btn('展开侧栏').click()
+    await btn('设置').click()
+    await btn('应用').click()
+    const alerts = page.getByRole('switch', { name: '后台回复通知' })
+    await alerts.click()
+    await expect.poll(() => alerts.getAttribute('aria-checked')).toBe('true')
+    expect(await page.getByRole('switch', { name: '接收测试版更新' }).isChecked()).toBe(true)
+    const version = page.getByRole('button', { name: /Android 0\.2/ })
+    expect(await version.textContent()).not.toContain('(5)')
+    await inspect('android-settings')
+    for (let i = 0; i < 5; i++) await version.click()
+    await btn('扫码检查候选').waitFor()
+    expect(await version.textContent()).toContain('(5)')
+    await inspect('android-developer')
+    await btn('返回设置目录').click()
+    await btn('存储空间').click()
+    await page.getByText('35.7 MB / 1 GB').waitFor()
+    expect(await btn('检查更新').count()).toBe(0)
+    expect(await page.getByText(/离线可用|暂无完整舞台/).count()).toBe(0)
+    await inspect('android-storage')
+    await btn('清理资源缓存').click()
+    await page.getByRole('group', { name: '确认本机操作' }).getByText('返回').click()
+    await page.locator('.stage-saved summary').first().click()
+    await page.getByText(/点击侧栏中对话/).waitFor()
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 320,
+      height: 640,
+      mobile: true,
+      deviceScaleFactor: 1
+    })
+    await inspect('android-storage-small')
+  })
+}, 60000)
+
 // 模拟连接失败时可独立检查更新的原生宿主，不发起实际下载。
 function updateBridge() {
   sessionStorage.setItem('android-error', '电脑未连接')
@@ -166,12 +223,12 @@ function updateBridge() {
 
 test('Android 首次更新跟随安装版本，手动选择优先，空渠道单独提示', async () => {
   await withAndroid(updateBridge, async (page) => {
-    const beta = page.getByRole('checkbox', { name: '接收测试版' })
+    const beta = page.getByRole('switch', { name: '接收测试版更新' })
     const check = page.getByRole('button', { name: '检查更新' })
     expect(await beta.isChecked()).toBe(true)
     await check.click()
     await page.getByText('当前已是最新版本。').waitFor()
-    await beta.uncheck()
+    await beta.click()
     await page.reload()
     expect(await beta.isChecked()).toBe(false)
     await check.click()
@@ -182,7 +239,7 @@ test('Android 首次更新跟随安装版本，手动选择优先，空渠道单
     })
     await page.reload()
     expect(await beta.isChecked()).toBe(false)
-    await beta.check()
+    await beta.click()
     await page.reload()
     expect(await beta.isChecked()).toBe(true)
   })

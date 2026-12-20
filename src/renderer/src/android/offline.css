@@ -42,6 +42,24 @@
 .home-page[data-offline] :is(.home-role-affiliation, .home-chat-delete, .home-sidebar-tasks) {
   display: none;
 }
+.stage-overview {
+  display: grid;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.stage-overview .storage-summary {
+  margin-bottom: 4px;
+  gap: 12px;
+}
+.stage-overview .storage-summary strong {
+  margin-top: 4px;
+}
+.stage-overview .storage-meter {
+  height: 8px;
+}
+.stage-overview .storage-meter span {
+  background: var(--primary);
+}
 .stage-usage {
   justify-content: space-between;
   flex-wrap: wrap;
@@ -65,8 +83,55 @@
   flex: 1 1 130px;
   overflow-wrap: anywhere;
 }
-.stage-storage .settings-stack {
-  margin-top: 12px;
+.stage-storage .field-input {
+  width: 104px;
+  min-height: 40px;
+}
+.stage-storage .stage-limit-note {
+  margin-top: 6px;
+}
+.stage-storage [data-slot='button'],
+.android-updates [data-slot='button'] {
+  min-height: 40px;
+}
+.stage-storage .stage-saved {
+  padding-block: 0;
+}
+.stage-saved details + details {
+  border-top: 1px solid var(--border);
+}
+.stage-saved summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 54px;
+  font-size: 15px;
+  font-weight: 600;
+  list-style: none;
+}
+.stage-saved summary::-webkit-details-marker {
+  display: none;
+}
+.stage-saved summary span {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.stage-saved summary svg {
+  color: var(--muted-foreground);
+}
+.stage-saved details[open] summary svg {
+  transform: rotate(90deg);
+}
+.stage-saved details > .settings-stack {
+  padding-bottom: 14px;
+}
+.stage-saved .settings-card {
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
 }
 .phone-copies {
   padding: 0 12px;
@@ -87,25 +152,61 @@
   color: var(--muted-foreground);
 }
 .android-updates {
-  display: grid;
-  gap: 8px;
   overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
 }
-.android-updates p {
-  white-space: pre-wrap;
+.android-updates .settings-card {
+  min-width: 0;
 }
-.android-updates button,
-.android-updates label {
+.android-version-row,
+.android-developer .settings-card {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  min-height: 44px;
-  padding: 6px 12px;
-  border-radius: 14px;
-  background: var(--muted);
 }
-.android-updates input[type='checkbox'],
+.android-updates .android-version {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  font-size: 15px;
+  min-height: 44px;
+  touch-action: manipulation;
+  user-select: none;
+}
+.android-version span,
+.android-updates p,
+.android-updates small {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.android-update-result {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.android-developer {
+  margin-top: 12px;
+}
+.android-developer h3 {
+  font-size: 14px;
+  font-weight: 700;
+}
+.android-welcome .android-updates {
+  margin-top: 8px;
+}
+.android-welcome .android-updates .settings-card {
+  background: none;
+  border: 0;
+  padding: 8px 0;
+}
+.android-welcome .android-updates .settings-card + .settings-card {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  border-radius: 0;
+}
 .android-pair input[type='checkbox'] {
   width: 18px;
   height: 18px;
@@ -120,26 +221,6 @@
 }
 .stage-storage .offline-confirm button {
   min-height: 44px;
-}
-.android-updates .android-version {
-  background: transparent;
-  padding-inline: 0;
-  justify-content: flex-start;
-  touch-action: manipulation;
-  user-select: none;
-}
-.android-developer {
-  display: grid;
-  gap: 4px;
-}
-.android-developer button:first-child {
-  color: var(--primary);
-  background: var(--secondary);
-}
-.android-developer button:last-child {
-  font-size: 13px;
-  color: var(--muted-foreground);
-  background: transparent;
 }
 .android-pair > details > summary,
 .android-updates summary {

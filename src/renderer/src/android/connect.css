@@ -22,7 +22,7 @@ html[data-android] .android-welcome {
   min-width: 0;
 }
 .android-welcome header,
-.android-welcome button,
+.android-welcome button:not(:where(.android-updates *)),
 .android-welcome form,
 .pc-row,
 .pc-title {
@@ -58,19 +58,19 @@ html[data-android] .android-welcome {
   font-weight: 650;
   line-height: 26px;
 }
-.android-welcome p {
+.android-welcome p:not(:where(.android-updates *)) {
   font-size: 14px;
   line-height: 1.6;
   text-align: center;
   color: var(--muted-foreground);
 }
-.android-welcome [role='alert'] p {
+.android-welcome [role='alert'] > p {
   color: var(--destructive);
 }
 .android-status {
   text-align: center;
 }
-.android-welcome button {
+.android-welcome button:not(:where(.android-updates *)) {
   min-width: 44px;
   min-height: 44px;
   justify-content: center;
@@ -80,13 +80,13 @@ html[data-android] .android-welcome {
   font-size: 14px;
   font-weight: 550;
 }
-.android-welcome button:active {
+.android-welcome button:not(:where(.android-updates *)):active {
   opacity: 0.68;
 }
-.android-welcome button:disabled {
+.android-welcome button:not(:where(.android-updates *)):disabled {
   opacity: 0.64;
 }
-.android-welcome button svg {
+.android-welcome button:not(:where(.android-updates *)) svg {
   width: 19px;
   flex-shrink: 0;
 }
@@ -297,9 +297,6 @@ html[data-android] .android-welcome {
 html[data-android] .android-pc {
   min-height: 44px;
   flex-shrink: 0;
-}
-.android-pc[aria-checked='true'] span:last-child {
-  color: var(--primary);
 }
 /* 透明栏下延续原背景。照片亮度不可控时用一层短渐变衬托白色系统图标。 */
 html[data-android] .home-page[data-sidebar-hidden]:not([data-full], [data-story])::after {

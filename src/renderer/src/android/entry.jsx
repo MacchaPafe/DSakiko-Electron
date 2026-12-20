@@ -560,7 +560,7 @@ export function Welcome({ initial, dismiss }) {
         {problem && (
           <div className="android-pair" role="alert">
             <p>{problem.message}</p>
-            <AndroidUpdates />
+            <AndroidUpdates webviewVersion={webviewVersion} />
             {problem.code === 'permission' && (
               <button onClick={() => native('settings')}>打开系统设置</button>
             )}
@@ -698,7 +698,7 @@ export function Welcome({ initial, dismiss }) {
                 {!selected && !dismiss && !problem && (
                   <details>
                     <summary>应用更新</summary>
-                    <AndroidUpdates />
+                    <AndroidUpdates webviewVersion={webviewVersion} />
                   </details>
                 )}
               </>

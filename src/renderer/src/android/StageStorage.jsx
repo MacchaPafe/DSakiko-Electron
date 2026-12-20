@@ -1,7 +1,6 @@
 import { useMemo, useState, useSyncExternalStore, useEffect } from 'react'
 import { chatComplete } from './chat-downloads.js'
-import { AndroidUpdates } from './AndroidUpdates.jsx'
-import { ChevronLeft, CloudCheck, RefreshCw, HardDrive, CloudDownload } from 'lucide-react'
+import { ChevronLeft, CloudCheck, RefreshCw, ChevronRight, CloudDownload } from 'lucide-react'
 import { platformHost } from '../host/platform.js'
 import { formatBytes } from '../features/setup/presentation.js'
 import { Button } from '../components/ui/button.jsx'
@@ -78,10 +77,22 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
   const [pending, setPending] = useState(null)
   const copy = useSyncExternalStore(store.history.subscribe, store.history.current)
   const overview = !roleId && !chat
-  const copySize = useMemo(
-    () => (overview ? new Blob([JSON.stringify(copy.chats)]).size : 0),
-    [copy.chats, overview]
-  )
+  // 文本投影和资源文件独立保存。文字计入总量和离线保存，不占用资源缓存额度。
+  const history = useMemo(() => {
+    const result = { automatic: 0, manual: 0, count: 0 }
+    if (overview) {
+      const encoder = new TextEncoder()
+      for (const item of copy.chats) {
+        const size = encoder.encode(JSON.stringify(item)).byteLength
+        if (copy.pins?.[item.id]) result.manual += size
+        else {
+          result.automatic += size
+          result.count++
+        }
+      }
+    }
+    return result
+  }, [overview, copy.chats, copy.pins])
   const ready = useMemo(
     () =>
       new Set(
@@ -110,7 +121,9 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
     [store]
   )
   const { automatic, manual } = useMemo(() => store.stats(index), [store, index])
-  const latest = index.scenes[0]
+  const resources = automatic + extras + staged
+  const saved = manual + history.manual
+  const total = resources + history.automatic + saved
   const missingRoles = index.pins.filter((id) => !index.roles.some((r) => r.id === id))
   const roles = [
     ...index.roles,
@@ -233,6 +246,13 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
         '清理自动缓存的模型、图片和语音以释放空间。已离线保存的内容和电脑上的数据不会受影响。'
     })
   }
+  function clearHistory() {
+    setPending({
+      history: true,
+      label: '清理聊天记录',
+      description: '清理自动缓存的聊天记录，已离线保存的对话和电脑数据不受影响，重连后可重新同步。'
+    })
+  }
   function item(role) {
     const fixed = index.pins.includes(role.id)
     const count = role.outfits.filter((o) => index.models.some((m) => m.key === o.key)).length
@@ -301,13 +321,12 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
     )
   }
   return (
-    <div className="storage-page cache-settings stage-storage">
-      {offline && <AndroidUpdates />}
-      <section>
+    <div className="storage-page stage-storage">
+      <section className="stage-overview">
         <div className="storage-summary">
           <div>
-            <p>{platformHost().computer.name} · 本机资源</p>
-            <strong>{formatBytes(manual + automatic + extras + staged)}</strong>
+            <p>{platformHost().computer.name} · 本机占用（估算）</p>
+            <strong>{formatBytes(total)}</strong>
           </div>
           {!offline && !legacy && (
             <Button size="sm" variant="ghost" disabled={blocked} onClick={store.retry}>
@@ -317,20 +336,19 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
           )}
         </div>
         <div className="stage-usage">
-          <span>自动缓存 {formatBytes(automatic + extras + staged)}</span>
-          <span>离线保存 {formatBytes(manual)}</span>
+          <span>资源缓存</span>
+          <span>
+            {formatBytes(resources)} / {formatBytes(index.limit)}
+          </span>
         </div>
-        <div className="storage-meter">
-          <span
-            style={{
-              width: Math.min(100, ((automatic + extras + staged) * 100) / index.limit) + '%'
-            }}
-          />
+        <div className="storage-meter" aria-hidden="true">
+          <span style={{ width: Math.min(100, (resources * 100) / index.limit) + '%' }} />
         </div>
-        <p role="status">
-          {(!download && status) ||
-            (latest ? latest.actors.map((a) => a.name).join('、') + ' · 离线可用' : '暂无完整舞台')}
-        </p>
+        <div className="stage-usage">
+          <span>离线保存</span>
+          <span>{formatBytes(saved)}</span>
+        </div>
+        {!download && status && <p role="status">{status}</p>}
         {missing > 0 && <p>有 {missing} 项文件不完整，请联网重新同步。</p>}
         {problem && (
           <p role="alert" className="settings-error">
@@ -340,58 +358,98 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
       </section>
       <section>
         <h3>自动缓存</h3>
-        <article className="settings-card">
-          <div className="settings-switch-row">
-            <div className="settings-switch-copy">
+        <div className="settings-stack">
+          <article className="settings-card">
+            <div className="settings-switch-row">
               <h4>自动缓存上限</h4>
-              <p>自动缓存最近用过的模型、背景和聊天记录，超出上限后自动清理较久未用的内容。</p>
+              <Choice
+                label="自动缓存上限"
+                options={budgets}
+                value={String(index.limit)}
+                onChange={changeLimit}
+                disabled={blocked}
+              />
             </div>
-            <Choice
-              label="自动缓存上限"
-              options={budgets}
-              value={String(index.limit)}
-              onChange={changeLimit}
-              disabled={blocked}
-            />
-          </div>
-          <Button size="sm" variant="outline" disabled={blocked} onClick={clear}>
-            <HardDrive size={15} />
-            清理自动缓存
-          </Button>
-          <p>
-            已自动缓存 {copy.chats.length} 个近期对话（约 {formatBytes(copySize)}）。
-          </p>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              setPending({
-                history: true,
-                label: '删除本机记录',
-                description:
-                  '清理自动缓存的聊天记录，已离线保存的对话和电脑数据不受影响，重连后可重新同步。'
-              })
-            }
-          >
-            清理本机记录
-          </Button>
-          {pending && !pending.role && confirmation()}
-        </article>
+            <p className="stage-limit-note">超出上限时，优先清理较久未用的资源。</p>
+            {pending?.limit && confirmation()}
+          </article>
+          <article className="settings-card">
+            <div className="settings-switch-row">
+              <div className="settings-switch-copy">
+                <h4>资源缓存</h4>
+                <p>模型、背景、图片和语音</p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label="清理资源缓存"
+                disabled={blocked || !resources}
+                onClick={clear}
+              >
+                清理
+              </Button>
+            </div>
+            {pending?.clear && confirmation()}
+          </article>
+          <article className="settings-card">
+            <div className="settings-switch-row">
+              <div className="settings-switch-copy">
+                <h4>聊天记录</h4>
+                <p>
+                  {history.count
+                    ? history.count + ' 个对话 · 约 ' + formatBytes(history.automatic)
+                    : '暂无自动缓存的对话'}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label="清理本机聊天记录"
+                disabled={blocked || !history.count}
+                onClick={clearHistory}
+              >
+                清理
+              </Button>
+            </div>
+            {pending?.history && confirmation()}
+          </article>
+        </div>
       </section>
       <section>
-        <h3>已离线保存的对话 · {savedChats.length}</h3>
-        <p>在侧栏点击对话旁的下载图标，可离线保存完整内容。</p>
+        <h3>离线保存</h3>
         {copy.error && <p role="alert">{copy.error}</p>}
         {legacy && <p>电脑端需要更新才能继续下载。已有记录和资源仍保留在本机。</p>}
         {download && !copy.chats.some((item) => item.id === download.id) && (
           <DownloadStatus task={download} controls={store.downloads} offline={offline || legacy} />
         )}
-        <div className="settings-stack">{savedChats.map(chatOption)}</div>
-      </section>
-      <section>
-        <h3>已离线保存的角色 · {fixedRoles.length}</h3>
-        <p>在角色管理的「离线保存」中可保存该角色的服装与背景。</p>
-        <div className="settings-stack">{fixedRoles.map(item)}</div>
+        <div className="settings-card stage-saved">
+          <details open={!!download}>
+            <summary>
+              对话<span>{savedChats.length}</span>
+              <ChevronRight size={16} />
+            </summary>
+            <div className="settings-stack">
+              {savedChats.length ? (
+                savedChats.map(chatOption)
+              ) : (
+                <p>点击侧栏中对话旁的下载图标，可离线保存完整内容。</p>
+              )}
+            </div>
+          </details>
+          <details>
+            <summary>
+              角色<span>{fixedRoles.length}</span>
+              <ChevronRight size={16} />
+            </summary>
+            <div className="settings-stack">
+              {fixedRoles.length ? (
+                fixedRoles.map(item)
+              ) : (
+                <p>在角色管理中选择「离线保存」，即可保存服装和背景。</p>
+              )}
+            </div>
+          </details>
+        </div>
       </section>
     </div>
   )

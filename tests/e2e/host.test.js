@@ -351,6 +351,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const settingsDialog = page.getByRole('dialog', { name: '设置' })
   await settingsDialog.getByRole('button', { name: '应用', exact: true }).click()
+  await settingsDialog.getByRole('heading', { name: '下载镜像', exact: true }).waitFor()
   const mirrorPreset = settingsDialog.getByRole('switch', { name: '使用国内镜像下载' })
   await expect.poll(() => mirrorPreset.getAttribute('aria-checked')).toBe('true')
   await settingsDialog.getByRole('tab', { name: '详细', exact: true }).click()

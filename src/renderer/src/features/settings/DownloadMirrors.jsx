@@ -70,7 +70,7 @@ function buildPresetDescription(preferences, groupState) {
  * @returns {import('react').ReactElement|null} 下载镜像设置分组。
  */
 export const DownloadMirrors = forwardRef(function DownloadMirrors(
-  { preferences, client, highlighted = false },
+  { preferences, client, highlighted = false, remote = false },
   ref
 ) {
   const {
@@ -80,6 +80,7 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
   } = useSaveAction((downloads) => client.settings.update({ downloads }))
   if (!preferences) return null
 
+  const title = remote ? '电脑端下载镜像' : '下载镜像'
   const groupState = domesticDownloadState(preferences)
   const mode = preferences.detailed ? 'detailed' : 'simple'
   const presetDescription = buildPresetDescription(preferences, groupState)
@@ -100,9 +101,9 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
   }
 
   return (
-    <section ref={ref} aria-label="下载镜像">
+    <section ref={ref} aria-label={title}>
       <div className="settings-group-title">
-        <h3>下载镜像</h3>
+        <h3>{title}</h3>
         <Tabs value={mode} onValueChange={handleModeChange}>
           <TabList className="settings-mirror-mode-tabs" aria-label="下载镜像设置模式">
             <Tab value="simple" disabled={saving}>
