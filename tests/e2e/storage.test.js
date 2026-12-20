@@ -24,6 +24,18 @@ test('设置存储页提供独立位置卡片、应用数据标签和批量删�
         mode: 'single-character',
         characterIds: ['sakiko']
       })
+    const { asset } = await backend.assets.importAsset(
+      {
+        kind: 'bytes',
+        name: 'chats.dsakiko-chat.zip',
+        mediaType: 'application/zip',
+        bytes: Buffer.from('cache')
+      },
+      'test-archive',
+      'archive'
+    )
+    const cachedArchive = await backend.assets.localPath(asset)
+    await backend.assets.releaseOwner('test-archive')
     await backend.close()
     backend = null
 
@@ -50,6 +62,10 @@ test('设置存储页提供独立位置卡片、应用数据标签和批量删�
     const locations = settings.locator('.storage-locations')
     await locations.getByRole('heading', { name: '存储位置' }).waitFor()
     expect(await locations.getByRole('button', { name: /打开.*文件夹/ }).count()).toBe(3)
+    const archives = settings.getByRole('button', { name: '清理临时附件和归档' })
+    await archives.click()
+    await archives.waitFor({ state: 'detached' })
+    await expect(access(cachedArchive)).rejects.toMatchObject({ code: 'ENOENT' })
     const logs = join(roots.cacheRoot, 'logs')
     await mkdir(logs, { recursive: true })
     const staleLog = join(logs, 'speech.log.old-test')

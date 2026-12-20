@@ -238,6 +238,7 @@ export async function createCoreBackend({
   }
   setup.runtimeWaiting = (kind) =>
     kind === 'asr' ? recognition.runtimeWaiting : speech.runtimeWaiting
+  setup.speechStopOwners = (index) => speech.ownersReleasedOnStop?.(index) ?? []
   setup.withIdleRuntime = (kind, operation) =>
     (kind === 'asr' ? recognition : speech).withIdleRuntime(operation)
   const agent =

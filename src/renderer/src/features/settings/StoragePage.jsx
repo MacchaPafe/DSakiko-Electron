@@ -52,6 +52,7 @@ const CACHE_CLEANUP_BY_ENTRY = {
   'Live2D 动作索引': 'indexes',
   内置角色预览: 'previews',
   在线图库缩略图: 'background-previews',
+  临时附件和归档: 'cache-assets',
   语音临时文件: 'speech',
   语音日志: 'logs'
 }
@@ -68,7 +69,8 @@ const MANAGE_TARGET_BY_ENTRY = {
     角色参考音频与其他音频: { kind: 'data', tab: 'characters', label: '管理角色' },
     'Live2D 模型包': { kind: 'data', tab: 'characters', label: '管理角色' },
     历史回复音频及聊天录音: { kind: 'data', tab: 'chats', label: '管理聊天' },
-    待回收资源: { kind: 'clean-assets', label: '立即清理' }
+    待回收资源: { kind: 'clean-assets', id: 'assets', label: '立即清理' },
+    未使用的语音基础模型: { kind: 'clean-assets', id: 'unused-voice-models', label: '清理' }
   },
   cacheRoot: {
     资源安装下载: { kind: 'downloads', label: '前往下载任务' },
@@ -889,7 +891,7 @@ function UsageGroups({
             onClick={(event) => {
               event.preventDefault()
               event.stopPropagation()
-              void onQuickClean(['assets'])
+              void onQuickClean([manageTarget.id])
             }}
           >
             {manageTarget.label}
@@ -1043,9 +1045,9 @@ function UsageGroups({
               {voice.status}
             </p>
           )}
-          {root.id === 'cacheRoot' && cleanup.result && (
+          {root.id === cleanup.result?.root && (
             <div role="status" className="storage-result">
-              {cleanup.result.map((item, index) => (
+              {cleanup.result.notes.map((item, index) => (
                 <p key={index}>{item}</p>
               ))}
             </div>
@@ -1112,6 +1114,9 @@ export function StoragePage({
 
   async function runClean(ids) {
     const targetIds = Array.isArray(ids) ? ids : [ids]
+    const root = targetIds.some((id) => ['assets', 'unused-voice-models'].includes(id))
+      ? 'resourceLibraryRoot'
+      : 'cacheRoot'
     setCleanupBusy(true)
     setCleanupResult(null)
     try {
@@ -1121,10 +1126,13 @@ export function StoragePage({
       )
       const skipped = results.reduce((total, row) => total + (row.skipped ?? 0), 0)
       if (skipped) notes.push(`另有 ${skipped} 项资源仍在使用或已经不存在。`)
-      setCleanupResult(notes.length ? ['所选项目已检查。', ...notes] : ['清理完成'])
+      setCleanupResult({
+        root,
+        notes: notes.length ? ['所选项目已检查。', ...notes] : ['清理完成']
+      })
       await overview.refresh()
     } catch (error) {
-      setCleanupResult([errorMessage(error)])
+      setCleanupResult({ root, notes: [errorMessage(error)] })
     } finally {
       setCleanupBusy(false)
     }

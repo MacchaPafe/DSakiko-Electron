@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { launchRenderer, root } from './electron.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { startHttpServer } from '../../src/server/http-server.js'
@@ -91,11 +91,16 @@ test('安装共享模型可按角色取消，语音包默认跟随，角色管�
     await version.getByRole('button', { name: '返回' }).click()
     await more.click()
     await dialog.getByRole('menuitem', { name: '卸载此版本' }).click()
+    vi.spyOn(backend.assets.collector, 'remove').mockRejectedValueOnce(new Error('busy'))
     await version.getByRole('button', { name: '切换并卸载' }).click()
     await expect
       .poll(async () => !!(await backend.setup.installations())['gsv.v5turbo'])
       .toBe(false)
     expect((await backend.setup.installations())['voice.anon']).toBeTruthy()
+    await version.getByText('V5 Turbo 已卸载').waitFor()
+    await version.getByText(/1 个文件未能删除/).waitFor()
+    await version.getByRole('button', { name: '知道了' }).click()
+    await version.getByText('V5 Turbo 已卸载').waitFor({ state: 'detached' })
   } finally {
     await app?.close()
     await server?.close()

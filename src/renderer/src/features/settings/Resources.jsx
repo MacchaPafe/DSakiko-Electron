@@ -267,6 +267,7 @@ function ResourceCard({
           option={option}
           client={client}
           refresh={refresh}
+          onManageStorage={onManageStorage}
           detailsOnly={versionView === 'details'}
           onClose={() => {
             setVersionView(null)

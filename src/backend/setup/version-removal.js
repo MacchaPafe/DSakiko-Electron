@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { fingerprint, requireValue, writeJson } from '../core/support.js'
+import { fingerprint, problem, requireValue, writeJson } from '../core/support.js'
 import { extractAssetReferences } from '../resources/references.js'
 import { resourceUsage } from '../storage/disk-usage.js'
 import { architectureOptions, gsvComponentId } from './gsv-components.js'
@@ -74,6 +74,7 @@ async function planRemoval(setup, id) {
     )
   )
   const index = await setup.assets.state()
+  for (const owner of setup.speechStopOwners?.(index) ?? []) releasing.add(owner)
   const bytes = await resourceUsage(setup.assets, index).estimate(
     [...removed].filter((key) => !remaining.has(key)),
     releasing
@@ -145,7 +146,12 @@ export function uninstallVersion(setup, id, token) {
           }
           await commit()
         })
-        return setup.assets.collectUnused({ resources: plan.refs })
+        // 此时安装记录已经提交，回收中断也不能再让用户重复卸载。
+        try {
+          return await setup.assets.collectUnused({ resources: plan.refs })
+        } catch (error) {
+          return { aborted: true, failed: [{ asset: null, problem: problem(error) }], skipped: [] }
+        }
       })
     )
   })

@@ -1,3 +1,16 @@
+/**
+ * @param {object} result 卸载后的文件回收结果。
+ * @returns {string} 仅提示仍占用空间或回收中断的情况，已缺失的文件无需重试。
+ */
+export function removalNotice(result) {
+  const notes = []
+  if (result.aborted) notes.push('文件回收中断，可能仍有文件未删除。')
+  else if (result.failed.length) notes.push(`有 ${result.failed.length} 个文件未能删除。`)
+  const retained = result.skipped.filter((item) => item.reason === 'referenced').length
+  if (retained) notes.push(`${retained} 个文件仍在使用，已保留。`)
+  return notes.join('')
+}
+
 /** @param {number|null|undefined} bytes 后端字节数。 @param {number|null} fractionDigits 可选的固定小数位数，用于稳定总量显示。 @returns {string} 未知大小不显示为零。 */
 export function formatBytes(bytes, fractionDigits = null) {
   if (bytes == null || !Number.isFinite(bytes)) return '大小待确认'

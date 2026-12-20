@@ -3,6 +3,7 @@ import { lstat, readdir, rm, statfs } from 'node:fs/promises'
 import { problem, readJson, requireValue, SerialQueue } from '../backend/core/support.js'
 import { processUsesResources } from '../backend/resources/process.js'
 import { sourcePath } from '../backend/setup/files.js'
+import { gsvComponentId } from '../backend/setup/gsv-components.js'
 import { diskFiles, reclaimableFileBytes, resourceUsage } from '../backend/storage/disk-usage.js'
 import { extractAssetReferences } from '../backend/resources/references.js'
 import {
@@ -90,6 +91,24 @@ const cacheNames = {
   logs: '语音日志'
 }
 const backgroundPreviewCacheName = '在线图库缩略图'
+const unusedVoiceModelsName = '未使用的语音基础模型'
+
+// 只认安装器登记的版本文件。角色包、自定义权重及共享前端不属于此清理入口。
+function unusedVoiceModels(index) {
+  const owned = new Set(Object.values(index.owners).flat())
+  return new Set(
+    Object.keys(index.assets).filter((id) => {
+      if (owned.has(id) || index.assets[id].purpose !== 'model') return false
+      const location = index.locations[id]
+      if (location?.root !== 'library') return false
+      const name = location.relativePath
+      return (
+        /^models\/setup\/[^/]+\/(?:gsv-[^/]+|legacy\/GPT_SoVITS)\//.test(name) &&
+        gsvComponentId(name) !== 'gsv.models'
+      )
+    })
+  )
+}
 const chromiumNames = {
   Cache: 'HTTP 缓存',
   'Code Cache': '代码缓存',
@@ -210,6 +229,12 @@ const cleanupNames = {
   assets: '未使用的资源'
 }
 
+// 单行清理是全量资源回收的子集，不再重复计入全量预览。
+const scopedCleanupNames = {
+  'cache-assets': cacheNames.assets,
+  'unused-voice-models': unusedVoiceModelsName
+}
+
 /** 仅对当前宿主配置的三个目录做统计和预定义类型的清理，打包版本额外统计只读程序本体。 */
 export class StorageSpace {
   constructor({ directories, backend, session, applicationBundle = null }) {
@@ -262,6 +287,7 @@ export class StorageSpace {
       ])
     )
     const owners = assetOwners(index, installed)
+    const unusedModels = unusedVoiceModels(index)
     function classify(key, parts) {
       const [top, second] = parts
       if (key === 'cacheRoot') {
@@ -287,6 +313,7 @@ export class StorageSpace {
       const asset =
         indexed.get('library:' + relative) ?? indexed.get('library:' + top + '/' + second)
       const assetOwnerSet = owners.get(asset?.asset.id)
+      if (unusedModels.has(asset?.asset.id)) return { name: unusedVoiceModelsName }
       const name = libraryName(top, parts, asset, assetOwnerSet)
       let detail = null
       if (name === 'GPT-SoVITS 语音合成' || name === '语音识别') {
@@ -557,6 +584,22 @@ export class StorageSpace {
           remove
         )
       }
+      case 'cache-assets':
+      case 'unused-voice-models': {
+        const assets = this.backend.assets
+        const index = await assets.state()
+        // 资源索引已校验用途与目录的对应关系，禁止按缓存目录递归删除。
+        const resources =
+          id === 'cache-assets'
+            ? Object.values(index.assets)
+                .filter((info) => ['archive', 'temporary'].includes(info.purpose))
+                .map((info) => info.asset)
+            : [...unusedVoiceModels(index)].map((key) => index.assets[key].asset)
+        const bytes = await resourceUsage(assets, index).estimate(resources.map((ref) => ref.id))
+        const result = await assets.collectUnused({ resources, dryRun: !remove })
+        const failed = result.failed.map(({ problem }) => problem)
+        return { bytes, failed, skipped: result.skipped.length, missing: result.missing.length }
+      }
       case 'assets': {
         const assets = this.backend.assets
         const preview = await assets.collectUnused({ dryRun: true })
@@ -584,7 +627,10 @@ export class StorageSpace {
 
   /** @param {string[]} ids 经用户勾选的清理类型。 @returns {Promise<object[]>} 单项清理结果。 */
   async clean(ids) {
-    requireValue(Array.isArray(ids) && ids.every((id) => Object.hasOwn(cleanupNames, id)))
+    requireValue(
+      Array.isArray(ids) &&
+        ids.every((id) => Object.hasOwn(cleanupNames, id) || Object.hasOwn(scopedCleanupNames, id))
+    )
     return this.run([...new Set(ids)], true)
   }
 
@@ -592,7 +638,11 @@ export class StorageSpace {
     return this.queue.run('storage', async () => {
       const rows = []
       for (const id of ids) {
-        const row = { id, name: cleanupNames[id], selected: id !== 'logs' && id !== 'assets' }
+        const row = {
+          id,
+          name: cleanupNames[id] ?? scopedCleanupNames[id],
+          selected: id !== 'logs' && id !== 'assets' && !Object.hasOwn(scopedCleanupNames, id)
+        }
         try {
           rows.push({ ...row, ...(await this.action(id, remove)) })
         } catch (error) {

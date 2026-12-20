@@ -198,6 +198,24 @@ export class Speech {
     this.activeConnection = null
   }
 
+  /** 卸载预览按 withIdleRuntime 正常退出后的状态估算，不提前释放任何资源。 */
+  ownersReleasedOnStop(index) {
+    const pid = this.activeConnection?.processId
+    if (!pid || !this.restart) return []
+    const owners = []
+    for (const [owner, lease] of Object.entries(index.temporaryOwners)) {
+      if (lease.session !== this.assets.sessionId || lease.processId !== pid) continue
+      // 主进程释放启动材料和运行包，驻留模型由 withIdleRuntime 负责。保留其他任务的引用。
+      if (
+        owner.startsWith('speech-base:') ||
+        owner.startsWith('setup-runtime:') ||
+        this.residentOwners.has(owner)
+      )
+        owners.push(owner)
+    }
+    return owners
+  }
+
   /** 阻止新任务接入，关闭空闲进程后再修改组件安装记录。 */
   async withIdleRuntime(operation) {
     return this.lifecycle.run('admission', async () => {

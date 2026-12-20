@@ -133,6 +133,34 @@ test('语音卸载撤销安装与模型绑定，保留其他持有者和用户�
   await expect(stat(sharedFile)).resolves.toBeDefined()
 })
 
+test('临时附件和归档只回收无引用缓存，保留进行中的归档、未登记文件和其他资源', async () => {
+  const { backend, directories } = await fixture()
+  const { assets } = backend
+  const page = new StorageSpace({ backend, directories })
+  async function createFile(purpose, owner) {
+    const { asset } = await assets.importAsset(
+      { kind: 'bytes', name: 'test.zip', mediaType: 'application/zip', bytes: Buffer.from('zip') },
+      owner,
+      purpose
+    )
+    return assets.localPath(asset)
+  }
+  const archive = await createFile('archive', 'old')
+  const temp = await createFile('temporary', 'old')
+  const other = await createFile('model', 'old')
+  const owner = await assets.createTemporaryOwner('export', [], 600000)
+  const active = await createFile('archive', owner)
+  const unknown = await put(directories.cacheRoot, 'assets/other.zip', 'keep')
+  await assets.releaseOwner('old')
+  expect(await page.clean(['cache-assets'])).toMatchObject([{ failed: [], skipped: 1, bytes: 6 }])
+  for (const file of [archive, temp])
+    await expect(access(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  for (const file of [active, unknown, other]) await expect(access(file)).resolves.toBeUndefined()
+  await assets.releaseOwner(owner)
+  expect(await page.clean(['cache-assets'])).toMatchObject([{ failed: [], skipped: 0, bytes: 3 }])
+  await expect(access(active)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 test('清理已无任务的下载文件，保留续传分片和用途不明的文件', async () => {
   const { backend, directories } = await fixture()
   const keepHash = 'a'.repeat(64)

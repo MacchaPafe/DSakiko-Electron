@@ -1064,9 +1064,13 @@ export class ResourceSetup {
   async previewRuntimeRemoval(kind) {
     const plan = await this.voiceRemovalPlan(kind)
     const index = await this.assets.state()
-    const activeLeases = await readJson(path.join(this.directory, 'runtime-leases.json'), {})
-    for (const [owner, lease] of Object.entries(activeLeases))
-      if (plan.directories.includes(lease.directory)) plan.releasing.add(owner)
+    if (kind === 'gsv') {
+      for (const owner of this.speechStopOwners?.(index) ?? []) plan.releasing.add(owner)
+    } else {
+      const activeLeases = await readJson(path.join(this.directory, 'runtime-leases.json'), {})
+      for (const [owner, lease] of Object.entries(activeLeases))
+        if (plan.directories.includes(lease.directory)) plan.releasing.add(owner)
+    }
     const retained = new Set(
       extractAssetReferences(plan.jobs.map(({ retained }) => retained)).map(({ id }) => id)
     )

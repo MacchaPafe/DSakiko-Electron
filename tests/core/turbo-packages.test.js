@@ -1,7 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import { StorageSpace } from '../../src/main/storage-space.js'
+import { removalNotice } from '../../src/renderer/src/features/setup/presentation.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { selectVoice } from '../../src/backend/speech/voice-selection.js'
 import { turboPatch, turboPreference } from '../../src/shared/turbo-voice.js'
@@ -82,7 +84,18 @@ async function fixture() {
     const { groups } = await setup.getCatalog({ managed: true, selection: ['gsv.v5turbo'] })
     return groups.flatMap((g) => g.options).find((o) => o.id === 'gsv.v5turbo').turboChoices
   }
-  return { setup, settings, characters, install, installVoice, selected, choices, voice, assets }
+  return {
+    setup,
+    settings,
+    characters,
+    install,
+    installVoice,
+    selected,
+    choices,
+    voice,
+    assets,
+    speech: backend.speech
+  }
 }
 
 test('已发布的三包按内容识别，其他同名包和仅本地扫描匹配的材料不参与', () => {
@@ -342,4 +355,109 @@ test('版本卸载区分回退、停用与备用，确认失效或存在相关�
   await expect(setup.previewVersionRemoval('gsv.models')).rejects.toMatchObject({
     problem: { code: 'invalid_resource_selection' }
   })
+})
+
+test('版本已卸载但文件被占用时保留提示，存储空间仅回收已解除引用的语音基础模型', async () => {
+  const { setup, install, settings, assets } = await fixture()
+  const id = 'gsv.v5turbo'
+  await install([id])
+  const { baseSovits, vocoder } = (await settings.get('speechStartup.gptSovits.resources')).versions
+    .v5turbo
+  const basePath = await assets.localPath(baseSovits)
+  const vocoderPath = await assets.localPath(vocoder)
+  const { asset: custom } = await assets.importAsset(
+    {
+      kind: 'bytes',
+      name: 'custom.pth',
+      mediaType: 'application/octet-stream',
+      bytes: Buffer.from('custom')
+    },
+    'draft',
+    'model'
+  )
+  const customPath = await assets.localPath(custom)
+  await assets.releaseOwner('draft')
+  await assets.addReferences('other', [vocoder])
+  const page = new StorageSpace({
+    backend: { assets, setup },
+    directories: {
+      appDataRoot: join(assets.roots.application, '..'),
+      resourceLibraryRoot: assets.roots.library,
+      cacheRoot: assets.roots.cache
+    }
+  })
+  async function unused() {
+    const library = (await page.overview()).find((root) => root.id === 'resourceLibraryRoot')
+    return library.entries.find((entry) => entry.name === '未使用的语音基础模型')
+  }
+  expect(await unused()).toBeUndefined()
+  const preview = await setup.previewVersionRemoval(id)
+  const remove = vi.spyOn(assets.collector, 'remove').mockRejectedValueOnce(new Error('busy'))
+  const result = await setup.uninstallVersion(id, preview.token)
+  remove.mockRestore()
+  expect((await setup.installations())[id]).toBeUndefined()
+  expect(removalNotice(result)).toContain('1 个文件未能删除')
+  expect(removalNotice(result)).toContain('1 个文件仍在使用')
+  expect(await unused()).toMatchObject({ bytes: preview.bytes })
+  expect(await page.clean(['unused-voice-models'])).toMatchObject([
+    { bytes: preview.bytes, failed: [] }
+  ])
+  await expect(access(basePath)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(access(vocoderPath)).resolves.toBeUndefined()
+  expect(await unused()).toBeUndefined()
+  await assets.releaseOwner('other')
+  expect(await unused()).toBeDefined()
+  await page.clean(['unused-voice-models'])
+  await expect(access(vocoderPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(access(customPath)).resolves.toBeUndefined()
+})
+
+test('回收中断时提示检查残留，已删除或未登记的文件不提示', () => {
+  const result = { failed: [], skipped: [{ reason: 'not_registered' }], missing: [{ id: 'gone' }] }
+  expect(removalNotice(result)).toBe('')
+  expect(removalNotice({ ...result, aborted: true })).toContain('中断')
+})
+
+test('卸载预览只扣除将随本机语音进程退出的租约，保留其他进程和独立引用', async () => {
+  const { setup, install, assets, speech, settings } = await fixture()
+  const id = 'gsv.v5turbo'
+  await install([id])
+  const { baseSovits, vocoder } = (await settings.get('speechStartup.gptSovits.resources')).versions
+    .v5turbo
+  const expected = (await setup.previewVersionRemoval(id)).bytes
+  const baseSize = (await assets.inspect(baseSovits)).sizeBytes
+  expect(expected).toBeGreaterThan(baseSize)
+  const pid = process.pid
+  const lease = async (kind, files, processId = pid) => {
+    const owner = await assets.createTemporaryOwner(kind, files)
+    await assets.bindOwnerProcess(owner, processId)
+    return owner
+  }
+  const startup = await lease('speech-base', [baseSovits, vocoder])
+  const runtime = await lease('setup-runtime', [vocoder])
+  const resident = await lease('speech-model', [baseSovits])
+  speech.residentOwners.add(resident)
+  speech.activeConnection = { processId: pid }
+  let stops = 0
+  speech.restart = async () => {
+    stops++
+    await assets.releaseProcessOwner(startup, pid)
+    await assets.releaseProcessOwner(runtime, pid)
+    return pid
+  }
+  const preview = await setup.previewVersionRemoval(id)
+  expect(preview.bytes).toBe(expected)
+  expect((await setup.previewRuntimeRemoval('gsv')).modelBytes).toBe(expected)
+  expect(stops).toBe(0)
+  expect((await assets.state()).owners[startup]).toContain(baseSovits.id)
+  const other = await lease('speech-base', [vocoder], pid + 1)
+  expect((await setup.previewVersionRemoval(id)).bytes).toBe(baseSize)
+  const unrelated = await lease('speech-input', [baseSovits])
+  expect((await setup.previewVersionRemoval(id)).bytes).toBe(0)
+  await assets.releaseProcessOwner(unrelated, pid)
+  await assets.releaseProcessOwner(other, pid + 1)
+  await setup.uninstallVersion(id, preview.token)
+  expect(stops).toBe(1)
+  for (const ref of [baseSovits, vocoder])
+    expect((await assets.state()).assets[ref.id]).toBeUndefined()
 })

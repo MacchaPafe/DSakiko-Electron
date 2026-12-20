@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
-import { formatBytes } from '../setup/presentation.js'
+import { formatBytes, removalNotice } from '../setup/presentation.js'
 
 function effectLabel(item) {
   const status = item.active ? '' : '（当前未启用）'
@@ -15,12 +15,19 @@ function effectLabel(item) {
   return item.label + status + ' · ' + labels[item.effect]
 }
 
-/** 在资源卡片内核对，不叠加第二层浮窗。 */
-export function VersionRemoval({ client, option, refresh, onClose, detailsOnly }) {
+/** 在资源卡片内核对，不叠加第二层浮窗。
+ * @param {object} props 版本信息、卸载接口及设置页导航。
+ * @returns {import('react').ReactElement} 卸载确认或回收结果。
+ */
+export function VersionRemoval({ client, option, refresh, onClose, detailsOnly, onManageStorage }) {
   const cancel = useRef(null)
   const [plan, setPlan] = useState(null)
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState('')
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (notice) cancel.current?.focus({ preventScroll: true })
+  }, [notice])
   useEffect(() => {
     let active = true
     cancel.current?.focus({ preventScroll: true })
@@ -39,14 +46,40 @@ export function VersionRemoval({ client, option, refresh, onClose, detailsOnly }
   async function remove() {
     setPending(true)
     try {
-      await client.setup.uninstallVersion(option.id, plan.token)
+      const result = await client.setup.uninstallVersion(option.id, plan.token)
+      const message = removalNotice(result)
+      setNotice(message)
       await refresh()
-      onClose()
+      if (!message) onClose()
     } catch (error) {
       setProblem(error.message)
     } finally {
       setPending(false)
     }
+  }
+  if (notice) {
+    return (
+      <div className="settings-confirm version-removal">
+        <div role="status">
+          <strong>{option.name} 已卸载</strong>
+          <p>{notice}</p>
+          <p>
+            可在桌面端「设置 →
+            存储空间」清理「未使用的语音基础模型」。文件仍被占用时，请重启应用后再试。
+          </p>
+        </div>
+        <div className="settings-row-actions">
+          {onManageStorage && (
+            <Button size="sm" variant="outline" onClick={onManageStorage}>
+              前往存储空间
+            </Button>
+          )}
+          <Button ref={cancel} size="sm" onClick={onClose}>
+            知道了
+          </Button>
+        </div>
+      </div>
+    )
   }
   const effects = plan?.effects ?? []
   let label = '卸载'
