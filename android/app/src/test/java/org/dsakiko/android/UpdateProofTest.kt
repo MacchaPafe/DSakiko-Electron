@@ -42,27 +42,87 @@ class UpdateProofTest {
         }
     }
 
-    @Test fun emptyChannelRequiresBothIndexesToBeMissing() {
-        val sources = listOf("cdn", "github")
-        assertThrows(MissingUpdateIndex::class.java) {
-            fromUpdateSources(sources, { false }) { throw MissingUpdateIndex() }
+    private val sources = linkedMapOf("CDN" to "cdn", "GitHub" to "github")
+
+    @Test fun emptyChannelRequiresAllIndexesToBeMissing() {
+        val empty = checkUpdateSources<String>(sources, { false }) { _, status ->
+            status(404)
+            error("missing")
         }
-        assertEquals("github", fromUpdateSources(sources, { false }) {
-            if (it == "cdn") throw MissingUpdateIndex()
-            it
-        })
-        for (failed in sources) {
-            val problem = assertThrows(Problem::class.java) {
-                fromUpdateSources(sources, { false }) {
-                    if (it == failed) error("校验失败")
-                    throw MissingUpdateIndex()
-                }
+        assertEquals(true, empty.emptyChannel)
+        assertEquals(null, empty.problem)
+        assertEquals(listOf(404, 404), empty.attempts.map { it.httpCode })
+        for (failed in sources.values) {
+            val partial = checkUpdateSources<String>(sources, { false }) { source, status ->
+                if (source == failed) throw java.net.SocketTimeoutException()
+                status(404)
+                error("missing")
             }
-            assertEquals("update", problem.code)
+            assertEquals(false, partial.emptyChannel)
+            assertEquals("暂未发现更新，部分更新源无法连接。", partial.problem)
+            val timeout = partial.attempts.single { it.outcome == IndexOutcome.TIMEOUT }
+            assertEquals(null, timeout.httpCode)
+            assertEquals(true, timeout.elapsedMs >= 0)
         }
+    }
+
+    @Test fun verifiedResultStopsFallbackAndKeepsPreviousFailures() {
+        val first = checkUpdateSources(sources, { false }) { url, status ->
+            status(200)
+            url
+        }
+        assertEquals("cdn", first.value)
+        assertEquals(1, first.attempts.size)
+        val fallback = checkUpdateSources(sources, { false }) { url, status ->
+            if (url == "cdn") {
+                status(403)
+                error("denied")
+            }
+            status(200)
+            url
+        }
+        assertEquals("github", fallback.value)
+        assertEquals(null, fallback.problem)
+        assertEquals(listOf("CDN", "GitHub"), fallback.attempts.map { it.source })
+        assertEquals(listOf(403, 200), fallback.attempts.map { it.httpCode })
+    }
+
+    @Test fun networkAndInvalidIndexAreNotEmptyChannels() {
+        val network = checkUpdateSources<String>(sources, { false }) { url, _ ->
+            if (url == "cdn") throw java.net.UnknownHostException()
+            throw java.net.ConnectException()
+        }
+        assertEquals("检查更新失败，请检查网络连接。", network.problem)
+        assertEquals(listOf(IndexOutcome.DNS, IndexOutcome.CONNECT), network.attempts.map { it.outcome })
+        val server = checkUpdateSources<String>(sources, { false }) { _, status ->
+            status(503)
+            error("server")
+        }
+        assertEquals("检查更新失败，更新源暂不可用，请稍后重试。", server.problem)
+        for (failure in listOf(InvalidIndexSignature(), IllegalArgumentException())) {
+            val invalid = checkUpdateSources<String>(sources, { false }) { url, status ->
+                if (url == "cdn") {
+                    status(200)
+                    throw failure
+                }
+                status(404)
+                error("missing")
+            }
+            assertEquals("更新信息校验失败，已停止更新。", invalid.problem)
+            assertEquals(false, invalid.emptyChannel)
+            assertEquals(200, invalid.attempts.first().httpCode)
+        }
+    }
+
+    @Test fun cancellationDoesNotTryAnotherSource() {
+        var calls = 0
         val cancelled = assertThrows(Problem::class.java) {
-            fromUpdateSources(sources, { true }) { throw MissingUpdateIndex() }
+            checkUpdateSources<String>(sources, { calls > 0 }) { _, _ ->
+                calls++
+                throw java.io.IOException()
+            }
         }
+        assertEquals(1, calls)
         assertEquals("cancelled", cancelled.code)
     }
 
@@ -89,8 +149,11 @@ class UpdateProofTest {
             Base64.getEncoder().encodeToString(sign())
         }
         UpdateProof.verify(publicKey, data, signature)
-        assertThrows(IllegalArgumentException::class.java) {
+        val invalid = checkUpdateSources<Unit>(mapOf("CDN" to "cdn"), { false }) { _, status ->
+            status(200)
             UpdateProof.verify(publicKey, "different".toByteArray(), signature)
         }
+        assertEquals(IndexOutcome.SIGNATURE, invalid.attempts.single().outcome)
+        assertEquals("更新信息校验失败，已停止更新。", invalid.problem)
     }
 }

@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
@@ -44,7 +45,14 @@ internal object UpdateProof {
         val verifier = Signature.getInstance("SHA256withRSA")
         verifier.initVerify(publicKey)
         verifier.update(payload)
-        require(verifier.verify(Base64.getDecoder().decode(signature)))
+        val valid = try {
+            verifier.verify(Base64.getDecoder().decode(signature))
+        } catch (_: java.security.SignatureException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        if (!valid) throw InvalidIndexSignature()
     }
 
     fun checkFile(file: File, size: Long, hash: String) {
@@ -60,22 +68,6 @@ internal object UpdateProof {
         }
         require(hash == sha.digest().joinToString("") { "%02x".format(it) })
     }
-}
-
-internal class MissingUpdateIndex : Exception()
-
-/** 仅当所有镜像都明确返回索引不存在时，才视为该渠道还没有发布。 */
-internal fun <T> fromUpdateSources(urls: List<String>, cancelled: () -> Boolean, fetch: (String) -> T): T {
-    var missing = 0
-    for (url in urls) {
-        try { return fetch(url) }
-        catch (e: Exception) {
-            if (cancelled()) throw Problem("cancelled", "已取消，当前应用未改变。")
-            if (e is MissingUpdateIndex) missing++
-        }
-    }
-    if (missing > 0 && missing == urls.size) throw MissingUpdateIndex()
-    throw Problem("update", "下载更新失败或文件校验未通过，当前版本未受影响，请稍后重试。")
 }
 
 /** 只接受签名索引指定的版本和摘要。页面不能指定网络地址、文件或安装目标。 */
@@ -94,12 +86,12 @@ internal class PackageUpdates(private val activity: Activity) {
         call?.cancel()
     }
 
-    private fun <T> get(url: String, index: Boolean = false, read: (InputStream) -> T): T {
+    private fun <T> get(url: String, onStatus: (Int) -> Unit = {}, read: (InputStream) -> T): T {
         val task = http.newCall(Request.Builder().url(url).header("Cache-Control","no-cache").build())
         call = task
         check(!cancelled)
         return task.execute().use { response ->
-            if (index && response.code == 404) throw MissingUpdateIndex()
+            onStatus(response.code)
             check(response.isSuccessful)
             read(requireNotNull(response.body).byteStream())
         }
@@ -110,10 +102,10 @@ internal class PackageUpdates(private val activity: Activity) {
         val testing = channel == "candidate"
         require(testing || channel == "stable" || channel == "beta")
         val github = "https://raw.githubusercontent.com/$repo/refs/heads/update-index/android"
-        val sources = if (testing) listOf("$cdn/${UpdateProof.candidatePath(id)}")
-            else listOf("$cdn/$channel", "$github/$channel")
-        val data = fromUpdateSources(sources, { cancelled }) { base ->
-            get("$base/index.json", index = true) { input ->
+        val sources = if (testing) mapOf("CDN" to "$cdn/${UpdateProof.candidatePath(id)}")
+            else linkedMapOf("CDN" to "$cdn/$channel", "GitHub" to "$github/$channel")
+        val report = checkUpdateSources(sources, { cancelled }) { base, onStatus ->
+            get("$base/index.json", onStatus) { input ->
                 val bytes = ByteArray(128 * 1024)
                 var size = 0
                 while (size < bytes.size) {
@@ -131,14 +123,25 @@ internal class PackageUpdates(private val activity: Activity) {
                     if (testing) UpdateProof.checkCandidate(id, it.getString("candidateId"),
                         it.getLong("createdAt"), System.currentTimeMillis())
                     UpdateProof.checkVersion(channel, it.getString("versionName"))
+                    require(it.getLong("versionCode") in 1..2100000000L)
                     require(it.getLong("size") in 1..536870912L)
                     require(it.getString("sha256").matches(Regex("[0-9a-f]{64}")))
                 }
             }
         }
-        if (data.getLong("versionCode") <= BuildConfig.VERSION_CODE) return obj("available" to false)
+        val data = report.value?.takeIf { it.getLong("versionCode") > BuildConfig.VERSION_CODE }
         candidate = data
-        return data.put("available", true)
+        val details = JSONArray()
+        for (attempt in report.attempts) {
+            details.put(obj(
+                "source" to attempt.source, "httpCode" to attempt.httpCode,
+                "elapsedMs" to attempt.elapsedMs, "reason" to attempt.outcome.description
+            ))
+        }
+        return (data ?: obj()).put("available", data != null)
+            .put("emptyChannel", report.emptyChannel)
+            .put("checkProblem", report.problem)
+            .put("attempts", details)
     }
 
     @Suppress("DEPRECATION")
@@ -167,7 +170,7 @@ internal class PackageUpdates(private val activity: Activity) {
         dir.mkdirs()
         val part = File(dir,"partial.apk")
         try {
-            return fromUpdateSources(sources, { cancelled }) { url ->
+            for (url in sources) try {
                 get(url) { input ->
                     part.outputStream().use { out ->
                         val buffer = ByteArray(65536)
@@ -183,8 +186,11 @@ internal class PackageUpdates(private val activity: Activity) {
                 }
                 validate(part,data)
                 check(!cancelled && part.renameTo(apk))
-                true
+                return true
+            } catch (_: Exception) {
+                if (cancelled) throw Problem("cancelled", "已取消下载。")
             }
+            throw Problem("update", "安装包下载失败或文件校验未通过，当前版本未受影响，请稍后重试。")
         } finally { part.delete() }
     }
 
@@ -220,9 +226,11 @@ internal class PackageUpdates(private val activity: Activity) {
             val current = requireNotNull(candidate)
             require(input.getString("sha256") == current.getString("sha256"))
             return if (op == "downloadUpdate") download(current) else install(current)
-        } catch (_: MissingUpdateIndex) { return obj("available" to false, "emptyChannel" to true) }
-        catch (e: Problem) { throw e }
-        catch (_: Exception) { throw Problem("update", "安装包已失效或系统未允许安装，请重新检查更新。") }
+        } catch (e: Problem) { throw e }
+        catch (_: Exception) {
+            if (op == "checkUpdate") throw Problem("update", "检查更新失败，请稍后重试。")
+            throw Problem("update", "安装包已失效或系统未允许安装，请重新检查更新。")
+        }
         finally { call = null }
     }
 }

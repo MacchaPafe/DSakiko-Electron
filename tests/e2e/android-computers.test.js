@@ -202,17 +202,21 @@ function updateBridge() {
         appVersion: { updates: true, version, code: 3 },
         scan: sessionStorage.getItem('test-scan'),
         checkUpdate:
-          channel === 'candidate'
+          window.testIndexResult ??
+          (channel === 'candidate'
             ? {
                 available: true,
                 channel,
                 candidateId,
                 versionName: '0.2.0-beta.2',
                 versionCode: 4,
+                attempts: [
+                  { source: 'CDN', httpCode: 200, elapsedMs: 156, reason: '更新信息已验证' }
+                ],
                 size: 13000000,
                 sha256: 'test-apk'
               }
-            : { available: false, emptyChannel: channel === 'stable' }
+            : { available: false, emptyChannel: channel === 'stable' })
       }
       queueMicrotask(() =>
         window.Sakiko.onmessage({ data: JSON.stringify({ id, value: replies[op] ?? true }) })
@@ -245,6 +249,62 @@ test('Android 首次更新跟随安装版本，手动选择优先，空渠道单
   })
 }, 60000)
 
+test('检查失败展示具体提示，仅开发者可展开本次逐源结果', async () => {
+  await withAndroid(updateBridge, async (page) => {
+    const check = page.getByRole('button', { name: '检查更新' })
+    const summary = page.getByText('检查详情', { exact: true })
+    const problem = '暂未发现更新，部分更新源无法连接。'
+    await page.evaluate((checkProblem) => {
+      window.testIndexResult = {
+        available: false,
+        checkProblem,
+        attempts: [
+          { source: 'CDN', httpCode: 404, elapsedMs: 112, reason: '未找到更新索引' },
+          { source: 'GitHub', httpCode: null, elapsedMs: 6015, reason: '连接或读取超时' }
+        ]
+      }
+    }, problem)
+    await check.click()
+    await page.getByText(problem).waitFor()
+    expect(await summary.count()).toBe(0)
+    const version = page.getByRole('button', { name: /Android 0\.2/ })
+    for (let i = 0; i < 5; i++) await version.click()
+    await check.click()
+    await summary.waitFor()
+    const details = page.locator('.android-check-details')
+    expect(await details.getAttribute('open')).toBeNull()
+    await summary.click()
+    await details.getByText('HTTP 404 · 未找到更新索引').waitFor()
+    await details.getByText('无 HTTP 响应 · 连接或读取超时').waitFor()
+    await details.getByText('6015 ms').waitFor()
+    expect(await details.locator('strong').allTextContents()).toEqual(['CDN', 'GitHub'])
+    if (process.env.DSAKIKO_MOBILE_REPORT) {
+      await page.locator('canvas.tap-stars').first().waitFor({ state: 'detached' })
+      await page.screenshot({
+        scale: 'css',
+        path: join(process.env.DSAKIKO_MOBILE_REPORT, 'update-check.png')
+      })
+    }
+    await page.getByRole('switch', { name: '接收测试版更新' }).click()
+    expect(await summary.count()).toBe(0)
+    await page.evaluate(() => {
+      window.testIndexResult = {
+        available: false,
+        checkProblem: '更新信息校验失败，已停止更新。',
+        attempts: [{ source: 'CDN', httpCode: 200, elapsedMs: 20, reason: '更新索引签名校验失败' }]
+      }
+    })
+    await check.click()
+    await page.getByText('更新信息校验失败，已停止更新。').waitFor()
+    await summary.click()
+    await details.getByText('HTTP 200 · 更新索引签名校验失败').waitFor()
+    expect(await details.getByText('GitHub').count()).toBe(0)
+    expect(await page.getByRole('button', { name: '下载安装包' }).count()).toBe(0)
+    await page.getByRole('button', { name: '退出开发者模式' }).click()
+    expect(await summary.count()).toBe(0)
+  })
+}, 60000)
+
 test('候选扫码只在本机开发者模式可用，无效二维码不发请求，验收不修改更新渠道', async () => {
   await withAndroid(updateBridge, async (page) => {
     const button = (name) => page.getByRole('button', { name, exact: true })
@@ -264,6 +324,9 @@ test('候选扫码只在本机开发者模式可用，无效二维码不发请�
     await page.evaluate(() => sessionStorage.setItem('test-scan', '12345-2'))
     await scan.click()
     await page.getByText(/验收候选 · 12345-2/).waitFor()
+    await page.getByText('检查详情', { exact: true }).click()
+    await page.getByText('候选 · 12345-2', { exact: true }).waitFor()
+    await page.getByText('HTTP 200 · 更新信息已验证').waitFor()
     expect(await checks()).toMatchObject([{ channel: 'candidate', candidateId: '12345-2' }])
     await button('下载安装包').click()
     await button('安装更新').waitFor()

@@ -10,6 +10,29 @@ import { native } from './bridge.js'
 const betaKey = 'dsakiko.ui.android.beta'
 const developerKey = 'dsakiko.ui.android.developer'
 
+/** @typedef {{source:string,httpCode:number|null,elapsedMs:number,reason:string}} IndexAttempt 一次实际发出的索引请求。 */
+/** @param {{report:{channel:string,candidateId?:string,attempts:IndexAttempt[]}}} props 本次检查的来源与结果。 */
+function CheckDetails({ report }) {
+  const channel = report.channel === 'beta' ? '测试版' : '稳定版'
+  return (
+    <details className="android-check-details">
+      <summary>检查详情</summary>
+      <small>{report.candidateId ? '候选 · ' + report.candidateId : channel}</small>
+      <ul>
+        {report.attempts.map(({ source, httpCode, elapsedMs, reason }) => (
+          <li key={source}>
+            <strong>{source}</strong>
+            <small>{elapsedMs} ms</small>
+            <p>
+              {httpCode ? 'HTTP ' + httpCode : '无 HTTP 响应'} · {reason}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
 /** @param {{webviewVersion?:string}} props 本机系统组件版本。 @returns {import('react').ReactElement} 更新只由用户发起，安装需再次确认。 */
 export function AndroidUpdates({ webviewVersion }) {
   const [app, setApp] = useState(null)
@@ -18,6 +41,7 @@ export function AndroidUpdates({ webviewVersion }) {
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState('')
   const [message, show] = useState('')
+  const [report, setReport] = useState(null)
   const [developer, setDeveloper] = useState(() => localStorage.getItem(developerKey) === 'true')
   const taps = useRef({ count: 0, last: 0 })
   useEffect(() => {
@@ -35,6 +59,7 @@ export function AndroidUpdates({ webviewVersion }) {
       .catch((e) => show(e.message))
   }, [])
   function changeBeta(checked) {
+    setReport(null)
     localStorage.setItem(betaKey, String(checked))
     setBeta(checked)
     setCandidate(null)
@@ -54,6 +79,7 @@ export function AndroidUpdates({ webviewVersion }) {
     else show('')
   }
   function leaveDeveloper() {
+    setReport(null)
     localStorage.removeItem(developerKey)
     setDeveloper(false)
     taps.current.count = 0
@@ -64,6 +90,7 @@ export function AndroidUpdates({ webviewVersion }) {
     show('已退出本机开发者模式。')
   }
   async function scanCandidate() {
+    setReport(null)
     setBusy('scan')
     show('')
     try {
@@ -83,6 +110,7 @@ export function AndroidUpdates({ webviewVersion }) {
     setBusy(op)
     show('')
     if (op === 'checkUpdate') {
+      setReport(null)
       setReady(false)
       setCandidate(null)
     }
@@ -95,6 +123,8 @@ export function AndroidUpdates({ webviewVersion }) {
         op === 'checkUpdate' ? request : { sha256: candidate?.sha256 }
       )
       if (op === 'checkUpdate') {
+        if (result.attempts?.length) setReport({ ...request, attempts: result.attempts })
+        if (result.checkProblem) return show(result.checkProblem)
         if (candidateId && !result.available)
           return show(result.emptyChannel ? '候选不存在或已过期。' : '候选版本码不高于当前安装包。')
         setCandidate(result.available ? result : null)
@@ -193,6 +223,7 @@ export function AndroidUpdates({ webviewVersion }) {
         )}
         {cancellable && <p role="status">{checking ? '正在检查更新…' : '正在下载…'}</p>}
         {message && <p role="status">{message}</p>}
+        {developerVisible && report && <CheckDetails report={report} />}
       </article>
       {app?.updates && (
         <SwitchSetting
