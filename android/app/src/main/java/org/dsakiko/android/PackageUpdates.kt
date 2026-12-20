@@ -32,6 +32,12 @@ internal object UpdateProof {
         require(now - createdAt < TimeUnit.DAYS.toMillis(30))
     }
 
+    // 扫码候选可用于验收 Beta 和正式版，只有稳定渠道应排除预发布版本。
+    fun checkVersion(channel: String, version: String) {
+        require(version.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+(-beta[.][0-9]+)?")))
+        require(channel == "beta" || channel == "candidate" || (channel == "stable" && !version.contains('-')))
+    }
+
     fun verify(key: String, payload: ByteArray, signature: String) {
         val publicKey = KeyFactory.getInstance("RSA").generatePublic(
             X509EncodedKeySpec(Base64.getDecoder().decode(key)))
@@ -124,9 +130,7 @@ internal class PackageUpdates(private val activity: Activity) {
                     require(it.getString("channel") == channel)
                     if (testing) UpdateProof.checkCandidate(id, it.getString("candidateId"),
                         it.getLong("createdAt"), System.currentTimeMillis())
-                    val version = it.getString("versionName")
-                    require(version.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+(-beta[.][0-9]+)?")))
-                    require(channel == "beta" || !version.contains('-'))
+                    UpdateProof.checkVersion(channel, it.getString("versionName"))
                     require(it.getLong("size") in 1..536870912L)
                     require(it.getString("sha256").matches(Regex("[0-9a-f]{64}")))
                 }

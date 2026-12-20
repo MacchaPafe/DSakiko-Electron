@@ -108,3 +108,16 @@ jobs:
           AWS_DEFAULT_REGION: auto
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: 从手机更新域名回读候选
+        run: |
+          cd "out/android-candidate/$CANDIDATE_ID"
+          for file in index.json qr.png "DSakiko-$ANDROID_VERSION_NAME.apk"; do
+            url="https://updates.dsakiko.com/android/candidates/$CANDIDATE_ID/$file"
+            if ! curl -fsS --retry 2 --max-time 90 "$url" -o "$RUNNER_TEMP/android-readback"; then
+              echo "::warning::已上传候选，但更新域名无法下载 $file。请检查 CDN 访问规则。"
+              echo "⚠️ 更新域名无法下载 $file，请先检查 CDN 访问规则。可从本次 Actions 产物手动安装。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cmp "$file" "$RUNNER_TEMP/android-readback"
+          done
+          echo "已通过更新域名回读签名索引、二维码和 APK，内容与构建产物一致。" >> "$GITHUB_STEP_SUMMARY"

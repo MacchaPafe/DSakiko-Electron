@@ -9,6 +9,23 @@ import java.security.Signature
 import java.util.Base64
 
 class UpdateProofTest {
+    @Test fun scannedCandidateAcceptsBetaWithoutChangingStableChannel() {
+        for (channel in listOf("candidate", "beta", "stable")) {
+            UpdateProof.checkVersion(channel, "0.2.0")
+            assertThrows(IllegalArgumentException::class.java) {
+                UpdateProof.checkVersion(channel, "0.2.0-beta")
+            }
+        }
+        UpdateProof.checkVersion("candidate", "0.2.0-beta.1")
+        UpdateProof.checkVersion("beta", "0.2.0-beta.1")
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateProof.checkVersion("stable", "0.2.0-beta.1")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateProof.checkVersion("unknown", "0.2.0")
+        }
+    }
+
     @Test fun candidateIsBoundToOneSignedAttemptAndExpires() {
         val id = "123456789-2"
         assertEquals("candidates/$id", UpdateProof.candidatePath(id))

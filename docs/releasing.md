@@ -108,6 +108,8 @@ R2 沿用仓库变量 `R2_ENDPOINT`、`R2_BUCKET` 和仓库密钥 `R2_ACCESS_KEY
 
 ### 构建与实机验收
 
+候选上传后，工作流从手机更新域名回读索引、二维码和 APK。请求失败会在摘要中警告，文件内容不一致会中止构建。若 R2 上传成功但回读返回 403，请检查 Cloudflare 安全事件，确认允许公开读取候选目录中的 `index.json`、`qr.png` 和 APK，以及 `android/beta/`、`android/stable/` 下的更新索引和安装包。无需公开版本码记录、发布记录或存储桶列表。
+
 1. 将工作流和对应源码合入默认分支。可在 `docs/release-notes/android/<版本号>.md` 写更新说明，正文上限 32000 字节。手机按纯文本显示，宜使用简短段落。缺省时应用不显示说明，GitHub 自动生成发布说明。
 2. 手动运行 [Android · 构建发布候选](../.github/workflows/android-build-candidate.yml)，填写版本。只验证构建或安装时勾选「仅供冒烟测试」。每次预留新的 `versionCode`，包含放弃的尝试。工作流注入版本名与版本码，本地开发默认值仍来自 [version.properties](../android/version.properties)。
 3. 在运行摘要中核对提交、候选编号、版本码和摘要。候选上传到 `android/candidates/<run_id>-<run_attempt>/`，保留 30 天。Actions 也保存独立下载产物。**候选不会推送到普通渠道，知道地址的人可以下载。** 签名包只供受信任的验收者使用。
