@@ -475,8 +475,8 @@ export class ResourceSetup {
               .filter(Boolean)
               .join(' / ') || null
           option.updateAvailable = selected.some((item) => this.componentUpdate(item, installed))
-          if (!voice)
-            option.waiting = Boolean(this.runtimeWaiting?.(architecture ? 'gsv' : option.id))
+          if (option.id === 'gsv' || option.id === 'asr')
+            option.waiting = Boolean(this.runtimeWaiting?.(option.id))
           if (voice && target) option.forms = await this.voiceOptions(target)
           if (
             option.id === 'asr' &&

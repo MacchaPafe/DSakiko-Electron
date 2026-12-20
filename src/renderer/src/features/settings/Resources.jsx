@@ -17,7 +17,7 @@ function resourceDetails(option, isVoice) {
       !option.ready &&
       option.sizeKnown &&
       formatBytes(option.downloadBytes),
-    option.waiting && '已安装，等待生效',
+    option.id === 'asr' && option.waiting && '已安装，等待生效',
     option.updateAvailable && '有可用更新',
     isVoice && option.installed && '推荐语音包',
     ...versions,
@@ -28,6 +28,15 @@ function resourceDetails(option, isVoice) {
     if (form.materialBytes > 0) details.push('当前语音文件', formatBytes(form.materialBytes))
   }
   return details.join(' · ')
+}
+
+function SpeechRuntimeHint({ client, initialWaiting }) {
+  // 目录会跨页面缓存，切换引擎时只更新提示，避免重新查询所有下载资源。
+  const [waiting, setWaiting] = useState(initialWaiting)
+  useEffect(() => {
+    return client.observe('speech-runtime', null, (state) => setWaiting(state.waiting))
+  }, [client])
+  return waiting ? <p role="status">将在下次语音合成时自动生效</p> : null
 }
 
 function ResourceCard({
@@ -134,6 +143,9 @@ function ResourceCard({
         <div>
           <h4>{option.name}</h4>
           {details && <p>{details}</p>}
+          {option.id === 'gsv' && (
+            <SpeechRuntimeHint client={client} initialWaiting={option.waiting} />
+          )}
         </div>
         <div className="settings-row-actions">
           {option.ready && (

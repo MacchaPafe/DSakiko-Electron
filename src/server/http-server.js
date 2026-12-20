@@ -744,6 +744,8 @@ export async function startHttpServer(
         else if (command.topic === 'settings') dispose = await backend.settings.observe(listener)
         else if (command.topic === 'setup')
           dispose = await backend.setup.observe(command.key, listener)
+        else if (command.topic === 'speech-runtime')
+          dispose = backend.speech.observeRuntime(listener)
         else if (command.topic === 'backgrounds') dispose = backend.backgrounds.observe(listener)
         else if (['outfit-jobs', 'setup-jobs', 'background-jobs'].includes(command.topic)) {
           requireValue(

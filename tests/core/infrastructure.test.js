@@ -141,6 +141,29 @@ test('预热握手期间切精度，在下一次模型预加载时重启一次',
   expect(speech.runtimeWaiting).toBe(false)
 })
 
+test('引擎切换失败后保留提示，重试握手成功才通知生效', async () => {
+  const { speech, connection } = speechFixture(async () => new Response(null, { status: 204 }))
+  speech.restart = vi.fn(async () => null)
+  await speech.warmup()
+  const states = []
+  const stop = speech.observeRuntime(({ waiting }) => states.push(waiting))
+  await speech.markRuntimeChanged()
+  await speech.markRuntimeChanged()
+  const role = { gptWeights: { id: 'g' }, sovitsWeights: { id: 's' } }
+  const preload = () => speech.preload('turn', [role], new AbortController().signal)
+  vi.spyOn(speech, 'connect')
+    .mockRejectedValueOnce(new Error('启动失败'))
+    .mockResolvedValue({ ...connection, runId: 'runB' })
+  await expect(preload()).rejects.toThrow('启动失败')
+  expect(states).toEqual([false, true])
+  await preload()
+  expect(speech.restart).toHaveBeenCalledOnce()
+  expect(states).toEqual([false, true, false])
+  stop()
+  await speech.markRuntimeChanged()
+  expect(states).toEqual([false, true, false])
+})
+
 test.each([
   ['Japanese', 'えっ、1st LIVEのこと？', 'えっ、ファーストライブのこと？'],
   ['ja', '2ndLive、3rdライブ、10th LIVE', 'セカンドライブ、サードライブ、テンスライブ'],

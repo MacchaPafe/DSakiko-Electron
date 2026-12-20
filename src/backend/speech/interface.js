@@ -2,7 +2,7 @@ import { loggedOperation } from '../core/operation-log.js'
 import { extractAssetReferences } from '../resources/references.js'
 import { PythonSpeechTransport } from './python-transport.js'
 import { spokenText, applyPronunciation } from './spoken-text.js'
-import { abortable, requireValue, fingerprint, SerialQueue } from '../core/support.js'
+import { abortable, requireValue, fingerprint, SerialQueue, SnapshotBus } from '../core/support.js'
 
 /** @typedef {import('../../shared/contracts/speech.js').SpeechTaskId} SpeechTaskId */
 /** @typedef {import('../../shared/contracts/speech.js').SpeechPriority} SpeechPriority */
@@ -40,6 +40,7 @@ export class Speech {
     this.connect = connect
     this.restart = restart
     this.runtimeWaiting = false
+    this.runtimeBus = new SnapshotBus()
     this.transport = new PythonSpeechTransport(connect, {
       localPath: async (asset) => {
         await assets.inspect(asset)
@@ -79,6 +80,7 @@ export class Speech {
   }
 
   async ensureConnection(options) {
+    const starting = !this.runId
     const connection = await this.connect(options)
     if (connection.runId !== this.activeConnection?.runId) {
       this.activeConnection = connection
@@ -86,6 +88,8 @@ export class Speech {
       this.residentModels.clear()
     }
     this.runId = connection.runId
+    // 旧进程仍有任务时可能复用旧连接，只有新进程握手成功才算切换完成。
+    if (starting) this.setRuntimeWaiting(false)
     await this.syncResidentLimit()
     return connection
   }
@@ -102,7 +106,7 @@ export class Speech {
       this.lifecycle.run('admission', async () => {
         if (signal.aborted || this.closed) return
         await this.applyRuntimeChange()
-        if (this.runtimeWaiting || signal.aborted) return
+        if (this.needsRestart || signal.aborted) return
         const models = []
         for (const voice of voices) {
           if (signal.aborted || voices.length > (this.desiredLimit ?? 1)) return
@@ -158,16 +162,32 @@ export class Speech {
     this.appliedLimit = limit
   }
 
+  /** @param {(state: {waiting: boolean}) => void} listener 引擎配置状态。 @returns {() => void} 取消订阅。 */
+  observeRuntime(listener) {
+    return this.runtimeBus.subscribe('runtime', listener, { waiting: this.runtimeWaiting })
+  }
+
+  setRuntimeWaiting(waiting) {
+    if (this.runtimeWaiting === waiting) return
+    this.runtimeWaiting = waiting
+    this.runtimeBus.emit('runtime', { waiting })
+  }
+
+  // 旧进程已退出但新连接尚未建立时，保留提示，重试无需再次停服。
+  get needsRestart() {
+    return this.runtimeWaiting && Boolean(this.runId)
+  }
+
   /** 已受理的推理保留旧环境，下一次可受理的合成负责切换。 */
   markRuntimeChanged() {
     // 启动握手也在受理队列内，等它结束后才能判断是否已有旧配置的进程。
     return this.lifecycle.run('admission', () => {
-      this.runtimeWaiting = Boolean(this.runId && this.restart)
+      if (this.runId && this.restart) this.setRuntimeWaiting(true)
     })
   }
 
   async applyRuntimeChange() {
-    if (!this.runtimeWaiting || [...this.tasks.values()].some((task) => !task.terminal)) return
+    if (!this.needsRestart || [...this.tasks.values()].some((task) => !task.terminal)) return
     const previousPid = await this.restart()
     if (previousPid) {
       for (const owner of this.residentOwners) await this.releaseProcessOwner(owner, previousPid)
@@ -176,7 +196,6 @@ export class Speech {
     this.residentModels.clear()
     this.runId = null
     this.activeConnection = null
-    this.runtimeWaiting = false
   }
 
   /** 阻止新任务接入，关闭空闲进程后再修改组件安装记录。 */
@@ -195,7 +214,7 @@ export class Speech {
       this.residentModels.clear()
       this.runId = null
       this.activeConnection = null
-      this.runtimeWaiting = false
+      this.setRuntimeWaiting(false)
       return operation()
     })
   }
@@ -399,6 +418,7 @@ export class Speech {
   /** 拒绝新操作，并等待直接查询、提交和轮询中的文件交接全部结束。 */
   async closeOperations() {
     this.closed = true
+    this.runtimeBus.clear()
     await Promise.allSettled([...this.operations])
     const active = [...this.tasks].filter(([, task]) => !task.terminal).map(([id]) => id)
     await this.cancel(active).catch((error) => this.assets.reportMaintenance(error))

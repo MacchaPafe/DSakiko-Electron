@@ -72,6 +72,15 @@ test('Windows 主机不展示 Apple MPS 选择', async () => {
   expect((await backend.setup.getFeatureState()).appleSilicon).toBe(false)
 })
 
+test('语音引擎等待切换时，各架构和角色语音包不继承等待状态', async () => {
+  const { backend } = await fixture({ setupOptions: { platform: 'darwin', arch: 'arm64' } })
+  backend.setup.runtimeWaiting = (kind) => kind === 'gsv'
+  const catalog = await backend.setup.getCatalog({ managed: true })
+  const options = catalog.groups.flatMap((group) => group.options)
+  expect(options.some((option) => option.id === 'gsv.v5turbo')).toBe(true)
+  expect(options.filter((option) => option.waiting).map((option) => option.id)).toEqual(['gsv'])
+})
+
 async function put(root, name, data) {
   const file = path.join(root, name)
   await mkdir(path.dirname(file), { recursive: true })
