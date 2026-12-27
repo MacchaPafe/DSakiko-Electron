@@ -121,7 +121,7 @@ function buildFormatRepairResponse(body, runState) {
       (item) =>
         item?.role === 'user' &&
         typeof item.content === 'string' &&
-        item.content.includes('台词格式不合法')
+        item.content.includes('上一响应的台词格式有误')
     )
 
   if (!hasToolResult && !runState.exportedOnce) {

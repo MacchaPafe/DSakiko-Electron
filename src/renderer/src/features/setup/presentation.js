@@ -24,13 +24,6 @@ export function formatBytes(bytes, fractionDigits = null) {
   return `${number} ${units[index]}`
 }
 
-/** @param {'cpu'|'cuda'|undefined} accelerator 运行包类型。 @param {boolean} [appleSilicon] 是否为苹果芯片通用运行包。 @returns {string|null} 可展示的运行环境名称。 */
-export function acceleratorLabel(accelerator, appleSilicon = false) {
-  if (accelerator === 'cuda') return 'NVIDIA GPU'
-  if (accelerator === 'cpu') return appleSilicon ? 'CPU / Apple MPS' : 'CPU'
-  return null
-}
-
 /** @param {number|null} seconds 后端估计，不能用动画计时伪造。 @returns {string|null} 可选的剩余时间说明。 */
 export function remainingTime(seconds) {
   if (seconds == null || !Number.isFinite(seconds)) return null
@@ -40,6 +33,7 @@ export function remainingTime(seconds) {
 
 const labels = {
   waiting: '等待下载',
+  queued: '等待下载',
   planned: '等待开始',
   running: '准备中',
   downloading: '下载中',
@@ -85,9 +79,6 @@ export function taskRows(job) {
       const active = components.find((item) => !['ready', 'waiting'].includes(item.status))
       if (active) status = active.status
     }
-    const accelerator =
-      id === 'gsv' ? acceleratorLabel(job.download?.accelerator, job.download?.appleSilicon) : null
-    const name = names[id] ?? '资源组件'
-    return { id, name: accelerator ? name + ' · ' + accelerator : name, status }
+    return { id, name: names[id] ?? '资源组件', status }
   })
 }

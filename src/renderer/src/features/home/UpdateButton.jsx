@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, Download } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { describeDownload } from './download-presentation.js'
+import { useDownloadPresentation } from './use-download-presentation.js'
 import { formatUpdateStatus } from '../settings/update-status.js'
 
 /** @param {object} props 当前更新与打开设置的回调。 @returns {import('react').ReactElement|null} 侧栏更新入口。 */
@@ -52,10 +52,10 @@ export function UpdateButton({ update, onClick }) {
 /** @param {object} props 当前下载任务与打开下载中心的操作。 @returns {import('react').ReactElement|null} 可直接进入详情的任务状态。 */
 export function DownloadButton({ downloads, onClick }) {
   const { count, single } = downloads
+  const job = useDownloadPresentation(single)
   if (!count) return null
-  const job = single && describeDownload(single)
   const percent = job?.progress?.percent
-  const showProgress = job?.pause && Number.isFinite(percent)
+  const showProgress = single?.status === 'running' && Number.isFinite(percent)
   const details = job?.status ?? count + ' 项待处理'
   return (
     <Button
@@ -71,7 +71,7 @@ export function DownloadButton({ downloads, onClick }) {
       <span className="home-download-label">下载中心</span>
       <span className="home-download-count">{count}</span>
       <span className="home-download-detail">{details}</span>
-      {showProgress && <span>{percent}%</span>}
+      {showProgress && !single.download?.step && <span>{percent}%</span>}
       {showProgress && (
         <span aria-hidden="true" className="home-download-line" style={{ width: percent + '%' }} />
       )}

@@ -72,9 +72,11 @@ export async function stamp(file) {
 }
 
 /** 流式校验大文件，不把权重放入 JS 堆。 */
-export async function sha256(file, signal) {
+export async function sha256(file, signal, onProgress) {
   const hash = createHash('sha256')
-  await pipeline(createReadStream(file), hash, { signal })
+  const stream = createReadStream(file)
+  if (onProgress) stream.on('data', () => onProgress(stream.bytesRead))
+  await pipeline(stream, hash, { signal })
   return hash.digest('hex')
 }
 
@@ -101,11 +103,9 @@ export async function checkSpace(requirements) {
 }
 
 /** 文件复制可取消；只用于新路径，绝不截断已建立的硬链接。 */
-export async function copyNew(source, destination, signal) {
+export async function copyNew(source, destination, signal, onProgress) {
   await mkdir(path.dirname(destination), { recursive: true })
-  await pipeline(
-    createReadStream(source),
-    createWriteStream(destination, { flags: 'wx', mode: 0o600 }),
-    { signal }
-  )
+  const stream = createReadStream(source)
+  if (onProgress) stream.on('data', () => onProgress(stream.bytesRead))
+  await pipeline(stream, createWriteStream(destination, { flags: 'wx', mode: 0o600 }), { signal })
 }

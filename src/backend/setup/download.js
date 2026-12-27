@@ -111,18 +111,22 @@ export function hostedLive2dFetch(pathname, { transport = fetch, signal, headers
 export async function downloadFile(
   file,
   directory,
-  { fetch: transport = fetch, signal, progress = () => {} } = {}
+  { fetch: transport = fetch, signal, progress = () => {}, verify } = {}
 ) {
   await mkdir(directory, { recursive: true })
   const destination = path.join(directory, file.sha256)
   const partial = destination + '.part'
+  const checking = verify ? (bytes) => verify(bytes, file.sizeBytes) : undefined
   const exists = async (name) =>
     stat(name).catch((error) => {
       if (error.code !== 'ENOENT') throw error
       return null
     })
   const complete = await exists(destination)
-  if (complete?.size === file.sizeBytes && (await sha256(destination, signal)) === file.sha256)
+  if (
+    complete?.size === file.sizeBytes &&
+    (await sha256(destination, signal, checking)) === file.sha256
+  )
     return destination
   await rm(destination, { force: true })
   let offset = (await exists(partial))?.size ?? 0
@@ -170,7 +174,7 @@ export async function downloadFile(
   }
   if (
     (await stat(partial)).size !== file.sizeBytes ||
-    (await sha256(partial, signal)) !== file.sha256
+    (await sha256(partial, signal, checking)) !== file.sha256
   ) {
     await rm(partial, { force: true })
     throw failure('resource_hash_mismatch', '资源校验失败，可能已被更新；请刷新资源目录后重试。')

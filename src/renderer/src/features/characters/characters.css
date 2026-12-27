@@ -494,17 +494,6 @@
 .role-row h5 {
   margin: 0;
 }
-.role-voice-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.role-voice-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .role-voice-confirm {
   display: grid;
   gap: 8px;
@@ -524,12 +513,6 @@
   justify-content: flex-end;
   gap: 8px;
 }
-.role-voice-status {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--muted-foreground);
-}
-.role-voice-toggle label,
 .role-check label {
   font-size: 13px;
   font-weight: 500;
@@ -762,4 +745,125 @@
   .role-persona-avatar .character-avatar {
     transition: none;
   }
+}
+.voice-editor-dialog {
+  --dialog-width: 610px;
+}
+.voice-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(82dvh, 760px);
+  width: 100%;
+}
+.voice-editor > header {
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.voice-editor h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 650;
+}
+.voice-editor h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+.voice-editor-body {
+  overflow: auto;
+  padding: 18px 24px;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.voice-editor-body details {
+  border-radius: 10px;
+  background: var(--resource-inset);
+  border: 1px solid var(--border);
+  padding: 0 14px;
+}
+.voice-editor-body details[open] {
+  padding-bottom: 14px;
+}
+.voice-editor-body summary {
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  padding-block: 13px;
+}
+.voice-method {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 16px;
+}
+.voice-editor [role='alert'],
+.role-voice-section [role='alert'] {
+  font-size: 13px;
+  color: var(--destructive);
+  padding-inline: 12px;
+}
+.role-voice-section .role-row {
+  flex-wrap: wrap;
+}
+.role-voice-section .role-actions {
+  flex: 1;
+  min-width: 150px;
+}
+.role-voice-section .resource-install {
+  justify-content: flex-start;
+}
+.voice-editor .role-danger {
+  justify-self: start;
+}
+@media (max-width: 500px) {
+  .voice-editor > header,
+  .voice-editor-body {
+    padding: 14px;
+  }
+  .voice-editor .settings-segment {
+    flex-wrap: wrap;
+  }
+}
+
+.voice-editor-body[hidden] {
+  display: none;
+}
+.voice-editor-body {
+  align-content: start;
+  gap: 16px;
+}
+.voice-editor-body .role-emotions-block {
+  padding-top: 0;
+  border: 0;
+}
+.voice-editor-body .role-emotion-pill {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.voice-definition {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.voice-definition .role-actions {
+  flex-shrink: 0;
+}
+.voice-editor .role-section-desc {
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.voice-editor .voice-actions-menu [role='menuitem'] {
+  color: var(--foreground);
+}
+.voice-editor .voice-actions-menu [data-disabled] {
+  opacity: 0.45;
+}
+.voice-editor .voice-actions-menu [data-highlighted] {
+  background: var(--role-surface);
+}
+.voice-actions-menu {
+  max-height: min(300px, var(--radix-dropdown-menu-content-available-height));
+  overflow: auto;
 }

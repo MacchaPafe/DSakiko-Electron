@@ -91,6 +91,9 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
     void save({ detailed })
   }
 
+  function handleResume(autoResume) {
+    void save({ autoResume })
+  }
   function handleTogglePreset() {
     void save(groupState === true ? internationalDownloads : domesticDownloads)
   }
@@ -120,6 +123,13 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
         className="settings-card settings-mirror-card"
         data-highlighted={highlighted ? 'true' : undefined}
       >
+        <SwitchRow
+          title="启动时继续语音资源下载"
+          hint="仅恢复退出时正在下载或排队的任务。"
+          checked={preferences.autoResume !== false}
+          disabled={saving}
+          onCheckedChange={handleResume}
+        />
         {mode === 'simple' ? (
           <SwitchRow
             title="使用国内镜像下载"

@@ -1,48 +1,30 @@
-import { Checkbox } from '../../components/ui/checkbox.jsx'
+import { InstallResource } from './InstallResource.jsx'
+import { previewCharacters } from '../onboarding/characters.js'
 import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Check, Download, MoreHorizontal } from 'lucide-react'
+import { Check, MoreHorizontal } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { acceleratorLabel, formatBytes } from '../setup/presentation.js'
+import { formatBytes } from '../setup/presentation.js'
 
 import { VersionRemoval } from './VersionRemoval.jsx'
-import { useVoiceQuote, initialMaterials, requiredMaterial } from './use-voice-quote.js'
+
+function voiceImpact(option) {
+  const affected = option.forms?.filter((f) => f.losesVoice) ?? []
+  if (!affected.length) return '当前语音回复不受影响。'
+  const who = option.forms.length === 1 ? option.name : affected.map((f) => f.name).join('、')
+  return who + '将无法用语音回复。'
+}
 
 function resourceDetails(option, isVoice) {
-  // 版本字段可能同时包含运行环境版本和按日期发布的模型批次。
-  const versions = (option.version ?? '')
-    .split(' / ')
-    .filter((version) => version && !/^\d{4}-\d{2}-\d{2}$/.test(version))
-  const details = [
-    option.id === 'gsv' && acceleratorLabel(option.accelerator, option.appleSilicon),
-    option.using?.length > 0 && '当前配置　' + option.using.join('、'),
-    option.backup?.length > 0 && '备用模型　' + option.backup.join('、'),
-    option.id.startsWith('gsv.') &&
-      option.installed &&
-      !option.requiredBy?.length &&
-      !option.backup?.length &&
-      !option.uncertain?.length &&
-      '当前没有角色使用',
-    option.id.startsWith('gsv.') &&
-      option.installed &&
-      option.uncertain?.length > 0 &&
-      '部分自定义模型的依赖待确认',
-    !option.installed && option.requiredBy?.length > 0 && '适用于' + option.requiredBy.join('、'),
-    option.id.startsWith('gsv.') &&
-      !option.ready &&
-      option.sizeKnown &&
-      formatBytes(option.downloadBytes),
-    option.id === 'asr' && option.waiting && '已安装，等待生效',
-    option.updateAvailable && '有可用更新',
-    isVoice && option.installed && '推荐语音包',
-    ...versions,
-    option.installedBytes > 0 && formatBytes(option.installedBytes)
-  ].filter(Boolean)
-  if (isVoice && !option.installed && option.forms?.length === 1) {
-    const [form] = option.forms
-    if (form.materialBytes > 0) details.push('当前语音文件', formatBytes(form.materialBytes))
-  }
-  return details.join(' · ')
+  if (option.updateAvailable) return '有可用更新'
+  if (isVoice) return ''
+  if (option.id === 'asr' && option.waiting) return '等待生效'
+  if (option.using?.length) return option.using.length + ' 个角色正在使用'
+  if (option.uncertain?.length) return '自定义语音可能需要此模型'
+  if (option.backup?.length) return '仅作备用'
+  if (!option.installed && option.requiredBy?.length)
+    return option.requiredBy.length + ' 个角色需要此模型'
+  return ''
 }
 
 function SpeechRuntimeHint({ client, initialWaiting }) {
@@ -57,7 +39,7 @@ function SpeechRuntimeHint({ client, initialWaiting }) {
 function ResourceCard({
   option,
   gsvReady,
-  onDownload,
+  install,
   onManageStorage,
   onOpenSpeechSettings,
   onManageCharacter,
@@ -74,6 +56,22 @@ function ResourceCard({
   const moreButton = useRef(null)
   const cancelButton = useRef(null)
   const isVoice = option.id.startsWith('voice.')
+  const avatar = previewCharacters.find((role) => 'voice.' + role.id === option.id)?.avatar
+  const [removalTarget, askUninstall] = useState(null)
+  const uninstall = removalTarget === option
+  async function uninstallVoice() {
+    setPending(true)
+    setError(null)
+    try {
+      await client.setup.removeVoice(option.id, option.characterRevision)
+      askUninstall(null)
+      await refresh()
+    } catch (problem) {
+      setError(problem.message)
+    } finally {
+      setPending(false)
+    }
+  }
   const confirm = confirmation === option
   const availableBytes = estimate?.option === option ? estimate.bytes : null
   const releaseBytes = estimate?.confirm ? availableBytes : null
@@ -119,9 +117,6 @@ function ResourceCard({
       setPending(false)
     }
   }
-  function download() {
-    onDownload(option.id, option.updateAvailable ? '更新附加资源' : '安装附加资源')
-  }
   function confirmRemoval() {
     setEstimate({ option, confirm: false, bytes: availableBytes })
     setError(null)
@@ -133,7 +128,7 @@ function ResourceCard({
     requestAnimationFrame(() => moreButton.current?.focus({ preventScroll: true }))
   }
   function handleManageCharacter() {
-    if (option.characterId && onManageCharacter) onManageCharacter(option.characterId)
+    if (option.characterId && onManageCharacter) onManageCharacter(option.characterId, true)
   }
   const canManageCharacterVoice = Boolean(isVoice && option.characterId && onManageCharacter)
   const canOpenSpeechSettings = Boolean(option.id === 'gsv' && gsvReady && onOpenSpeechSettings)
@@ -145,10 +140,11 @@ function ResourceCard({
     option.ready && canOpenSpeechSettings && canManageRuntimeStorage && menuContainer
   )
   const showVoiceCleanupMenu = Boolean(
-    isVoice && option.installed && availableBytes > 0 && !confirm && menuContainer
+    isVoice && option.installed && availableBytes > 0 && !confirm && !uninstall && menuContainer
   )
   const versionMenu = option.id.startsWith('gsv.') && option.installed && menuContainer
-  const showMoreMenu = showRuntimeUninstallMenu || showVoiceCleanupMenu || versionMenu
+  const voiceMenu = isVoice && option.installed && menuContainer && !confirm && !uninstall
+  const showMoreMenu = voiceMenu || showRuntimeUninstallMenu || showVoiceCleanupMenu || versionMenu
   return (
     <article
       className="settings-card"
@@ -157,14 +153,20 @@ function ResourceCard({
       tabIndex={highlighted ? -1 : undefined}
     >
       <div className="settings-card-title">
-        <div>
-          <h4>{option.name}</h4>
-          {details && <p>{details}</p>}
-          {option.id === 'gsv' && (
-            <SpeechRuntimeHint client={client} initialWaiting={option.waiting} />
-          )}
+        <div className="resource-identity">
+          {avatar && <img src={avatar} alt="" width="38" height="38" />}
+          <div>
+            <h4>{option.id === 'asr' ? '语音转文字' : option.name}</h4>
+            {details && <p>{details}</p>}
+            {option.id === 'gsv' && (
+              <SpeechRuntimeHint client={client} initialWaiting={option.waiting} />
+            )}
+          </div>
         </div>
         <div className="settings-row-actions">
+          {!option.ready && !option.available && !option.unavailableReason && (
+            <span className="role-section-desc">暂不可用</span>
+          )}
           {option.ready && (
             <>
               <span className="settings-installed-badge">
@@ -207,11 +209,16 @@ function ResourceCard({
             </>
           )}
           {!option.ready && option.available && (
-            <Button size="sm" variant="outline" onClick={download} disabled={pending}>
-              <Download />
-              {option.updateAvailable ? '更新' : '安装'}
-              {isVoice && '推荐语音包'}
-            </Button>
+            <InstallResource
+              {...install}
+              client={client}
+              target={option.id}
+              revision={option.characterRevision}
+              estimate={isVoice ? undefined : option.additionalBytes}
+              catalogOption={option}
+              label={option.updateAvailable ? '更新' : '安装'}
+              disabled={pending}
+            />
           )}
           {showMoreMenu && (
             <DropdownMenu.Root modal={false}>
@@ -238,9 +245,6 @@ function ResourceCard({
                 >
                   {versionMenu && (
                     <>
-                      <DropdownMenu.Item onSelect={() => setVersionView('details')}>
-                        查看依赖详情
-                      </DropdownMenu.Item>
                       <DropdownMenu.Item onSelect={() => setVersionView('remove')}>
                         卸载此版本
                       </DropdownMenu.Item>
@@ -248,6 +252,11 @@ function ResourceCard({
                   )}
                   {showRuntimeUninstallMenu && (
                     <DropdownMenu.Item onSelect={onManageStorage}>前往卸载</DropdownMenu.Item>
+                  )}
+                  {voiceMenu && (
+                    <DropdownMenu.Item onSelect={() => askUninstall(option)}>
+                      卸载语音包
+                    </DropdownMenu.Item>
                   )}
                   {showVoiceCleanupMenu && (
                     <DropdownMenu.Item onSelect={confirmRemoval}>
@@ -262,13 +271,26 @@ function ResourceCard({
       </div>
       {option.unavailableReason && !option.ready && <p>{option.unavailableReason}</p>}
 
+      {uninstall && (
+        <div className="settings-confirm">
+          <p>
+            卸载{option.name}的语音包？{voiceImpact(option)}
+          </p>
+          <Button size="sm" variant="ghost" disabled={pending} onClick={() => askUninstall(null)}>
+            取消
+          </Button>
+          <Button size="sm" variant="destructive" disabled={pending} onClick={uninstallVoice}>
+            确认卸载
+          </Button>
+        </div>
+      )}
       {versionView && (
         <VersionRemoval
           option={option}
           client={client}
           refresh={refresh}
           onManageStorage={onManageStorage}
-          detailsOnly={versionView === 'details'}
+
           onClose={() => {
             setVersionView(null)
             requestAnimationFrame(() => moreButton.current?.focus())
@@ -308,20 +330,20 @@ function ResourceCard({
   )
 }
 
-const headings = ['speech', 'voices', 'asr']
+const headings = ['voices', 'asr', 'speech']
 
 /** @param {object} props 设置目录、共享任务和导航。 @returns {import('react').ReactElement} 资源状态与管理动作。 */
 export function Resources({
   client,
   target,
   gsvReady = false,
-  onDownload,
+  downloads,
   onManageStorage,
   onOpenSpeechSettings,
   onManageCharacter,
   setupState,
   setup,
-  onShowDownloads,
+
   menuContainer
 }) {
   const catalog = setupState.managedCatalog
@@ -331,14 +353,7 @@ export function Resources({
   const missing = speechOptions.filter(
     (item) => item.requiredBy?.length && !item.installed && !item.ready && item.available
   )
-  function completeVoices() {
-    onDownload(
-      missing.map((item) => item.id),
-      '补齐已有角色的语音资源'
-    )
-  }
-  const job = setupState.job?.kind === 'download' ? setupState.job : null
-
+  const install = { setup, downloads, accelerator: catalog?.accelerator }
   useEffect(() => {
     if (target && hasCatalog)
       document.getElementById('settings-resource-' + target)?.scrollIntoView({ block: 'nearest' })
@@ -363,272 +378,54 @@ export function Resources({
           {problem}
         </p>
       )}
-      {job && ['running', 'paused', 'failed'].includes(job.status) && (
-        <Button variant="outline" size="sm" onClick={onShowDownloads}>
-          <Download size={16} />
-          查看下载任务
-        </Button>
-      )}
+
       {headings.map((id) => {
         const group = catalog?.groups.find((item) => item.id === id)
-        return (
-          group && (
-            <section className="settings-stack" key={id}>
-              <h3>{group.name}</h3>
-              {id === 'speech' && missing.length > 0 && (
-                <div className="settings-row-actions">
-                  <Button variant="outline" size="sm" onClick={completeVoices}>
-                    <Download size={16} />
-                    补齐已有角色的语音资源
-                  </Button>
-                </div>
-              )}
-              {id === 'voices' && <p>在角色管理中可进一步修改角色的语音。</p>}
-              {group.options.map((option) => (
-                <ResourceCard
-                  key={option.id}
-                  option={option}
-                  gsvReady={gsvReady}
-                  highlighted={target === option.id}
+        if (!group) return null
+        const contents = (
+          <section className="settings-stack resource-group-list" key={id}>
+            {id !== 'speech' && <h3>{id === 'voices' ? '角色语音' : '语音输入'}</h3>}
+
+            {id === 'speech' && missing.length > 0 && (
+              <div className="settings-row-actions">
+                <InstallResource
+                  {...install}
                   client={client}
-                  refresh={refresh}
-                  onDownload={onDownload}
-                  onManageStorage={onManageStorage}
-                  onOpenSpeechSettings={onOpenSpeechSettings}
-                  onManageCharacter={onManageCharacter}
-                  menuContainer={menuContainer}
+                  target={missing.map((item) => item.id)}
+                  label="补齐已有角色的语音资源"
                 />
-              ))}
-            </section>
-          )
+              </div>
+            )}
+
+            {group.options.map((option) => (
+              <ResourceCard
+                key={option.id}
+                option={option}
+                gsvReady={gsvReady}
+                highlighted={target === option.id}
+                client={client}
+                refresh={refresh}
+                install={install}
+                onManageStorage={onManageStorage}
+                onOpenSpeechSettings={onOpenSpeechSettings}
+                onManageCharacter={onManageCharacter}
+                menuContainer={menuContainer}
+              />
+            ))}
+          </section>
+        )
+        if (id !== 'speech') return contents
+        return (
+          <details
+            key={id}
+            className="resource-models"
+            open={target?.startsWith('gsv') || undefined}
+          >
+            <summary>语音引擎与模型管理</summary>
+            {contents}
+          </details>
         )
       })}
     </>
-  )
-}
-
-function TurboOptions({ options, voice, changes, onChange, pending }) {
-  if (!options.length) return null
-  return (
-    <fieldset className="turbo-install-options" disabled={pending}>
-      <legend>{voice ? '语音模型' : '安装后为以下角色启用 V5 Turbo'}</legend>
-      {options.map((option) => (
-        <label key={option.characterId}>
-          <Checkbox
-            checked={
-              changes[option.characterId] ?? option.recommended ?? option.before !== 'disabled'
-            }
-            onCheckedChange={(checked) => onChange(option.characterId, checked === true)}
-            disabled={pending || option.only}
-          />
-          {voice ? '安装后使用 V5 Turbo（推荐）' : option.name}
-        </label>
-      ))}
-      <small>
-        {voice
-          ? '保留本地已有模型。仅使用 V5 时，可跳过原版 SoVITS 权重。'
-          : '保留原有模型，之后可在角色管理中切换。'}
-      </small>
-    </fieldset>
-  )
-}
-
-/** @param {object} props 资源目标、应用任务容器与下载受理后的导航。 @returns {import('react').ReactElement} 设置中的下载大小与安装确认。 */
-export function ResourceDownloadConfirmation({
-  title,
-  target,
-  formId,
-  client,
-  setup,
-  onClose,
-  onStarted
-}) {
-  const [detail, setDetail] = useState(null)
-  const [pending, setPending] = useState(false)
-  const [problem, setProblem] = useState(null)
-  const [review, setReview] = useState(null)
-  const [turboChanges, setTurboChanges] = useState({})
-  const turboOptions = review?.model ? [review.model] : (detail?.turboOptions ?? [])
-  function toggleTurbo(id, enabled) {
-    if (review && enabled)
-      setSelection((current) =>
-        Object.fromEntries(
-          Object.entries(current).map(([key, values]) => [key, { ...values, sovitsWeights: false }])
-        )
-      )
-    setTurboChanges((current) => ({ ...current, [id]: enabled }))
-  }
-  const [selection, setSelection] = useState({})
-  const {
-    turbo,
-    quote,
-    update,
-    empty,
-    error: quoteError
-  } = useVoiceQuote(client, review, selection, turboChanges, detail?.accelerator)
-  const bytes = review ? quote?.bytes : detail?.bytes
-  useEffect(() => {
-    let current = true
-    async function read() {
-      const ids = Array.isArray(target) ? target : [target]
-      const catalog = await client.setup.getCatalog({ selection: ids, managed: true })
-      const options = catalog.groups.flatMap((group) => group.options)
-      const matched = options.filter((option) => ids.includes(option.id))
-      const item = Array.isArray(target)
-        ? { name: matched.map((option) => option.name).join('、') }
-        : matched[0]
-      if (typeof target === 'string' && target.startsWith('voice.')) {
-        const value = await client.setup.reviewVoiceUpdate(
-          target,
-          formId ?? null,
-          Boolean(item?.installed && item?.ready)
-        )
-        if (!current) return
-        const selected = initialMaterials(value, value.model?.recommended)
-        setReview(value)
-        setSelection(selected)
-      }
-      const turboOptions = matched.find((option) => option.id === 'gsv.v5turbo')?.turboChoices
-      if (current)
-        setDetail({
-          item,
-          turboOptions,
-          bytes: catalog.selectionDownloadBytes,
-          accelerator: catalog.accelerator
-        })
-    }
-    read().catch((error) => {
-      if (current) setProblem(error.message)
-    })
-    return () => {
-      current = false
-    }
-  }, [client, target, formId])
-  function toggle(formId, key) {
-    setSelection((current) => ({
-      ...current,
-      [formId]: { ...current[formId], [key]: !current[formId][key] }
-    }))
-  }
-  async function start() {
-    setPending(true)
-    setProblem(null)
-    try {
-      const changed = turboOptions
-        .filter(
-          (item) =>
-            Object.hasOwn(turboChanges, item.characterId) &&
-            turboChanges[item.characterId] !== (item.before !== 'disabled')
-        )
-        .map(({ characterId, packageId, contentId, before }) => ({
-          characterId,
-          packageId,
-          contentId,
-          before,
-          enabled: turboChanges[characterId]
-        }))
-      const voiceUpdate = review ? { ...update, quote: quote.token } : undefined
-      await setup.downloadManaged(
-        target,
-        voiceUpdate,
-        detail.accelerator,
-        review ? undefined : changed
-      )
-      onStarted()
-    } catch (error) {
-      setProblem(error.message)
-    } finally {
-      setPending(false)
-    }
-  }
-  function close() {
-    if (!pending) onClose()
-  }
-  const accelerator = acceleratorLabel(detail?.item?.accelerator, detail?.item?.appleSilicon)
-  return (
-    <div className="settings-resource-download-content" data-dialog-busy={pending || undefined}>
-      <header>
-        <h2 tabIndex={-1} data-dialog-focus>
-          {title}
-        </h2>
-        {detail?.item && bytes != null && (
-          <p role="status">
-            {detail.item?.name}
-            {detail.item.sourceLabel && ' · ' + detail.item.sourceLabel}
-            {accelerator && ' · ' + accelerator}
-            {review?.version && ' · v' + review.version} · 预计下载 {formatBytes(bytes)}
-          </p>
-        )}
-      </header>
-      {review && !quote && !quoteError && <p role="status">正在计算所选文件大小…</p>}
-      {quoteError && (
-        <p className="settings-error" role="alert">
-          {quoteError}
-        </p>
-      )}
-      {quote?.dependencies.includes('gsv.v5turbo') && <p>包含 V5 Turbo 共享模型。</p>}
-      {quote?.dependencies.includes('gsv.v2ProPlus') && <p>包含 V2 Pro / Pro Plus 依赖。</p>}
-      <TurboOptions
-        options={turboOptions}
-        voice={Boolean(review)}
-        changes={turboChanges}
-        onChange={toggleTurbo}
-        pending={pending}
-      />
-      {review && (
-        <div className="voice-update-items">
-          {review.forms.map((form) => (
-            <fieldset key={form.id} disabled={pending}>
-              <legend>
-                {form.name}
-                {review.forms.length > 1 ? ' · ' + form.id : ''}
-              </legend>
-              {!form.changes.length && <p>当前材料与语音包一致。</p>}
-              {form.changes.map((item) => (
-                <label key={item.key}>
-                  <Checkbox
-                    disabled={pending || requiredMaterial(item, turbo)}
-                    checked={requiredMaterial(item, turbo) || !!selection[form.id]?.[item.key]}
-                    onCheckedChange={() => toggle(form.id, item.key)}
-                  />
-                  <span>
-                    {item.label}
-                    {requiredMaterial(item, turbo) && ' · 必需'}
-                    {item.key === 'sovitsWeights' && turbo && ' · 仅作备用'}
-                    {item.removed && '（移除）'}
-                    {item.modified && ' · 已自行修改'}
-                    <small>当前 · {item.currentMaterial}</small>
-                    <small>新版 · {item.newMaterial}</small>
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-          ))}
-        </div>
-      )}
-      {!detail && !problem && (
-        <p className="settings-status-delayed" role="status">
-          正在检查下载大小…
-        </p>
-      )}
-      {detail && !review && (!detail.item || detail.bytes == null) && (
-        <p className="settings-error" role="alert">
-          暂时无法确认下载大小。请返回附加资源并重试。
-        </p>
-      )}
-      {problem && (
-        <p className="settings-error" role="alert">
-          {problem}
-        </p>
-      )}
-      <footer className="settings-row-actions">
-        <Button variant="outline" onClick={close} disabled={pending}>
-          取消
-        </Button>
-        <Button onClick={start} disabled={pending || !detail?.item || bytes == null || !!empty}>
-          {pending ? '正在准备…' : review ? (!bytes ? '应用到人格' : '下载并应用') : '开始下载'}
-        </Button>
-      </footer>
-    </div>
   )
 }

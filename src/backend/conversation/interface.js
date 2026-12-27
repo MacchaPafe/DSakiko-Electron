@@ -6,7 +6,9 @@ import {
 } from './replay-scene.js'
 import { acceptedTurn, compactReceipts, replacementMaterial, snapshotChat } from './receipts.js'
 import { characterContext } from '../llm/context.js'
-import { voiceStyleOptions } from '../../shared/reply-voice.js'
+import { replayableMessages } from '../llm/replay.js'
+import { speakingOptions } from '../../shared/voice-directory.js'
+import { missingVoiceMaterials } from '../../shared/reply-voice.js'
 import { selectVoice } from '../speech/voice-selection.js'
 import { spokenText } from '../speech/spoken-text.js'
 import { historicalCharacterNames, participantIssue, requireParticipants } from './participants.js'
@@ -1071,6 +1073,7 @@ export class Conversations {
             outcome: copy(message.outcome)
           })
       }
+      messages = replayableMessages(messages)
       if (messages.length) {
         const originalInputRetained = messages[0].kind !== 'abstract'
         const runtimeControls = originalInputRetained ? turn.meta.runtimeControls : undefined
@@ -1303,7 +1306,7 @@ export class Conversations {
             chat.mode === 'scripted-dialogue' ? scene.slots[index].layout.direction : null
           ),
           name: character.name,
-          voiceStyles: voiceStyleOptions(character.voice),
+          ...speakingOptions(originals[index].voice),
           selfNameMode: character.selfNameMode,
           forms: copy(character.forms),
           formId: character.formId,
@@ -1702,6 +1705,7 @@ export class Conversations {
     const preloadSignal = AbortSignal.any([signal, preparation.signal])
     const discardPreview = () => this.discardFirstLine(run)
     signal.addEventListener('abort', discardPreview, { once: true })
+    let generationFailed = false
     let performanceSettings = run.prepared.performanceSettings
     try {
       signal.throwIfAborted()
@@ -1777,6 +1781,8 @@ export class Conversations {
       // 等的是后端计划终态；客户端关闭、卡顿或静音都不参与完成条件。
       await Promise.all(run.guides.map((id) => this.performance.waitForGuideFinish(id)))
     } catch (error) {
+      // 失败清理也会 abort，先区分外部取消与生成出错。
+      generationFailed = !signal.aborted && error?.problem?.code !== 'cancelled'
       await this.queue.run(state.chat.id, async () => {
         await this.performance.setActivity(state.sequenceId, 'idle')
         run.execution.state = 'terminated'
@@ -1802,11 +1808,7 @@ export class Conversations {
       signal.removeEventListener('abort', discardPreview)
       this.discardFirstLine(run)
       await Promise.allSettled(run.previewCleanup)
-      const diagStatus = run.controller.signal.aborted
-        ? 'cancelled'
-        : run.execution.state === 'terminated'
-          ? 'failed'
-          : 'completed'
+      const diagStatus = generationFailed ? 'failed' : signal.aborted ? 'cancelled' : 'completed'
       this.diagnostics?.finishRun(run.diagHandle, diagStatus)
       run.fakeRelease?.()
       await this.queue.run(state.chat.id, async () => {
@@ -1974,22 +1976,53 @@ export class Conversations {
    * @param {string} characterId 本地说话人。 @param {string} text 日语原文。
    * @returns {Promise<string>} MP3 的 Base64 数据。
    */
-  async previewReading(characterId, text) {
-    requireValue(typeof text === 'string' && text.trim() && text.length <= 120, 'invalid_preview')
+  async previewReading(characterId, text, options = {}) {
+    const { formId, language = 'ja', draft, voiceStyle, delivery, prepareOnly } = options
+    requireValue(['ja', 'en', 'zh', 'yue', 'ko'].includes(language), 'invalid_preview')
+    requireValue(
+      typeof text === 'string' && (prepareOnly || text.trim()) && text.length <= 120,
+      'invalid_preview'
+    )
     return this.assets.using({}, async (owner) => {
-      const capability = await this.characters.acquireCapabilities(owner, characterId, {})
+      const capability = await this.characters.acquireCapabilities(owner, characterId, {
+        formId,
+        previewVoice: !!formId
+      })
       const global = await this.settings.get()
+      if (draft) {
+        requireValue(
+          formId &&
+            !missingVoiceMaterials(draft.voice).length &&
+            (!draft.voiceMode || ['original', 'v5turbo'].includes(draft.voiceMode)),
+          'invalid_preview',
+          '请先补齐模型和默认录音。'
+        )
+        await this.assets.addReferences(owner, extractAssetReferences(draft.voice))
+        capability.voice = copy(draft.voice)
+        capability.voiceMode = draft.voiceMode
+      }
       const selected = await selectVoice(capability, global, this.assets, () =>
         this.setup.installations()
       )
+      if (prepareOnly) {
+        if (
+          global.speechStartup.warmupOnStartup &&
+          selected.voice?.gptWeights &&
+          selected.voice?.sovitsWeights &&
+          (await this.setup.gsvReady())
+        ) {
+          await this.speech.preload?.(uuid(), [selected.voice], new AbortController().signal)
+        }
+        return ''
+      }
       const request = await this.speechRequest(
         {
           speech: global.speech,
           japaneseReadings: global.japaneseReadings,
           capabilities: [selected]
         },
-        { speakerId: characterId, formId: capability.formId, emotion: null },
-        { text: spokenText(text), language: 'ja' }
+        { speakerId: characterId, formId: capability.formId, emotion: null, voiceStyle, delivery },
+        { text: spokenText(text), language }
       )
       const taskId = await this.speech.submit(request)
       try {

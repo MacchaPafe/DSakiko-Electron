@@ -2,6 +2,48 @@ import { createHash } from 'node:crypto'
 import { copy, requireValue } from '../core/support.js'
 import { normalizeConnection, requiresStableThinkingPrefix } from './connections.js'
 
+const legacyRepairPrompt =
+  '上一响应的台词格式有误。请按当前有效的台词格式和最新演出要求重新输出台词 JSON，不要重复执行工具。'
+
+/**
+ * 纠正成功时完整回放。整轮没有有效台词时，失败正文只留在本地存档。
+ * @param {object[]} messages 单轮的上下文投影，已与存档分离。
+ * @returns {object[]} 下一轮可见的消息。
+ */
+export function replayableMessages(messages) {
+  const hasDialogue = messages.some(
+    (message) =>
+      message.kind === 'assistant' && message.parts.some((part) => part.kind === 'dialogue')
+  )
+  if (hasDialogue) return messages
+
+  return messages.filter((message) => {
+    if (message.kind !== 'assistant') return true
+    const saved = message.protocol
+    if (saved?.version !== 1 || !Array.isArray(saved.content)) return true
+    // 纠正请求也可能触发工具。保留调用、结果和演出更新，只去掉纠正指令。
+    if (saved.promptAdditions)
+      saved.promptAdditions = saved.promptAdditions.filter(
+        (text, index) => !(saved.formatRepair && index === 0) && text !== legacyRepairPrompt
+      )
+    if (message.parts.some((part) => part.kind === 'tool-call')) return true
+
+    // 旧存档也能通过“有原文却没有台词或本地调用”识别失败响应。
+    if (!saved.content.some((part) => part.type === 'text' && part.text?.trim())) return true
+    const results = saved.content.filter((part) => part.type === 'tool-result')
+    const calls = saved.providerOptions?.deepseek?.server_tool_calls
+    if (!results.length && !calls?.length) return false
+
+    // 原生联网结果与失败正文可能同处一条消息。只回传结果或网页签名。
+    if (saved.projectionFingerprint !== fingerprint(semanticParts(message.parts))) return false
+    message.parts = []
+    saved.content = results.length ? results : [{ type: 'text', text: '' }]
+    saved.providerOptions = calls?.length ? { deepseek: { server_tool_calls: calls } } : {}
+    saved.projectionFingerprint = fingerprint([])
+    return true
+  })
+}
+
 const metadataFields = {
   anthropic: ['signature', 'redactedData'],
   openai: ['itemId', 'reasoningEncryptedContent', 'phase', 'parallelToolCall'],

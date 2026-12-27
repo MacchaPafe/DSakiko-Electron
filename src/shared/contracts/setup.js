@@ -3,7 +3,7 @@
  * @typedef {{characters?: boolean, connections?: boolean, chats?: boolean, gsv?: boolean}} LegacySelection
  * @typedef {{characterId:string,packageId:string,contentId:string,before:import('../turbo-voice.js').TurboPreference,enabled:boolean}} TurboChoice 下载确认时更改的角色推理偏好。
  * @typedef {{key:string, before:string}} VoiceUpdateItem 已确认更新的材料及确认时的指纹。
- * @typedef {{id:string, characterId:string, contentId:string, forms:Array<{id:string, items:VoiceUpdateItem[]}>, mode?:'original'|'v5turbo', quote?:string, turboChoice?: TurboChoice}} VoiceUpdateSelection 绑定角色、发布版本与形态的语音包更新选择。
+ * @typedef {{id:string, characterId:string, contentId:string, forms:Array<{id:string, mode?:'original'|'v5turbo',items:VoiceUpdateItem[]}>, mode?:'original'|'v5turbo', quote?:string, turboChoice?: TurboChoice}} VoiceUpdateSelection 绑定角色、发布版本与形态的语音包更新选择。
  * @typedef {{kind: 'legacy', scanId: string, include?: LegacySelection} | {kind: 'download', selection: ResourceChoice[], preparationId?: string|null, accelerator?: 'auto'|'cpu'|'cuda', managed?: boolean, voiceUpdate?: VoiceUpdateSelection, turboChoices?: TurboChoice[]}} SetupPlanRequest
  */
 
@@ -13,7 +13,7 @@
  * @typedef {object} SetupSnapshot
  * @property {string} id 计划和任务共用的持久身份。
  * @property {'legacy'|'download'} kind 资料导入或附加资源下载。
- * @property {'planned'|'running'|'paused'|'failed'|'cancelled'|'succeeded'} status 当前任务状态。
+ * @property {'planned'|'queued'|'running'|'paused'|'failed'|'cancelled'|'succeeded'} status 当前任务状态。
  * @property {string|null} preparationId 所属初始化准备身份；普通后台下载为空。
  * @property {string} phase 当前阶段，重连以整个快照为准。
  * @property {number} expiresAt 尚未执行的计划有效期；暂停任务不按此字段删除。
@@ -24,7 +24,7 @@
  * @property {object|null} progress 当前文件或组件的进度。
  * @property {object[]} results 已提交项目。
  * @property {Record<string, {status: string, total: number, completed: number, problem?: import('./common.js').Problem|null}>|null} items 旧版导入的分类提交状态。
- * @property {{bytes: number, totalBytes: number, appleSilicon?: boolean, accelerator?: 'cpu'|'cuda', cpuFallbackBytes?: number|null, bytesPerSecond: number|null, remainingSeconds: number|null, components: Array<{id: string, status: string, problem: import('./common.js').Problem|null}>}|null} download 下载任务的累计进度、安装阶段与可用的 CPU 回退。
+ * @property {{targets?: string[],queuedAt?: number,step?:{label:string,start:number,end:number,since?:number,duration?:number,completed:number,total:number},bytes: number, totalBytes: number, appleSilicon?: boolean, accelerator?: 'cpu'|'cuda', cpuFallbackBytes?: number|null, bytesPerSecond: number|null, remainingSeconds: number|null, components: Array<{id: string, status: string, problem: import('./common.js').Problem|null}>}|null} download 下载任务的累计进度、安装阶段与可用的 CPU 回退。
  * @property {object[]} warnings 缺失或未转换项目，不包含连接凭据。
  * @property {import('./common.js').Problem|null} problem 可展示的失败信息。
  */

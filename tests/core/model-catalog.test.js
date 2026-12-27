@@ -459,3 +459,74 @@ test('旧动作和表情分别寻找编号变体，缺失情绪时不误用笑�
   expect(resolvePerformance(value, null, null).motion.id).toBe('mtn_smile01')
   expect(selection).toEqual({ motion: 'mtn_nod02', expression: 'exp_pale03' })
 })
+
+test.each(['v2', 'v3'])(
+  '平静台词按角色避开上次动作，缺少轻动作时自然待机，兼容旧标签 %s',
+  async (version) => {
+    const motions = Object.fromEntries(
+      ['sing', 'mtn_nod01', 'maskoff', 'idle', 'custom', 'dance'].map((id) => [
+        id,
+        {
+          variants: { C: { member: id + '.mtn', durationMs: 1000 } }
+        }
+      ])
+    )
+    const catalog = {
+      version,
+      motions,
+      groups: { talking_motion: ['sing'], idle_motion: ['idle'], neutral: ['maskoff', 'custom'] },
+      expressions: { exp_idle01: { member: 'default' }, smile: { member: 'smile' } },
+      states: { mask: { off: { motion: 'maskoff' } } }
+    }
+    const scene = {
+      slots: [
+        { id: 'a', presentation: {} },
+        { id: 'b', presentation: {} }
+      ]
+    }
+    const planner = new Performance({ resolveModel: async () => catalog })
+    const line = {
+      slotId: 'a',
+      text: '嗯。',
+      emotion: 'neutral',
+      performance: { motion: 'auto', expression: 'auto' }
+    }
+    const plans = await planner.resolveGuides(scene, [line, { ...line, slotId: 'b' }, line, line])
+    expect(plans.map((x) => x.resolvedPerformance.motion.id)).toEqual([
+      'custom',
+      'custom',
+      'mtn_nod01',
+      'custom'
+    ])
+    const chosen = resolvePerformance(catalog, { motion: 'dance', expression: 'smile' }, 'neutral')
+    expect(chosen.motion.id).toBe(version === 'v3' ? 'dance' : 'custom')
+    if (version === 'v3') {
+      expect(plans[0].resolvedPerformance.expression.id).toBe('exp_idle01')
+      expect(chosen.expression.id).toBe('smile')
+    }
+    delete catalog.groups.neutral
+    const two = await planner.resolveGuides(scene, [line, line], { timedDialogue: true })
+    expect(two.map((x) => x.resolvedPerformance.motion.id)).toEqual(['mtn_nod01', 'idle'])
+    expect(two[1].resolvedPerformance.motionCues).toBeUndefined()
+    delete motions.mtn_nod01
+    expect(resolvePerformance(catalog, null, 'neutral').motion.id).toBe('idle')
+    expect(resolvePerformance(catalog, null, 'label_6').group).toBe('fear')
+    delete motions.idle
+    expect(resolvePerformance(catalog, null, 'neutral').motion).toBeNull()
+    await planner.close()
+  }
+)
+
+test('未配置 neutral 的模型轮换两个轻动作后保留一次自然停顿', () => {
+  const ids = ['mtn_nod01', 'mtn_nod02', 'mtn_idle01']
+  const motions = Object.fromEntries(ids.map((id) => [id, { variants: { C: { member: id } } }]))
+  let previousMotion
+  const sequence = Array.from({ length: 4 }, () => {
+    const result = resolvePerformance({ version: 'v3', motions }, null, 'neutral', {
+      previousMotion
+    })
+    previousMotion = result.motion.member
+    return result.motion.id
+  })
+  expect(sequence).toEqual([...ids, ids[0]])
+})

@@ -95,6 +95,7 @@ test('语音允许分次配置和停用，情绪各自持有参考材料', () =>
   const complete = sampleVoice()
   setReplyVoice(form, complete, true)
   setReplyVoice(form, complete, false)
-  expect(form.voice).toBeNull()
+  expect(form.replyVoiceEnabled).toBe(false)
+  expect(form.voice).toEqual(complete)
   expect(configuredVoice(form)).toEqual(complete)
 })

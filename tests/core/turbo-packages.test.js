@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { StorageSpace } from '../../src/main/storage-space.js'
+import { prepareInstall } from '../../src/renderer/src/features/settings/use-voice-quote.js'
 import { removalNotice } from '../../src/renderer/src/features/setup/presentation.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { selectVoice } from '../../src/backend/speech/voice-selection.js'
@@ -178,6 +179,11 @@ test('双人格只更新一方时保留另一方原模型，本地应用后也�
   const local = await setup.reviewVoiceUpdate('voice.anon', 'second', true)
   await setup.applyVoiceUpdate(choose(local))
   expect(await selected('anon', 'second')).toBe(true)
+  expect(await selected()).toBe(true)
+  const edited = await characters.get('anon')
+  edited.forms[1].voiceMode = 'original'
+  await characters.save(edited)
+  expect(await selected('anon', 'second')).toBe(false)
   expect(await selected()).toBe(true)
 })
 
@@ -460,4 +466,63 @@ test('卸载预览只扣除将随本机语音进程退出的租约，保留其�
   expect(stops).toBe(1)
   for (const ref of [baseSovits, vocoder])
     expect((await assets.state()).assets[ref.id]).toBeUndefined()
+})
+
+test('推荐安装只取共享模型，更新时保留自定义台词，卸载仍保留自定义配置', async () => {
+  const { setup, characters, voice, install } = await fixture()
+  const ids = ['voice.anon']
+  const plan = () => prepareInstall({ setup }, ids, 'cpu')
+  await install(ids, { voiceUpdate: (await plan()).update })
+  const role = await characters.get('anon')
+  expect(role.forms[0].voice.sharedSovits).toBe('v5turbo')
+  expect(role.forms[0].voice.sovitsWeights).toBeFalsy()
+  role.forms[0].voice.defaultReference.text = '我的台词'
+  await characters.save(role)
+  voice('anon', '新参考')
+  const next = await plan()
+  expect(next.replace).toBeTruthy()
+  await install(ids, { voiceUpdate: next.update })
+  const current = await characters.get('anon')
+  expect(current.forms[0].voice.defaultReference.text).toBe('我的台词')
+  await expect(setup.removeVoice(ids[0], role.revision)).rejects.toMatchObject({
+    problem: { code: 'revision_conflict' }
+  })
+  await setup.removeVoice(ids[0], current.revision)
+  expect((await characters.get('anon')).forms[0].voice.defaultReference.text).toBe('我的台词')
+  expect((await setup.installations())['gsv.v5turbo']).toBeTruthy()
+})
+test('卸载没有修改的语音包只清除它绑定的配置', async () => {
+  const { setup, characters, install } = await fixture()
+  const ids = ['voice.anon']
+  const plan = await prepareInstall({ setup }, ids, 'cpu')
+  await install(ids, { voiceUpdate: plan.update })
+  await setup.removeVoice(ids[0], (await characters.get('anon')).revision)
+  expect((await characters.get('anon')).forms[0].voice).toBeNull()
+  expect((await setup.installations())['gsv.v5turbo']).toBeTruthy()
+})
+
+test('另一角色排队，重复提交复用同一任务，执行前跳过已安装的共享版本', async () => {
+  const { setup } = await fixture()
+  const first = { kind: 'download', managed: true, selection: ['gsv.v5turbo'] }
+  const second = { ...first, selection: ['gsv.v5turbo', 'voice.soyo'] }
+  const a = await setup.createPlan(first)
+  const b = await setup.createPlan(second)
+  let release
+  const wait = new Promise((resolve) => {
+    release = resolve
+  })
+  const fetch = setup.transport
+  setup.transport = async (...args) => {
+    await wait
+    return fetch(...args)
+  }
+  try {
+    await setup.start(a.id)
+    expect((await setup.start(b.id)).status).toBe('queued')
+    expect((await setup.createPlan(second)).id).toBe(b.id)
+  } finally {
+    release()
+  }
+  await expect.poll(async () => (await setup.getJob(b.id)).status).toBe('succeeded')
+  expect((await setup.installations())['gsv.v5turbo'].jobId).toBe(a.id)
 })

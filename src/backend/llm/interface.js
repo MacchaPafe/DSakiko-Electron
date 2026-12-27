@@ -1,7 +1,7 @@
-import { isDelivery } from '../../shared/reply-voice.js'
+import { parseDialogue, correctionPrompt } from './dialogue-output.js'
 import { loggedOperation, logFault } from '../core/operation-log.js'
 import path from 'node:path'
-import { characterContext, dialogueProjection, speakerNames } from './context.js'
+import { characterContext, dialogueProjection } from './context.js'
 import { fileURLToPath } from 'node:url'
 import nunjucks from 'nunjucks'
 import Ajv from 'ajv'
@@ -33,6 +33,17 @@ import { uuid, copy, requireValue, failure, problem, fingerprint } from '../core
 import { extractDiagnosticUsage } from '../diagnostics/usage.js'
 import { createDiagnosticTransport } from '../diagnostics/transport.js'
 
+function cleanDialogueContent(content, lines) {
+  const text = JSON.stringify({ lines: dialogueProjection(lines) })
+  let emitted = false
+  return content.flatMap((part) => {
+    if (part.type !== 'text') return [part]
+    if (emitted) return []
+    emitted = true
+    return [{ ...part, text }]
+  })
+}
+
 class PromptTemplateLoader extends nunjucks.FileSystemLoader {
   getSource(name) {
     const source = super.getSource(name)
@@ -44,6 +55,7 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
 
 /**
  * @typedef {object} AgentCharacter
+ * @property {Array<{id:string,name:string,description:string,styles?:string[]}>} [deliveries] 可选语气。
  * @property {Array<{id:string, name:string, description:string}>} [voiceStyles] 当前形态可选择的声线。
  * @property {string} id 角色 ID。
  * @property {string} formId 当前形态 ID。
@@ -93,7 +105,7 @@ class PromptTemplateLoader extends nunjucks.FileSystemLoader {
  * @property {string} text 台词正文。
  * @property {string | null} translation 台词翻译。
  * @property {string | null} emotion 情绪标签。
- * @property {keyof typeof import('../../shared/reply-voice.js').deliveryNames} [delivery] 可选的朗读语气。
+ * @property {string} [delivery] 可选的朗读语气。
  * @property {string} [voiceStyle] 可选的声线。
  * @property {import('../../shared/contracts/presentation.js').PerformanceSelection} performance 模型选择的动作与表情。
  */
@@ -533,57 +545,9 @@ export class Agent {
    * 解析并校验模型输出的 JSON 台词结构，确保发言角色、形态、动作和表情均在本轮允许的范围内。
    */
   lines(text, request) {
-    const invalidMessage = '模型返回了无法解析的内容，请尝试重新生成'
-    const validate = (condition) => requireValue(condition, 'invalid_output', invalidMessage)
-    let output
-    try {
-      output = JSON.parse(text)
-    } catch {
-      throw failure('invalid_output', invalidMessage)
-    }
-    validate(Array.isArray(output?.lines) && output.lines.length > 0 && output.lines.length <= 100)
-    const speakers = speakerNames(request.characters)
-    return output.lines.map((line) => {
-      const character = speakers.find((item) => item.speaker === line?.speaker)
-      validate(character && typeof line.text === 'string' && line.text.trim().length > 0)
-      const translation = line.translation ?? null
-      validate(
-        request.options.translationLanguage
-          ? typeof translation === 'string' && translation.trim().length > 0
-          : translation === null
-      )
-      validate(
-        ['happiness', 'sadness', 'anger', 'surprise', 'fear', 'disgust', 'like'].includes(
-          line.emotion
-        )
-      )
-      const selection = character.modelVersion === 'v3' ? (line.performance ?? {}) : {}
-      validate(typeof selection === 'object' && !Array.isArray(selection))
-      const performance = { motion: 'auto', expression: 'auto' }
-      for (const [key, catalog] of [
-        ['motion', character.performances.motions],
-        ['expression', character.performances.expressions]
-      ]) {
-        const choice = selection[key]
-        if (choice == null || (typeof choice === 'string' && choice.trim() === '')) continue
-        validate(choice === 'auto' || catalog.some((option) => option.id === choice))
-        performance[key] = choice
-      }
-      return {
-        id: uuid(),
-        speakerId: character.id,
-        speakerLabel: character.speaker,
-        formId: character.formId,
-        text: line.text,
-        translation,
-        emotion: line.emotion,
-        ...(isDelivery(line.delivery) && { delivery: line.delivery }),
-        ...(character.voiceStyles?.some((style) => style.id === line.voiceStyle) && {
-          voiceStyle: line.voiceStyle
-        }),
-        performance
-      }
-    })
+    const { lines } = parseDialogue(text, request)
+    requireValue(lines, 'invalid_output', '模型返回了无法解析的内容，请尝试重新生成')
+    return lines
   }
 
   /** 有语音的轮次允许提前准备一条完整台词，保存和工具执行统一等待最终响应。 */
@@ -594,8 +558,9 @@ export class Agent {
         observer.onFirstLine &&
           ((object) => {
             try {
-              const [line] = this.lines('{"lines":[' + object + ']}', request)
-              if (!toolStarted) observer.onFirstLine(line)
+              const result = parseDialogue('{"lines":[' + object + ']}', request)
+              const line = result.lines?.[0] ?? result.preview
+              if (line && !toolStarted) observer.onFirstLine(line)
             } catch {
               // 首句只用于提前合成，完整输出仍按原有规则校验和修复。
             }
@@ -770,6 +735,7 @@ export class Agent {
       ])
     )
     if (request.chatgptWebSearch) tools.web_search = chatGPTWebSearchTool
+    let pendingTranslation = null
     let repairs = 0
     let usage = null
     let nextPhase = 'generation'
@@ -794,6 +760,19 @@ export class Agent {
     for (let step = 0; step < request.options.limits.maxSteps; step += 1) {
       signal?.throwIfAborted()
       const stepPhase = nextPhase
+      const draft = pendingTranslation
+      pendingTranslation = null
+      // 补译只处理已有台词，临时撤下本地与服务端工具。下一步仍使用原始配置。
+      const stepRequest = draft
+        ? {
+            ...request,
+            tools: [],
+            toolDefinitions: [],
+            chatgptWebSearch: false,
+            deepseek: request.deepseek && { ...request.deepseek, native: [], title: false }
+          }
+        : request
+      const repairKind = draft ? '补译' : stepPhase === 'format-repair' ? '完整重写' : '生成'
       let performanceControls
       if (observer.readPerformanceCapabilities) {
         const latest = await observer.readPerformanceCapabilities()
@@ -805,7 +784,7 @@ export class Agent {
         }
       }
       // 将新增工具结果及规则计入本次预算，保留已发送的历史前缀。
-      const current = await this.inspectContext(request, messages)
+      const current = await this.inspectContext(stepRequest, messages)
       requireValue(
         current.fit !== 'over-budget',
         'context_over_budget',
@@ -815,8 +794,8 @@ export class Agent {
       const diagCollector = request.diagnostics
         ? createDiagnosticTransport(baseTransport, Boolean(request.diagnostics.captureEnabled))
         : null
-      const wire = request.deepseek
-        ? nativeRequest(messages, request.deepseek, diagCollector?.fetch ?? baseTransport)
+      const wire = stepRequest.deepseek
+        ? nativeRequest(messages, stepRequest.deepseek, diagCollector?.fetch ?? baseTransport)
         : { messages }
       const stepTransport = wire.transport ?? diagCollector?.fetch ?? request.transport ?? undefined
       const stepStartedAt = Date.now()
@@ -836,12 +815,18 @@ export class Agent {
         request.diagnostics && describeControls(request.runtimeControls, performanceControls)
       let response
       try {
-        response = await this.generateDialogue(request, observer, signal, stepTransport, {
-          system,
-          messages: wire.messages,
-          ...(request.deepseek ? { include: { responseBody: true } } : {}),
-          tools
-        })
+        response = await this.generateDialogue(
+          stepRequest,
+          draft ? {} : observer,
+          signal,
+          stepTransport,
+          {
+            system,
+            messages: wire.messages,
+            ...(request.deepseek ? { include: { responseBody: true } } : {}),
+            tools: draft ? {} : tools
+          }
+        )
       } catch (error) {
         observer.discardFirstLine?.()
         if (request.diagnostics?.recordStep) {
@@ -854,6 +839,7 @@ export class Agent {
           })
           request.diagnostics.recordStep({
             phase: stepPhase,
+            dialogue: { mode: repairKind, result: '请求中断', issues: [], fixes: [] },
             runtimeControls,
             status: isCancelled ? 'cancelled' : 'failed',
             attempts: diagCollector?.attempts.length ?? 1,
@@ -868,8 +854,8 @@ export class Agent {
                     modelId: request.connection.modelId,
                     protocol: normalizedConn.protocol,
                     reasoning: request.options.reasoning,
-                    declaredTools: declaredToolNames,
-                    allowedTools: allowedToolNames,
+                    declaredTools: draft ? [] : declaredToolNames,
+                    allowedTools: draft ? [] : allowedToolNames,
                     worldbookHits: request.supplementalContext ?? [],
                     runtimeControls,
                     contextInspection: {
@@ -883,7 +869,7 @@ export class Agent {
                   prompt: {
                     system,
                     messages: wire.messages,
-                    toolDeclarations
+                    toolDeclarations: draft ? [] : toolDeclarations
                   },
                   outbound: {
                     attempts: diagCollector?.attempts ?? [],
@@ -910,7 +896,13 @@ export class Agent {
         reasoningTokens: stepUsage.reasoningTokens
       }
       const responseId = uuid()
-      const content = responseContent(response, request.chatgptWebSearch)
+      // 兼容端点可能无视空工具列表。SDK 也会把未声明的调用转成 tool-error，
+      // 两者都按补译失败处理，不能执行，也不能在下一次请求中伪造工具结果。
+      const unexpectedCall =
+        draft &&
+        (response.content?.some((part) => part.type.startsWith('tool-')) ||
+          response.toolCalls?.length)
+      const content = unexpectedCall ? [] : responseContent(response, stepRequest.chatgptWebSearch)
       const messageOptions = responseOptions(response)
       const reasoningText = content
         .filter((part) => part.type === 'reasoning')
@@ -931,9 +923,36 @@ export class Agent {
         if (Object.keys(fields).length) messageOptions.deepseek = fields
       }
       const calls = content.filter((part) => part.type === 'tool-call')
+      const text = content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+      // 工具步骤的文字可能是调用说明，不能当作最终台词。空补译也要进入完整纠正。
+      const parsed =
+        !calls.length && (text.trim() || draft)
+          ? parseDialogue(
+              unexpectedCall ? '' : text,
+              request,
+              draft,
+              response.finishReason === 'length'
+            )
+          : null
+      const lines = parsed?.lines
+      const canRepair =
+        repairs < request.options.limits.maxFormatRepairs &&
+        step + 1 < request.options.limits.maxSteps
+      if (parsed?.draft && !repairs && canRepair) pendingTranslation = parsed.draft
+      let dialogue
+      if (parsed) {
+        const { fixes, issues } = parsed
+        let result = fixes.length ? '本地修复成功' : '校验通过'
+        if (!lines) result = canRepair ? '需要纠正' : '纠正失败'
+        dialogue = { mode: repairKind, result, fixes, issues }
+      }
       if (request.diagnostics?.recordStep) {
         request.diagnostics.recordStep({
           phase: stepPhase,
+          ...(dialogue && { dialogue }),
           runtimeControls,
           status: 'completed',
           attempts: diagCollector?.attempts.length ?? 1,
@@ -948,8 +967,8 @@ export class Agent {
                   modelId: request.connection.modelId,
                   protocol: normalizedConn.protocol,
                   reasoning: request.options.reasoning,
-                  declaredTools: declaredToolNames,
-                  allowedTools: allowedToolNames,
+                  declaredTools: draft ? [] : declaredToolNames,
+                  allowedTools: draft ? [] : allowedToolNames,
                   worldbookHits: request.supplementalContext ?? [],
                   runtimeControls,
                   contextInspection: {
@@ -957,12 +976,13 @@ export class Agent {
                     effectiveBudget: current.effectiveBudget,
                     fit: current.fit
                   },
-                  usage: stepUsage
+                  usage: stepUsage,
+                  dialogue
                 },
                 prompt: {
                   system,
                   messages: wire.messages,
-                  toolDeclarations
+                  toolDeclarations: draft ? [] : toolDeclarations
                 },
                 outbound: {
                   attempts: diagCollector?.attempts ?? [],
@@ -980,21 +1000,7 @@ export class Agent {
             : null
         })
       }
-      const text = content
-        .filter((part) => part.type === 'text')
-        .map((part) => part.text)
-        .join('')
-      let lines = null
-      let formatError = null
-      // 存在工具调用时本步仍在收集信息，不将伴随输出当作最终台词 JSON 解析。
-      if (!calls.length && text.trim()) {
-        try {
-          lines = this.lines(text, request)
-        } catch (error) {
-          formatError = error
-        }
-      }
-      if (!lines) observer.discardFirstLine?.()
+      if (!lines && !pendingTranslation) observer.discardFirstLine?.()
       const parts = []
       let dialogueAdded = false
       for (const part of content) {
@@ -1022,12 +1028,22 @@ export class Agent {
       const web = request.chatgptWebSearch
         ? chatGPTWebActivity(response, dialogueAdded)
         : deepSeekWebActivity(messageOptions.deepseek)
+      // 本地修复只改下一轮回放的文本。发生过纠正时，按真实协议顺序保留全部步骤。
+      const replayContent =
+        !repairs && lines && parsed.fixes.length ? cleanDialogueContent(content, lines) : content
       await observer.onResponse({
         responseId,
         title,
         appendParts: parts,
         protocol: {
-          ...saveReplay(request.connection, content, parts, contextFingerprint, messageOptions),
+          ...saveReplay(
+            request.connection,
+            replayContent,
+            parts,
+            contextFingerprint,
+            messageOptions
+          ),
+          ...(stepPhase === 'format-repair' && { formatRepair: true }),
           ...(promptAdditions.length && { promptAdditions }),
           ...(performanceControls && { performanceControls }),
           ...(web.calls.length || web.citations.length ? { serverWeb: web } : {})
@@ -1092,15 +1108,13 @@ export class Agent {
         continue
       }
       if (lines) return { status: 'completed', usage }
-      if (formatError) {
-        if (repairs >= request.options.limits.maxFormatRepairs) throw formatError
+      if (parsed) {
+        requireValue(canRepair, 'invalid_output', '模型返回了无法解析的内容，请尝试重新生成')
         // 为什么格式错误时向当前 messages 追加提示继续循环，而不是从头重新发起整轮生成：
         // 之前的步骤中可能已经执行过具有副作用的工具调用，保留已有工具结果并仅要求模型修正 JSON 格式，可避免重复执行工具。
         repairs += 1
         nextPhase = 'format-repair'
-        appendPromptAddition(
-          '上一响应的台词格式有误。请按当前有效的台词格式和最新演出要求重新输出台词 JSON，不要重复执行工具。'
-        )
+        appendPromptAddition(correctionPrompt(parsed, request, pendingTranslation))
         continue
       }
       if (request.chatgptWebSearch && web.calls.length) {

@@ -125,6 +125,8 @@ export function localStageMotions(catalog) {
 /** @param {import('../characters/model-catalog.js').ModelCatalog} catalog 模型目录。 @param {import('../../shared/contracts/presentation.js').ResolvedPerformance} plan 首个动作的解析结果。 @param {string} direction 当前方向。 @returns {import('../../shared/contracts/presentation.js').ResolvedMotion|null} 可安全重复的动作。 */
 export function resolveFollowUpMotion(catalog, plan, direction) {
   const primary = plan.motion
+  // 长句保持轻微交流姿态，不在句中重复点头。
+  if (plan.group === 'neutral') return null
   const stateMotions = new Set(
     Object.values(catalog.states ?? {}).flatMap((state) => [state.on?.motion, state.off?.motion])
   )
@@ -149,14 +151,14 @@ export function resolveFollowUpMotion(catalog, plan, direction) {
  * @param {import('../characters/model-catalog.js').ModelCatalog | object} catalog 实际目标模型目录。
  * @param {import('../../shared/contracts/presentation.js').PerformanceSelection | null} selection 原始选择。
  * @param {string | null} emotion 台词情绪。
- * @param {{direction?: 'C' | 'L' | 'R', theatre?: boolean, replay?:boolean, activity?: 'idle' | 'thinking' | 'voice-input' | null}} options 宿主方向和运行状态。
+ * @param {{direction?: 'C' | 'L' | 'R', theatre?: boolean, replay?:boolean, previousMotion?:string, activity?: 'idle' | 'thinking' | 'voice-input' | null}} options 宿主方向和运行状态。
  * @returns {import('../../shared/contracts/presentation.js').ResolvedPerformance} 可执行的包内资源与回退说明。
  */
 export function resolvePerformance(
   catalog,
   selection,
   emotion,
-  { direction = 'C', activity = null, theatre = false, replay = false } = {}
+  { direction = 'C', activity = null, theatre = false, replay = false, previousMotion } = {}
 ) {
   const normalized = String(emotion ?? '')
     .trim()
@@ -167,7 +169,9 @@ export function resolvePerformance(
   const fallbackGroup = replay ? 'idle' : 'happiness'
   const group =
     activityGroups[activity] ??
-    (legacyEmotions.includes(emotionGroup) ? emotionGroup : fallbackGroup)
+    (legacyEmotions.includes(emotionGroup) || emotionGroup === 'neutral'
+      ? emotionGroup
+      : fallbackGroup)
   const result = {
     version: catalog.version ?? null,
     group,
@@ -224,7 +228,7 @@ export function resolvePerformance(
     )
     function safeMotion(id) {
       if (stateMotions.has(id) || !playable(id)) return false
-      if (!replay) return true
+      if (!replay && group !== 'neutral') return true
       if (catalog.stateEffects?.motions?.[id]?.length) return false
       return !/mask[_-]?(?:on|off)|(?:put[_-]?on|take[_-]?off)[_-]?mask/i.test(
         id + ' ' + playable(id).member
@@ -233,28 +237,62 @@ export function resolvePerformance(
     const sibling =
       replay && explicit && numberedVariant(catalog.motions, selection?.motion, safeMotion)
     const ids = Object.keys(catalog.motions ?? {})
-    const pools = [
-      sibling && [sibling],
-      catalog.groups?.[group + '_' + direction],
-      catalog.groups?.[group],
-      theatre &&
-        catalog.groups?.Default &&
+    // talking_motion 也可能包含唱歌和演奏，自动交流只能使用无状态的轻动作。
+    if (group === 'neutral') {
+      const named = (pattern) =>
         ids.filter((id) => {
-          const words = id.toLowerCase().split(/[^a-z]+/u)
-          return theatreMotionNames[group]?.some((word) => words.includes(word))
-        }),
-      catalog.groups?.['idle_motion_' + direction],
-      catalog.groups?.idle_motion,
-      catalog.groups?.IDLE
-    ]
-    // 原始 V3 包常把所有文件放在 Default；用逻辑名识别基础待机。
-    if (theatre || replay) pools.push(ids.filter((id) => /(?:^|_)idle[0-9]*(?:_|$)/iu.test(id)))
-    if (!replay && (!theatre || (catalog.version === 'v2' && activity !== 'idle'))) pools.push(ids)
+          const file = playable(id)?.member.split('/').at(-1) ?? ''
+          return pattern.test(id) || pattern.test(file)
+        })
+      const authored = [
+        ...(catalog.groups?.['neutral_' + direction] ?? []),
+        ...(catalog.groups?.neutral ?? [])
+      ].filter(safeMotion)
+      const gestures = named(/(?:^|[_-])nod[0-9]*(?:[_.-]|$)/iu).filter(safeMotion)
+      const idle = [
+        ...(catalog.groups?.['idle_motion_' + direction] ?? []),
+        ...(catalog.groups?.idle_motion ?? []),
+        ...named(/(?:^|[_-])idle[0-9]*(?:[_.-]|$)/iu)
+      ].find(safeMotion)
+      // 连续平静对白走完一组点头后留一次自然停顿，避免两个点头动作无限交替。
+      const fresh = (id) => playable(id).member !== previousMotion
+      const previous = gestures.findIndex((id) => !fresh(id))
+      const next = gestures.slice(previous + 1).find(fresh)
+      motion =
+        sibling ||
+        authored.find(fresh) ||
+        next ||
+        (authored.length && gestures.find(fresh)) ||
+        idle ||
+        gestures.find(fresh) ||
+        authored[0] ||
+        gestures[0]
+      if (motion && motion === idle) result.group = 'idle'
+    } else {
+      const pools = [
+        sibling && [sibling],
+        catalog.groups?.[group + '_' + direction],
+        catalog.groups?.[group],
+        theatre &&
+          catalog.groups?.Default &&
+          ids.filter((id) => {
+            const words = id.toLowerCase().split(/[^a-z]+/u)
+            return theatreMotionNames[group]?.some((word) => words.includes(word))
+          }),
+        catalog.groups?.['idle_motion_' + direction],
+        catalog.groups?.idle_motion,
+        catalog.groups?.IDLE
+      ]
+      // 原始 V3 包常把所有文件放在 Default；用逻辑名识别基础待机。
+      if (theatre || replay) pools.push(ids.filter((id) => /(?:^|_)idle[0-9]*(?:_|$)/iu.test(id)))
+      if (!replay && (!theatre || (catalog.version === 'v2' && activity !== 'idle')))
+        pools.push(ids)
 
-    for (const pool of pools) {
-      if (!pool) continue
-      motion = pool.find(safeMotion)
-      if (motion) break
+      for (const pool of pools) {
+        if (!pool) continue
+        motion = pool.find(safeMotion)
+        if (motion) break
+      }
     }
   }
   if (motion) result.motion = { id: motion, ...playable(motion) }
@@ -265,7 +303,8 @@ export function resolvePerformance(
       if (explicit && selection?.expression && selection.expression !== 'auto')
         result.fallbackReasons.push('expression_unavailable')
       const safeExpression = (id) =>
-        catalog.expressions?.[id] && (!replay || !catalog.stateEffects?.expressions?.[id]?.length)
+        catalog.expressions?.[id] &&
+        ((!replay && group !== 'neutral') || !catalog.stateEffects?.expressions?.[id]?.length)
       expression =
         (replay &&
           explicit &&

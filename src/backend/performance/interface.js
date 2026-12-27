@@ -46,6 +46,7 @@ const followUpDelayMs = 3000
  * @property {boolean} closed 序列是否已关闭。
  * @property {ReturnType<typeof setTimeout> | null} timer 驱动下一个计划项结束结算的定时器句柄。
  * @property {Map<string, import('../../shared/contracts/presentation.js').ModelStateSnapshot>} modelStates 各演员位置的模型状态记录。
+ * @property {Map<string, string>} lastMotions 各位置最后一次已排定的动作文件，避免自动动作连续重复。
  * @property {Map<string, object>} mappings 各演员位置的模型动作与状态映射配置。
  * @property {import('../../shared/contracts/presentation.js').PerformanceSelection} defaultPresentation 空闲时的默认动作与表情选择。
  * @property {'idle' | 'thinking' | 'voice-input'} activity 当前宿主活动，用于动作组自动选择。
@@ -168,6 +169,7 @@ export class Performance {
       closed: false,
       timer: null,
       modelStates: new Map(),
+      lastMotions: new Map(),
       mappings,
       activity: 'idle',
       dialoguePhase: 'inactive',
@@ -576,13 +578,14 @@ export class Performance {
   }
 
   /** 将资源路径作为包内 member 输出，绝对磁盘路径不进入演出协议。 */
-  resolvedGuide(scene, mappings, guide, target = null, replay = false) {
+  resolvedGuide(scene, mappings, guide, target = null, replay = false, lastMotions) {
     const slot = scene.slots.find((item) => item.id === guide.slotId)
     const catalog = mappings.get(guide.slotId) ?? {}
     const direction = slot?.layout?.direction ?? 'C'
     const resolved = resolvePerformance(catalog, guide.performance, guide.emotion, {
       direction,
       replay,
+      previousMotion: lastMotions?.get(guide.slotId),
       theatre: slot?.supportsInward !== undefined
     })
     if (target) {
@@ -591,6 +594,8 @@ export class Performance {
       const motion = variants?.[direction] ?? variants?.[''] ?? variants?.C
       if (motion) resolved.motion = { id: guide.performance.motion, ...motion }
     }
+    if (resolved.motion) lastMotions?.set(guide.slotId, resolved.motion.member)
+    else lastMotions?.delete(guide.slotId)
     return { ...copy(guide), resolvedPerformance: resolved }
   }
 
@@ -614,14 +619,14 @@ export class Performance {
   }
 
   /** 给已解析的单人台词添加句内时标，实时与回放共用，时钟推进不需要读取文件。 */
-  planDialogue(scene, mappings, material, replay = false) {
-    const guide = this.resolvedGuide(scene, mappings, material, null, replay)
+  planDialogue(scene, mappings, material, replay = false, lastMotions) {
+    const guide = this.resolvedGuide(scene, mappings, material, null, replay, lastMotions)
     const subtitleDurationMs = this.subtitleDuration(guide)
     guide.subtitleDurationMs = subtitleDurationMs
     const plan = guide.resolvedPerformance
     // 中性待机是循环背景动作，不让整段待机长度拖延下一句。
     if (
-      replay &&
+      (replay || guide.emotion === 'neutral') &&
       plan.group === 'idle' &&
       (!guide.performance?.motion ||
         guide.performance.motion === 'auto' ||
@@ -664,12 +669,13 @@ export class Performance {
   /** 复用同一份场景目录解析整场台词和听者待机。 */
   async resolveReplay(scene, guides, timedDialogue) {
     const mappings = await this.mappings(scene, timedDialogue)
+    const lastMotions = new Map()
     const materials = {
       scene,
       guides: guides.map((guide) =>
         timedDialogue
-          ? this.planDialogue(scene, mappings, guide, true)
-          : this.resolvedGuide(scene, mappings, guide, null, true)
+          ? this.planDialogue(scene, mappings, guide, true, lastMotions)
+          : this.resolvedGuide(scene, mappings, guide, null, true, lastMotions)
       )
     }
     if (!timedDialogue) materials.defaultPerformances = this.defaultPlans(scene, mappings)
@@ -751,11 +757,24 @@ export class Performance {
           sequence.mappings.get(next.guide.slotId)?.version === 'v3'
         )
           sequence.activity = 'idle'
-        next.guide = this.planDialogue(sequence.scene, sequence.mappings, next.guide)
+        next.guide = this.planDialogue(
+          sequence.scene,
+          sequence.mappings,
+          next.guide,
+          false,
+          sequence.lastMotions
+        )
         next.durationMs = this.duration(next.guide)
         next.playbackScene = sequence.scene
       } else if (sequence.scene.slots.some((slot) => slot.supportsInward !== undefined)) {
-        next.guide = this.resolvedGuide(sequence.scene, sequence.mappings, next.guide)
+        next.guide = this.resolvedGuide(
+          sequence.scene,
+          sequence.mappings,
+          next.guide,
+          null,
+          false,
+          sequence.lastMotions
+        )
         next.playbackScene = sequence.scene
         next.listenerPlans = this.defaultPlans(sequence.scene, sequence.mappings)
       }

@@ -2,12 +2,7 @@ import { RefreshCw } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Checkbox } from '../../components/ui/checkbox.jsx'
 import { previewCharacters } from '../onboarding/characters.js'
-import { acceleratorLabel, formatBytes } from './presentation.js'
-
-function architectureDescription(item) {
-  if (item.id !== 'gsv.v5turbo') return item.sourceLabel
-  return [item.sourceLabel, '安装后自动用于推荐此模型的角色语音包'].filter(Boolean).join(' · ')
-}
+import { formatBytes } from './presentation.js'
 
 function SizeBadge({ option }) {
   let label = '大小待确认'
@@ -55,10 +50,6 @@ function ResourceChoice({ option, title, description, avatar, selection, locked,
 export function ResourceSelection({ state, flow }) {
   const options = state.catalog?.groups.flatMap((group) => group.options) ?? []
   const asr = options.find((item) => item.id === 'asr')
-  const gsv = options.find((item) => item.id === 'gsv')
-  const architectures = options.filter((item) => item.id.startsWith('gsv.'))
-  const accelerator = acceleratorLabel(gsv?.accelerator, gsv?.appleSilicon)
-  const engineDescription = [accelerator, '让角色开口说话'].filter(Boolean).join(' · ')
   const locked = Boolean(state.pending || state.refreshing)
   const voices = previewCharacters
     .map((character) => ({
@@ -70,7 +61,7 @@ export function ResourceSelection({ state, flow }) {
     <>
       <header className="setup-heading">
         <h1>添加语音功能</h1>
-        <p>按需选择语音输入、语音合成引擎和角色声音。</p>
+        <p>选择想听到的角色声音。下载会在后台继续，你可以先进入聊天。</p>
       </header>
       {state.catalogProblem && (
         <div className="setup-problem" role="alert">
@@ -83,6 +74,25 @@ export function ResourceSelection({ state, flow }) {
         </p>
       )}
       <div className="resource-groups">
+        <section className="resource-group" aria-label="角色语音">
+          <h2>角色语音</h2>
+          <div className="resource-card">
+            <div className="resource-voices">
+              {voices.map(({ character, option }) => (
+                <ResourceChoice
+                  description={option.unavailableReason}
+                  key={character.id}
+                  option={option}
+                  title={character.name}
+                  avatar={character.avatar}
+                  selection={state.selection}
+                  locked={locked}
+                  onToggle={flow.toggle}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
         {asr && (
           <section className="resource-group" aria-label="语音输入">
             <h2>语音输入</h2>
@@ -90,64 +100,11 @@ export function ResourceSelection({ state, flow }) {
               <ResourceChoice
                 option={asr}
                 title="语音转文字"
-                description="使用麦克风，将录音转换为可编辑的文字"
+                description="使用麦克风输入消息"
                 selection={state.selection}
                 locked={locked}
                 onToggle={flow.toggle}
               />
-            </div>
-          </section>
-        )}
-        {gsv && (
-          <section className="resource-group" aria-label="角色说话">
-            <h2>角色说话</h2>
-            <div className="resource-card">
-              <div className="resource-engine">
-                <ResourceChoice
-                  option={gsv}
-                  title="GPT-SoVITS"
-                  description={gsv.unavailableReason || engineDescription}
-                  selection={state.selection}
-                  locked={locked}
-                  onToggle={flow.toggle}
-                />
-              </div>
-              {architectures.length > 0 && (
-                <div className="resource-voices">
-                  <div className="resource-section-label">
-                    <h3>语音模型版本</h3>
-                    <span>选择角色后会自动勾选所需版本</span>
-                  </div>
-                  {architectures.map((item) => (
-                    <ResourceChoice
-                      key={item.id}
-                      option={item}
-                      title={item.name}
-                      description={item.unavailableReason || architectureDescription(item)}
-                      selection={state.selection}
-                      locked={locked}
-                      onToggle={flow.toggle}
-                    />
-                  ))}
-                </div>
-              )}
-              <div className="resource-voices">
-                <div className="resource-section-label">
-                  <h3>角色语音</h3>
-                  <span>按需勾选想要使用的角色声音</span>
-                </div>
-                {voices.map(({ character, option }) => (
-                  <ResourceChoice
-                    key={character.id}
-                    option={option}
-                    title={character.name}
-                    avatar={character.avatar}
-                    selection={state.selection}
-                    locked={locked}
-                    onToggle={flow.toggle}
-                  />
-                ))}
-              </div>
             </div>
           </section>
         )}

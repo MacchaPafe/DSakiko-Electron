@@ -739,7 +739,9 @@ test('同轮工具换装和手动换装刷新续写目录，最终台词按发�
   }
   form.defaultModelId = 'v2'
   await backend.characters.save(actor)
-  await backend.settings.update({ generation: { language: 'Chinese', translationLanguage: null } })
+  await backend.settings.update({
+    generation: { language: 'Chinese', translationLanguage: null, maxOutputTokens: 1024 }
+  })
   await backend.conversations.setTools(chatId, { enabled: ['change_character_live2d'] })
 
   const requests = []
@@ -806,6 +808,7 @@ test('同轮工具换装和手动换装刷新续写目录，最终台词按发�
     }
   })
   agent.run.mockImplementation((...args) => real.run(...args))
+  agent.runtimeControls = real.runtimeControls.bind(real)
 
   async function send(requestId) {
     await backend.conversations.createTurn(chatId, { text: '换装', attachments: [] }, { requestId })
@@ -816,8 +819,9 @@ test('同轮工具换装和手动换装刷新续写目录，最终台词按发�
     return parts.find((part) => part.kind === 'dialogue').lines[0].performance
   }
 
-  await expect(send('live-change')).resolves.toEqual({ motion: 'wave', expression: 'auto' })
-  expect(requests).toHaveLength(4)
+  // 旧服装的 nod 在第二套目录里已不可用，只回退动作，不为此重写台词。
+  await expect(send('live-change')).resolves.toEqual({ motion: 'auto', expression: 'auto' })
+  expect(requests).toHaveLength(3)
   const initial = requests[0]
   const first = requests[1].at(-1)
   const second = requests[2].at(-1)
@@ -828,7 +832,10 @@ test('同轮工具换装和手动换装刷新续写目录，最终台词按发�
   expect(first.content).toContain('"id":"nod"')
   expect(second.content).toContain('"id":"wave"')
   expect(second.content).not.toContain('"id":"nod"')
-  expect(requests[3].at(-1).content).toContain('最新演出要求')
+  // 下一轮发出时仍为第二套服装。响应到达前换回第一套，保留已经选中的 wave。
+  await expect(send('change-in-flight')).resolves.toEqual({ motion: 'wave', expression: 'auto' })
+  expect(requests).toHaveLength(4)
+  expect(JSON.stringify(requests[3])).not.toContain('上一响应的台词格式有误')
   expect(
     requests[3].filter((message) => message.content?.startsWith('[performance_update]'))
   ).toHaveLength(2)

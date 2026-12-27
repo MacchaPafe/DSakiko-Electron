@@ -420,6 +420,7 @@ export class DiagnosticsStore {
       cacheWriteTokens: step.usage?.cacheWriteTokens ?? null,
       cacheHitRate: step.usage?.cacheHitRate ?? null,
       cacheReported: Boolean(step.usage?.cacheReported),
+      ...(step.dialogue && { dialogue: step.dialogue }),
       ...(step.runtimeControls && { runtimeControls: step.runtimeControls }),
       hasSnapshot
     })
@@ -525,6 +526,7 @@ export class DiagnosticsStore {
           cacheWriteTokens: step.cacheWriteTokens,
           cacheHitRate: step.cacheHitRate,
           cacheReported: step.cacheReported,
+          ...(step.dialogue && { dialogue: step.dialogue }),
           ...(step.runtimeControls && { runtimeControls: step.runtimeControls })
         }
         if (!snapshotItem) return base

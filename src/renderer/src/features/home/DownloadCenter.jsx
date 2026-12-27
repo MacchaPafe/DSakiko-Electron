@@ -10,9 +10,9 @@ import {
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Progress } from '../../components/ui/progress.jsx'
-import { describeDownload } from './download-presentation.js'
+import { useDownloadPresentation } from './use-download-presentation.js'
 import { formatBytes, taskRows } from '../setup/presentation.js'
-import { pendingDownloads } from './download-jobs.js'
+import { isPendingDownload } from '../../../../shared/contracts/download-jobs.js'
 import './download-center.css'
 
 const categories = [
@@ -23,6 +23,12 @@ const categories = [
 ]
 
 function resourceDescription(job) {
+  const targets = job.download?.targets ?? []
+  const names = taskRows(job)
+    .filter((row) => targets.includes(row.id))
+    .map((row) => (row.id.startsWith('voice.') ? row.name + '语音包' : row.name))
+  if (targets.includes('asr')) names.push('语音输入')
+  if (names.length) return names.join('、')
   return (
     taskRows(job)
       .map((row) => (row.id.startsWith('voice.') ? row.name + '语音包' : row.name))
@@ -56,6 +62,8 @@ function DownloadRow({
   error,
   onControl,
   onDestination,
+  offline,
+  finishing,
   onMirrors
 }) {
   const outfit = 'item' in job
@@ -81,7 +89,7 @@ function DownloadRow({
     sourceLabel,
     selectable,
     resumeLabel
-  } = describeDownload(job)
+  } = useDownloadPresentation(job, offline)
   const problem = error ?? job.problem?.message
 
   let destinationLabel = '查看资源'
@@ -104,16 +112,17 @@ function DownloadRow({
         <div className="download-center-progress-label">
           <span>
             {status}
-            {sourceLabel && ` · ${sourceLabel}`}
+            {!installing && sourceLabel && ` · ${sourceLabel}`}
           </span>
           {progress && <span>{progress.description}</span>}
         </div>
-        {!completed && (progress || pause || installing) && (
+        {((completed && finishing) ||
+          (!completed && job.status !== 'queued' && (progress || pause || installing))) && (
           <Progress
-            value={progress?.percent ?? null}
+            value={completed ? 100 : (progress?.percent ?? null)}
             className="download-center-progress"
             aria-label={title + '下载进度'}
-            aria-valuetext={progress?.description}
+            aria-valuetext={progress?.description || status}
           />
         )}
         {problem && (
@@ -181,9 +190,19 @@ export function DownloadCenter({
     category === 'all'
       ? [...downloads.outfits, ...downloads.backgrounds, ...downloads.resources]
       : downloads[category]
-  const pending = pendingDownloads(jobs)
+  // 留出短暂的完成动画，避免进度条在安装即将结束时直接消失。
+  const activeIds = JSON.stringify(jobs.filter(isPendingDownload).map((job) => job.id))
+  const [previous, setPrevious] = useState(activeIds)
+  useEffect(() => {
+    const handle = setTimeout(() => setPrevious(activeIds), 450)
+    return () => clearTimeout(handle)
+  }, [activeIds])
+  const prior = new Set(JSON.parse(previous))
+  const finishing = (job) =>
+    job.kind === 'download' && job.status === 'succeeded' && prior.has(job.id)
+  const pending = jobs.filter((job) => isPendingDownload(job) || finishing(job))
   const recent = jobs
-    .filter((job) => job.status === 'succeeded')
+    .filter((job) => job.status === 'succeeded' && !finishing(job))
     .sort((a, b) => (b.completedAt ?? b.expiresAt ?? 0) - (a.completedAt ?? a.expiresAt ?? 0))
     .slice(0, 10)
   const targetIds = JSON.stringify(
@@ -239,6 +258,8 @@ export function DownloadCenter({
   function renderJob(job) {
     return (
       <DownloadRow
+        offline={!!downloads.error}
+        finishing={finishing(job)}
         key={job.id}
         job={job}
         roles={roles}

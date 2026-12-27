@@ -236,6 +236,14 @@ export async function createCoreBackend({
     if (kind === 'asr' && !recognitionModelDirectory) recognition.markRuntimeChanged()
     if (kind === 'gsv') speech.markRuntimeChanged?.()
   }
+  setup.onSpeechInstalled = async () => {
+    if (
+      setup.managedSpeech &&
+      (await setup.gsvReady()) &&
+      (await settings.get('speechStartup.warmupOnStartup'))
+    )
+      await speech.warmup?.()
+  }
   setup.runtimeWaiting = (kind) =>
     kind === 'asr' ? recognition.runtimeWaiting : speech.runtimeWaiting
   setup.speechStopOwners = (index) => speech.ownersReleasedOnStop?.(index) ?? []
@@ -437,7 +445,7 @@ export async function createCoreBackend({
     const busyOutfit = outfits.isInstalling(id)
     let busySetup = false
     for (const snapshot of await setup.listJobs()) {
-      if (snapshot.status !== 'running') continue
+      if (!['running', 'queued'].includes(snapshot.status)) continue
       const job = await setup.readJob(snapshot.id)
       if (Object.values(job.voiceTargets ?? {}).includes(id)) busySetup = true
     }
@@ -447,6 +455,7 @@ export async function createCoreBackend({
     }
   }
   await outfits.initialize()
+  await setup.restoreDownloads()
   // 上一轮扫描尚未完成时直接跳过本次定时器回调，防止慢操作导致并发扫描叠加。
   let scanning = false
   const scan = async () => {

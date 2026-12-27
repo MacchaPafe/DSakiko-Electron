@@ -80,6 +80,7 @@ export function mergeCharacterEdit(base, edited, current) {
       'themeColor',
       'voice',
       'inactiveVoice',
+      'voiceMode',
       'replyVoiceEnabled',
       'voiceExplicit'
     ])

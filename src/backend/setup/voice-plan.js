@@ -60,26 +60,37 @@ export async function selectedVoiceFiles(setup, component, selection, record) {
     (await setup.voiceReuse.definition(component, record))
   const virtual = Object.fromEntries(component.files.map((file) => [file.path, { id: file.path }]))
   const incoming = voiceDefinition(component, virtual, metadata)
-  const turbo = selection.mode === 'v5turbo'
+  const defaultTurbo = selection.mode === 'v5turbo'
   requireValue(
     ['original', 'v5turbo'].includes(selection.mode) &&
-      (!turbo ||
+      (!defaultTurbo ||
         recommendsTurbo({ id: component.id, contentId: id, voiceDefinition: incoming }) ||
         incoming.architecture === 'v5turbo'),
     'invalid_voice_selection'
   )
   const keep = new Set()
   const dependencies = new Set()
-  if (turbo) dependencies.add('gsv.v5turbo')
+
   const forms = new Set()
   for (const choice of selection.forms) {
+    const mode = choice.mode ?? selection.mode
+    const turbo = mode === 'v5turbo'
+    requireValue(
+      ['original', 'v5turbo'].includes(mode) &&
+        (!turbo ||
+          defaultTurbo ||
+          recommendsTurbo({ id: component.id, contentId: id, voiceDefinition: incoming })),
+      'invalid_voice_selection'
+    )
+    if (turbo) dependencies.add('gsv.v5turbo')
     const form = role.forms.find((f) => f.id === choice.id)
     const next = incoming.forms[choice.id] ?? incoming.forms.default
     requireValue(form && next && !forms.has(form.id), 'form_missing')
     forms.add(form.id)
     const materials = parts(next)
+    const current = parts(configuredVoice(form), next)
     for (const item of choice.items) {
-      const old = parts(configuredVoice(form))[item.key]
+      const old = current[item.key]
       requireValue(
         item.before === fingerprint(old ?? null),
         'revision_conflict',
@@ -118,7 +129,9 @@ export async function selectedVoiceFiles(setup, component, selection, record) {
   component.contentId = id
   component.requires = [...dependencies]
   component.partial = true
-  component.turboOnly = turbo && !keep.has(component.characterId + '/' + metadata.weights.sovits)
+  component.turboOnly =
+    dependencies.has('gsv.v5turbo') &&
+    !keep.has(component.characterId + '/' + metadata.weights.sovits)
   component.packageMetadata = metadata
   component.reused = matched
   component.files = component.files.filter((file) => keep.has(file.path) && !matched[file.path])

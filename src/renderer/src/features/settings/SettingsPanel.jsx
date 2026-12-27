@@ -41,7 +41,7 @@ import './settings.css'
 
 const coreSections = [
   { id: 'connections', name: '大模型连接', Icon: Cable },
-  { id: 'resources', name: '附加资源下载', Icon: Download },
+  { id: 'resources', name: '资源管理', Icon: Download },
   { id: 'application', name: '应用', Icon: Monitor },
   { id: 'quality', name: '画质与性能', Icon: Gauge },
   { id: 'storage', name: '存储空间', Icon: HardDrive },
@@ -417,7 +417,7 @@ export function SettingsPanel({
   setup,
   setupState,
   onClose,
-  onDownload,
+  downloads,
   onShowDownloads,
   onStorageDownloads,
   onAndroidDownload,
@@ -655,6 +655,12 @@ export function SettingsPanel({
             </Button>
           )}
           <h2>{title}</h2>
+          {effectiveSection === 'resources' && onShowDownloads && (
+            <Button size="sm" variant="ghost" onClick={onShowDownloads}>
+              <Download size={14} />
+              下载中心{downloads.count > 0 && <span>{downloads.count}</span>}
+            </Button>
+          )}
           {effectiveSection === 'resources' && (
             <Button
               variant="ghost"
@@ -696,13 +702,13 @@ export function SettingsPanel({
               client={client}
               target={resourceTarget}
               gsvReady={gsvReady}
-              onDownload={onDownload}
+              downloads={downloads}
               onManageStorage={storageAvailable ? openStorage : undefined}
               onOpenSpeechSettings={openSpeechSettings}
               onManageCharacter={onManageStoredCharacter}
               setupState={setupState}
               setup={setup}
-              onShowDownloads={onShowDownloads}
+
               menuContainer={menuContainer}
             />
           )}

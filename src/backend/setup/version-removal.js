@@ -44,7 +44,7 @@ async function planRemoval(setup, id) {
   for (const snapshot of await setup.listJobs()) {
     const pending =
       setup.running.has(snapshot.id) ||
-      ['running', 'paused', 'failed'].includes(snapshot.status) ||
+      ['running', 'queued', 'paused', 'failed'].includes(snapshot.status) ||
       (snapshot.status === 'planned' && snapshot.expiresAt > Date.now())
     if (!pending && !records.some((r) => r.jobId === snapshot.id)) continue
     const job = await setup.readJob(snapshot.id)

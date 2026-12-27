@@ -316,10 +316,14 @@ async function verifyVoiceCleanup(backend, settings) {
     )
     return value
   })
+  const review = vi.spyOn(backend.setup, 'reviewVoiceUpdate').mockResolvedValue({ forms: [] })
+  const quote = vi
+    .spyOn(backend.setup, 'quoteVoiceUpdate')
+    .mockResolvedValue({ bytes: 100, token: 'test' })
   const preview = vi.spyOn(backend.setup, 'previewVoiceRemoval').mockImplementation(async (id) => ({
     bytes: id === 'voice.anon' && installed ? bytes : 0
   }))
-  const clean = vi.spyOn(backend.setup, 'removeVoice').mockImplementation(async () => {
+  const clean = vi.spyOn(backend.setup, 'cleanVoice').mockImplementation(async () => {
     installed = false
   })
   const anon = settings.locator('[id="settings-resource-voice.anon"]')
@@ -336,9 +340,9 @@ async function verifyVoiceCleanup(backend, settings) {
 
   try {
     await refresh.click()
-    await anon.getByRole('button', { name: '更新推荐语音包' }).waitFor()
+    await anon.getByRole('button', { name: '更新' }).waitFor()
     await expect.poll(() => preview.mock.calls.some(([id]) => id === 'voice.soyo')).toBe(true)
-    expect(await soyo.getByRole('button', { name: /更多操作/ }).count()).toBe(0)
+    expect(await soyo.getByRole('button', { name: /更多操作/ }).count()).toBe(1)
     expect(await settings.getByRole('button', { name: '移除推荐语音包' }).count()).toBe(0)
     await openConfirmation()
     bytes = 0
@@ -346,17 +350,17 @@ async function verifyVoiceCleanup(backend, settings) {
     await anon.getByText('当前没有可清理的语音包文件。').waitFor()
     expect(clean).not.toHaveBeenCalled()
     await anon.getByRole('button', { name: '关闭', exact: true }).click()
-    expect(await more.count()).toBe(0)
+    expect(await more.count()).toBe(1)
 
     bytes = 2_000
     await refresh.click()
     await openConfirmation()
     await confirm.click()
-    await anon.getByRole('button', { name: '安装推荐语音包' }).waitFor()
+    await anon.getByRole('button', { name: '安装' }).waitFor()
     expect(clean).toHaveBeenCalledExactlyOnceWith('voice.anon')
     expect(await more.count()).toBe(0)
   } finally {
-    for (const mock of [catalog, preview, clean]) mock.mockRestore()
+    for (const mock of [catalog, preview, clean, review, quote]) mock.mockRestore()
   }
 }
 
@@ -388,14 +392,12 @@ async function verifyResourceDownload(page, backend, settings) {
     await settings
       .getByRole('article')
       .filter({
-        has: page.getByRole('heading', { name: 'Whisper Small', exact: true })
+        has: page.getByRole('heading', { name: '语音转文字', exact: true })
       })
       .getByRole('button', { name: '安装', exact: true })
       .click()
-    const confirmation = page.getByRole('dialog', { name: '安装附加资源' })
-    await expectSharedDialog(page, confirmation, shell)
-    await confirmation.getByText(/预计下载/).waitFor()
-    await confirmation.getByRole('button', { name: '开始下载', exact: true }).click()
+    await expectSharedDialog(page, settings, shell)
+    await settings.getByRole('button', { name: /下载中心/ }).click()
     const center = page.getByRole('dialog', { name: '下载中心' })
     await expectSharedDialog(page, center, shell)
     await center.getByRole('progressbar', { name: '语音转文字下载进度' }).waitFor()
@@ -403,7 +405,7 @@ async function verifyResourceDownload(page, backend, settings) {
       await center.getByRole('button', { name: '附加资源' }).getAttribute('aria-pressed')
     ).toBe('true')
     await center.getByRole('button', { name: '返回设置' }).click()
-    await settings.getByRole('heading', { name: '附加资源下载' }).waitFor()
+    await settings.getByRole('heading', { name: '资源管理' }).waitFor()
     await expectSharedDialog(page, settings, shell)
   } finally {
     backend.setup.downloadJobs.remove(jobId)
@@ -1612,7 +1614,7 @@ test.each(['production', 'development'])(
       await replyVoice.click()
       await gsvInstall.getByRole('button', { name: '前往下载' }).click()
       await gsvInstall.waitFor({ state: 'hidden' })
-      await settings.getByRole('heading', { name: '附加资源下载' }).waitFor()
+      await settings.getByRole('heading', { name: '资源管理' }).waitFor()
       if (managedResourceDownload)
         await settings.locator('#settings-resource-gsv[data-highlighted]').waitFor()
       else await settings.getByText('当前仅支持 Windows x64 和 macOS arm64。').waitFor()
@@ -1622,10 +1624,10 @@ test.each(['production', 'development'])(
         .getByRole('dialog', { name: '启用语音输入' })
         .getByRole('button', { name: '前往下载' })
         .click()
-      await settings.getByRole('heading', { name: '附加资源下载' }).waitFor()
+      await settings.getByRole('heading', { name: '资源管理' }).waitFor()
       if (managedResourceDownload) {
         await verifyVoiceCleanup(backend, settings)
-        await settings.getByRole('heading', { name: '语音识别模型' }).waitFor()
+        await settings.getByRole('heading', { name: '语音输入' }).waitFor()
         await verifyResourceDownload(page, backend, settings)
       } else await settings.getByText('当前仅支持 Windows x64 和 macOS arm64。').waitFor()
       expect(

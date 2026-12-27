@@ -93,7 +93,7 @@ function resourceFixture() {
 }
 
 test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')))(
-  '快速开始、真实下载传输、暂停、重启继续、失败重试与完成；不进入主页',
+  '快速开始、真实下载传输、暂停、重启继续、失败重试与完成，提交后直接进入主页',
   async () => {
     const directory = await mkdtemp(join(tmpdir(), 'sakiko-setup-ui-'))
     const roots = {
@@ -127,7 +127,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       await page.getByRole('button', { name: '快速开始', exact: true }).click()
       await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
       await expect
-        .poll(() => page.getByRole('checkbox', { name: 'GPT-SoVITS', exact: true }).isEnabled())
+        .poll(() => page.getByRole('checkbox', { name: '语音转文字', exact: true }).isEnabled())
         .toBe(true)
       const estimate = page.locator('.setup-estimate')
       const value = page.locator('.setup-estimate-value')
@@ -143,7 +143,7 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         if (estimateMode === 'hold') await heldEstimate
         return route.continue()
       })
-      await page.getByRole('checkbox', { name: 'GPT-SoVITS', exact: true }).check()
+      await page.getByRole('checkbox', { name: '语音转文字', exact: true }).check()
       await expect.poll(() => estimate.getAttribute('aria-busy')).toBe('true')
       expect(await value.innerText()).toBe('0.00 MB')
       await page.locator('.setup-estimate-updating').waitFor({ state: 'visible' })
@@ -156,15 +156,17 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       estimateMode = 'fail'
       await page.getByRole('button', { name: '检查资源更新' }).click()
       await expect.poll(() => value.innerText()).toBe('核对失败')
-      expect(await page.getByRole('button', { name: '下载并继续' }).isDisabled()).toBe(true)
+      expect(await page.getByRole('button', { name: '下载并开始使用' }).isDisabled()).toBe(true)
       expect(await estimate.boundingBox()).toEqual(estimateBounds)
       estimateMode = 'pass'
       await page.getByRole('button', { name: '检查资源更新' }).click()
       await expect.poll(() => value.innerText()).toBe('524.29 KB')
-      const recognition = page.getByRole('checkbox', { name: '语音转文字', exact: true })
-      expect(await recognition.isChecked()).toBe(false)
-      await recognition.check()
-      await page.getByRole('button', { name: '下载并继续' }).click()
+      await page.getByRole('button', { name: '下载并开始使用' }).click()
+      async function center() {
+        await page.getByRole('main', { name: '数字小祥主页' }).waitFor()
+        await page.getByRole('button', { name: '下载中心', exact: true }).click()
+      }
+      await center()
       await expect
         .poll(
           async () => Number(await page.getByRole('progressbar').getAttribute('aria-valuenow')),
@@ -174,12 +176,8 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       const output = join(root, 'test-results/setup')
       await mkdir(output, { recursive: true })
       await page.screenshot({ path: join(output, 'downloading.png') })
-      await page.getByRole('button', { name: '暂停下载' }).click()
-      await page.getByRole('heading', { name: '语音资源准备已暂停' }).waitFor()
-      expect(
-        await page.evaluate(() => document.querySelector('canvas') === window.retainedPreviewCanvas)
-      ).toBe(true)
-      await page.waitForSelector('[data-character="soyo"][data-preview-state="ready"]')
+      await page.getByRole('button', { name: '暂停', exact: true }).click()
+      await page.getByText('已暂停', { exact: false }).first().waitFor()
       const id = (await backend.setup.listJobs())[0].id
       await application.close()
       application = null
@@ -189,38 +187,27 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       backend = null
       const requests = source.control.requests
       page = await launch()
-      await page.getByRole('heading', { name: '语音资源准备已暂停' }).waitFor()
+      await center()
+      await page.getByRole('button', { name: '继续', exact: true }).waitFor()
       expect(source.control.requests).toBe(requests)
       expect((await backend.setup.listJobs())[0].id).toBe(id)
       source.control.fail = true
-      await page.getByRole('button', { name: '继续下载', exact: true }).click()
-      await page.getByRole('heading', { name: '语音资源准备遇到问题' }).waitFor()
+      await page.getByRole('button', { name: '继续', exact: true }).click()
+      await page.getByRole('button', { name: '重试', exact: true }).waitFor()
       await page.screenshot({ path: join(output, 'failed.png') })
       source.control.fail = false
       await page.getByRole('button', { name: '重试', exact: true }).click()
-      await page.getByRole('heading', { name: '资源准备完成', exact: true }).waitFor()
-      expect(await page.getByRole('button', { name: '开始使用', exact: true }).isDisabled()).toBe(
-        false
-      )
+      await expect
+        .poll(async () => (await backend.setup.getJob(id)).status, { timeout: 10000 })
+        .toBe('succeeded')
       const completed = await backend.setup.getJob(id)
       expect(completed.download.bytes).toBe(512 * 1024)
       expect(completed.download.components).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: 'asr.models', status: 'ready' })])
       )
-      expect((await backend.onboarding.getState()).initialized).toBe(false)
-      expect(await backend.characters.list()).toHaveLength(0)
+      expect((await backend.onboarding.getState()).initialized).toBe(true)
+      expect((await backend.characters.list()).length).toBeGreaterThan(0)
       await page.screenshot({ path: join(output, 'complete.png') })
-      await page.getByRole('button', { name: '返回资源选择' }).click()
-      await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
-      await page.getByRole('button', { name: '上一步', exact: true }).click()
-      await page.getByRole('button', { name: '从旧版本导入数据', exact: true }).waitFor()
-      expect((await backend.onboarding.getState()).path).toBeNull()
-      const requestCount = source.control.requests
-      await page.getByRole('button', { name: '快速开始', exact: true }).click()
-      await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
-      expect(await page.getByRole('heading', { name: '资源准备完成', exact: true }).count()).toBe(0)
-      expect(source.control.requests).toBe(requestCount)
-      expect(await backend.characters.list()).toHaveLength(0)
     } catch (error) {
       console.log('失败时任务快照', await backend?.setup.listJobs())
       console.log(

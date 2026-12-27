@@ -35,13 +35,11 @@ test('自动选择角色依赖，匹配角色可覆盖内置称呼和恢复通�
     await page.getByRole('button', { name: '快速开始', exact: true }).click()
     await page.getByRole('heading', { name: '添加语音功能' }).waitFor()
     const anon = page.getByRole('checkbox', { name: '爱音' })
-    await page.getByText('CPU / Apple MPS', { exact: false }).first().waitFor()
+    expect(await page.getByRole('checkbox', { name: /GPT-SoVITS|V5 Turbo/ }).count()).toBe(0)
     await anon.click()
-    const engine = page.getByRole('checkbox', { name: 'GPT-SoVITS' })
-    expect(await engine.isChecked()).toBe(true)
-    expect(await page.getByRole('checkbox', { name: 'V2 Pro / Pro Plus' }).isChecked()).toBe(false)
-    expect(await page.getByRole('checkbox', { name: 'V5 Turbo' }).isChecked()).toBe(true)
-    await engine.click()
+    await page.getByText(/共享资源/).waitFor()
+    await anon.click()
+    await expect.poll(() => page.locator('.setup-estimate-value').innerText()).toBe('0.00 MB')
     expect(await anon.isChecked()).toBe(false)
     vi.spyOn(backend.setup, 'gsvReady').mockResolvedValue(true)
     await page.getByRole('button', { name: '跳过，直接开始', exact: true }).click()
@@ -116,10 +114,13 @@ test('自动选择角色依赖，匹配角色可覆盖内置称呼和恢复通�
     await page.getByRole('button', { name: '角色管理', exact: true }).click()
     const manager = page.getByRole('dialog', { name: '角色管理' })
     await manager.locator('button[data-sort-id="anon"]').click()
-    const turbo = manager.getByRole('switch', { name: '此角色使用 V5 Turbo' })
-    const unavailable = manager.getByText('请先在「设置 → 附加资源下载」中安装 V5 Turbo。')
-    expect(await unavailable.evaluate((node) => getComputedStyle(node).fontSize)).toBe('12.5px')
+    const edit = manager.getByRole('button', { name: '自定义语音' })
+    const voice = page.getByRole('dialog', { name: '自定义语音' })
+    await edit.click()
+    await voice.getByText('语音模型', { exact: true }).click()
+    const turbo = voice.getByRole('button', { name: /^V5 Turbo/ })
     expect(await turbo.isDisabled()).toBe(true)
+    await voice.getByRole('button', { name: '返回', exact: true }).click()
     await manager.getByRole('button', { name: '关闭角色管理' }).click()
     await backend.settings.update({
       speechStartup: { gptSovits: { resources: { shared: {}, versions: { v5turbo } } } }
@@ -141,27 +142,28 @@ test('自动选择角色依赖，匹配角色可覆盖内置称呼和恢复通�
     await dialog.getByRole('button', { name: '关闭设置' }).click()
     await page.getByRole('button', { name: '角色管理', exact: true }).click()
     await manager.locator('button[data-sort-id="anon"]').click()
-    const hint = manager.getByText('请先补齐默认参考录音', { exact: false })
-    expect(await hint.evaluate((node) => getComputedStyle(node).fontSize)).toBe('12.5px')
-    expect(await turbo.isDisabled()).toBe(true)
+    await edit.click()
+    await voice.getByText('语音模型', { exact: true }).click()
+    await voice.getByRole('button', { name: '管理语气' }).click()
+    await voice.getByRole('button', { name: '从预设添加' }).click()
+    await voice.getByRole('menuitem', { name: '安抚' }).click()
+    await voice.getByRole('button', { name: '完成', exact: true }).click()
+    await voice.getByRole('button', { name: '返回', exact: true }).click()
+    await voice.getByRole('note').waitFor()
+    expect(await turbo.isEnabled()).toBe(true)
     expect(await backend.settings.get('v5TurboCharacters')).toEqual([])
     expect(await backend.characters.get('anon')).toEqual(original)
-    const deliveries = manager.getByRole('group', { name: '语气参考音频列表' })
+    const deliveries = voice.getByRole('group', { name: '语气参考录音列表' })
     await deliveries.getByRole('button', { name: '安抚' }).click()
-    const section = manager.locator('.role-emotions-block').filter({ hasText: '语气参考音频' })
+    const section = voice.locator('.role-emotions-block').filter({ hasText: '语气参考录音' })
     await section.getByRole('button', { name: '收起' }).click()
     expect(await backend.characters.get('anon')).toEqual(original)
     await deliveries.getByRole('button', { name: '安抚' }).click()
     await section.getByLabel('录音对应文本').fill('大丈夫だよ。')
     await section.getByRole('combobox', { name: '安抚语言' }).click()
     await page.getByRole('option', { name: '日文', exact: true }).click()
-    await expect
-      .poll(
-        async () =>
-          (await backend.characters.get('anon')).forms[0].inactiveVoice?.deliveries?.comforting
-            ?.text
-      )
-      .toBe('大丈夫だよ。')
+    expect(await backend.characters.get('anon')).toEqual(original)
+    expect(await section.getByLabel('录音对应文本').inputValue()).toBe('大丈夫だよ。')
     await section.getByRole('button', { name: '移除' }).click()
     await expect
       .poll(
@@ -169,26 +171,38 @@ test('自动选择角色依赖，匹配角色可覆盖内置称呼和恢复通�
           (await backend.characters.get('anon')).forms[0].inactiveVoice?.deliveries?.comforting
       )
       .toBeUndefined()
-    const style = manager.locator('.role-emotions-block').filter({ hasText: '声线 · 礼貌' })
-    await style.getByRole('button', { name: '默认' }).click()
-    expect(await style.getByLabel('录音对应文本').inputValue()).toBe('こんにちは。')
-    expect(await style.getByRole('button', { name: '移除' }).isDisabled()).toBe(true)
+    const style = section
+    await voice.getByRole('button', { name: '礼貌', exact: true }).click()
+    expect(
+      await voice
+        .locator('details')
+        .filter({ hasText: '默认参考录音' })
+        .getByLabel('录音对应文本')
+        .inputValue()
+    ).toBe('こんにちは。')
     await style.getByRole('button', { name: '低声' }).click()
     await style.getByLabel('录音对应文本').fill('あのね。')
+    expect(await backend.characters.get('anon')).toEqual(original)
+    await voice.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(
         async () => {
           const form = (await backend.characters.get('anon')).forms[0]
-          return form.inactiveVoice.voiceStyles.polite.deliveries.quiet.text
+          return form.voice.voiceStyles.polite.deliveries.quiet.text
         },
         { timeout: 8500 }
       )
       .toBe('あのね。')
+    await edit.click()
+    await voice.getByRole('button', { name: '礼貌', exact: true }).click()
+    await style.getByRole('button', { name: '低声' }).click()
     await style.getByRole('button', { name: '移除' }).click()
+    await style.getByRole('button', { name: '低声' }).waitFor()
+    await voice.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(async () => {
         const form = (await backend.characters.get('anon')).forms[0]
-        return form.inactiveVoice.voiceStyles.polite.deliveries
+        return form.voice.voiceStyles.polite.deliveries
       })
       .toEqual({})
     expect(errors).toEqual([])

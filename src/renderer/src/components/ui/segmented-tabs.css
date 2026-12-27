@@ -40,3 +40,11 @@
     transition: none;
   }
 }
+
+/* 表单内分段选择均分可用空间，标题栏中的导航保持紧凑。 */
+.segmented-tabs.settings-segment > button {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

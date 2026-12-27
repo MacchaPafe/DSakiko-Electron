@@ -62,6 +62,7 @@
     "fflate": "0.8.2",
     "ipaddr.js": "^2.5.0",
     "jose": "^6.2.18",
+    "json5": "2.2.3",
     "linkify-it": "^6.1.0",
     "lucide-react": "^1.51.0",
     "nunjucks": "3.2.4",

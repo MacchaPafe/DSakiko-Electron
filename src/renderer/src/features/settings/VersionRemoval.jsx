@@ -2,24 +2,34 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
 import { formatBytes, removalNotice } from '../setup/presentation.js'
 
-function effectLabel(item) {
-  const status = item.active ? '' : '（当前未启用）'
-  const labels = {
-    fallback: '将切换至 ' + item.backup,
-    unavailable: '将无法继续合成语音',
-    backup: '将失去备用模型，当前合成不受影响',
-    preferred: '将失去首选模型',
-    configured: '原模型已缺少依赖，当前合成方案不受影响',
-    unknown: '无法识别自定义权重，请先确认依赖'
+/** 合并同一后果，不为每个备用模型逐条提示。 */
+function removalSummary(effects) {
+  const messages = []
+  for (const [effect, text] of [
+    ['unavailable', '将无法用语音回复。'],
+    ['fallback', '将改用其他语音模型。'],
+    ['preferred', '将失去首选模型。']
+  ]) {
+    const group = effects.filter((item) => item.effect === effect)
+    const names = [...new Set(group.map((item) => item.label))]
+    if (!names.length) continue
+    const who =
+      names.length > 3
+        ? names.slice(0, 2).join('、') + '等 ' + names.length + ' 项语音配置'
+        : names.join('、')
+    messages.push(who + text)
   }
-  return item.label + status + ' · ' + labels[item.effect]
+  if (effects.some((item) => item.effect === 'unknown'))
+    messages.push('部分自定义语音可能无法继续使用。')
+  if (!messages.length && effects.length) messages.push('当前语音回复不受影响。')
+  return messages.join('')
 }
 
 /** 在资源卡片内核对，不叠加第二层浮窗。
  * @param {object} props 版本信息、卸载接口及设置页导航。
  * @returns {import('react').ReactElement} 卸载确认或回收结果。
  */
-export function VersionRemoval({ client, option, refresh, onClose, detailsOnly, onManageStorage }) {
+export function VersionRemoval({ client, option, refresh, onClose, onManageStorage }) {
   const cancel = useRef(null)
   const [plan, setPlan] = useState(null)
   const [pending, setPending] = useState(false)
@@ -91,19 +101,16 @@ export function VersionRemoval({ client, option, refresh, onClose, detailsOnly, 
       role="group"
       aria-label={option.name + ' 卸载影响'}
     >
-      <strong>{detailsOnly ? option.name + ' 的依赖详情' : '卸载 ' + option.name + '？'}</strong>
+      <strong>{'卸载 ' + option.name + '？'}</strong>
       {!plan && !problem && <p role="status">正在核对角色和可释放空间…</p>}
       {plan && (
         <>
+          {effects.length > 0 && <p>{removalSummary(effects)}</p>}
           <p>
-            版本文件 {formatBytes(plan.size)} · 预计释放 {formatBytes(plan.bytes)}
+            {plan.bytes
+              ? '预计释放 ' + formatBytes(plan.bytes) + '。'
+              : '此次卸载预计不会释放空间。'}
           </p>
-          {plan.bytes < plan.size && <p>其他位置或任务仍在使用部分文件，实际释放空间可能较少。</p>}
-          {!effects.length && <p>没有发现依赖此版本的角色。</p>}
-          {effects.map((item) => (
-            <p key={item.id + '/' + item.formId}>{effectLabel(item)}</p>
-          ))}
-          <p>保留公共资源、角色模型、参考音频和历史语音。</p>
           {plan.busy && <p>请先完成或取消相关下载任务。</p>}
         </>
       )}
@@ -114,18 +121,17 @@ export function VersionRemoval({ client, option, refresh, onClose, detailsOnly, 
       )}
       <div className="settings-row-actions">
         <Button ref={cancel} variant="outline" size="sm" disabled={pending} onClick={onClose}>
-          {detailsOnly ? '返回' : '取消'}
+          取消
         </Button>
-        {!detailsOnly && (
-          <Button
-            size="sm"
-            variant="destructive"
-            onClick={remove}
-            disabled={!plan || pending || plan.busy || !!problem}
-          >
-            {pending ? '正在卸载…' : label}
-          </Button>
-        )}
+
+        <Button
+          size="sm"
+          variant="destructive"
+          onClick={remove}
+          disabled={!plan || pending || plan.busy || !!problem}
+        >
+          {pending ? '正在卸载…' : label}
+        </Button>
       </div>
     </div>
   )

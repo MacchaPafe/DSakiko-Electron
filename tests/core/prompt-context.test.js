@@ -405,7 +405,7 @@ test('示例遵守实际翻译和 v2/v3 协议；角色名称映射到冻结的�
   expect(agent.lines(JSON.stringify(legacy), input)[0].translation).toBeNull()
   const duplicateTranslation = structuredClone(output)
   duplicateTranslation.lines[0].translation = duplicateTranslation.lines[0].text
-  expect(() => agent.lines(JSON.stringify(duplicateTranslation), input)).toThrow()
+  expect(agent.lines(JSON.stringify(duplicateTranslation), input)[0].translation).toBeNull()
   output.lines[0].performance = { motion: 'old-v3-motion', expression: 'old-v3-expression' }
   expect(agent.lines(JSON.stringify(output), input)[0].performance).toEqual({
     motion: 'auto',
@@ -466,7 +466,10 @@ test('V3 分别将省略或留空的动作和表情处理为 auto', async () => 
   }
   for (const selection of [false, [], { motion: 0 }, { expression: 'unknown' }]) {
     output.lines[0].performance = selection
-    expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
+    expect(agent.lines(JSON.stringify(output), input)[0].performance).toEqual({
+      motion: 'auto',
+      expression: 'auto'
+    })
   }
 })
 
@@ -572,9 +575,13 @@ test('小剧场可以混用 v2/v3，逐角色决定输出字段，示例可通�
     expression: 'auto'
   })
   delete automatic.lines[1].emotion
-  expect(() => agent.lines(JSON.stringify(automatic), input)).toThrow()
+  expect(agent.lines(JSON.stringify(automatic), input)[1].emotion).toBe('neutral')
   output.lines[1].performance.motion = 'invalid'
-  expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
+  output.lines[1].performance.expression = 'smile'
+  expect(agent.lines(JSON.stringify(output), input)[1].performance).toEqual({
+    motion: 'auto',
+    expression: 'smile'
+  })
   output.lines[1].performance.motion = 'nod'
   output.lines[1].translation = null
   expect(() => agent.lines(JSON.stringify(output), input)).toThrow()
@@ -642,4 +649,21 @@ test('按可见历史恢复配置，分叉、裁剪和旧存档均使用当前�
   expect(agent.runtimeControls(input)).toMatchObject({ mode: 'full', reason: '旧记录首次续聊' })
   input.history = [{ ...turn(input), messages: [{ kind: 'abstract', text: '使用日语' }] }]
   expect(agent.runtimeControls(input)).toMatchObject({ mode: 'full', reason: '历史摘要后配置不全' })
+})
+
+test('只追加变更角色的语气说明，已发送消息保持原样，清空时明确撤销目录', async () => {
+  const input = request('v3')
+  input.characters[0].deliveries = [{ id: 'softly', name: '轻声', description: '夜间交谈' }]
+  const first = agent.runtimeControls(input)
+  expect(first.text).toContain('夜间交谈')
+  const original = await agent.messages(input)
+  input.history = [{ ...turn(input, input.input.message.text), runtimeControls: first }]
+  expect(agent.runtimeControls(input)).toMatchObject({ mode: 'inherit', sent: {} })
+  input.characters[0].deliveries[0].description = '担心吵醒朋友'
+  const changed = agent.runtimeControls(input)
+  expect(Object.keys(changed.sent)).toEqual(['voice:0'])
+  expect(changed.text).toContain('担心吵醒朋友')
+  expect((await agent.messages(input)).slice(0, original.length)).toEqual(original)
+  input.characters[0].deliveries = []
+  expect(agent.runtimeControls(input).text).toContain('省略 delivery')
 })

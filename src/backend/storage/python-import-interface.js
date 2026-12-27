@@ -1,4 +1,4 @@
-import { isDelivery, isVoiceStyleKey } from '../../shared/reply-voice.js'
+import { isVoiceStyleKey } from '../../shared/reply-voice.js'
 import { fingerprint, safeId } from '../core/support.js'
 import { chatSettings, defaultSettings } from '../core/defaults.js'
 import wavefile from 'wavefile'
@@ -349,7 +349,7 @@ export class PythonChatImporter {
             text: message.text ?? '',
             translation: message.translation || null,
             emotion: message.emotion ?? null,
-            ...(isDelivery(message.delivery) && { delivery: message.delivery }),
+            ...(isVoiceStyleKey(message.delivery) && { delivery: message.delivery }),
             ...(isVoiceStyleKey(message.voiceStyle) && { voiceStyle: message.voiceStyle }),
             spoken: { text: message.text ?? '', language: 'ja', pronunciationOverrides: [] },
             performance: {

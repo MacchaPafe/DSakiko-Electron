@@ -37,7 +37,8 @@ test('附加资源只在公共引擎上提示等待，切换完成后原页自�
     await page.locator('.setup-loading[data-covering-home]').waitFor({ state: 'detached' })
     await page.keyboard.press('ControlOrMeta+,')
     const dialog = page.getByRole('dialog', { name: '设置' })
-    await dialog.getByRole('button', { name: '附加资源下载', exact: true }).click()
+    await dialog.getByRole('button', { name: '资源管理', exact: true }).click()
+    await dialog.getByText('语音引擎与模型管理').click()
     const message = '将在下次语音合成时自动生效'
     const hint = dialog.locator('#settings-resource-gsv').getByText(message)
     await hint.waitFor()

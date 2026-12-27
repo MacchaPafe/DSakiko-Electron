@@ -1105,3 +1105,58 @@
   justify-content: flex-end;
   margin-top: 4px;
 }
+.resource-models > summary {
+  cursor: pointer;
+  padding: 12px 0;
+  font-weight: 550;
+}
+.resource-identity,
+.resource-install {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.resource-identity img {
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+.resource-install {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.resource-install small,
+.resource-install p {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.resource-install small {
+  color: var(--destructive);
+}
+.resource-install .resource-inline-progress {
+  flex-basis: 100%;
+  height: 4px;
+}
+.resource-conflict {
+  max-width: 340px;
+}
+.resource-size-hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.resource-group-list + .resource-group-list {
+  margin-top: 22px;
+}
+.resource-models {
+  margin-block: 12px 20px;
+}
+.resource-models[open] > summary {
+  margin-bottom: 6px;
+}

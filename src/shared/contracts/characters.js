@@ -11,18 +11,20 @@
  * @typedef {object} VoiceStyle
  * @property {string} name 声线显示名称。
  * @property {string} description 模型选择该声线的场景说明。
- * @property {VoiceReference} defaultReference 该声线下未指定语气时使用的参考。
- * @property {Partial<Record<keyof typeof import('../reply-voice.js').deliveryNames, VoiceReference>>} [deliveries] 声线内的语气参考。
+ * @property {VoiceReference|null} defaultReference 该声线下未指定语气时使用的参考。未完成的声线允许暂存。
+ * @property {Partial<Record<string, VoiceReference>>} [deliveries] 声线内的语气参考。
  */
 
 /**
  * @typedef {object} FormVoice
+ * @property {string} [defaultStyleId] 默认声线。
+ * @property {Record<string,{name:string,description:string}>} [deliveryDefinitions] 人格共享的语气说明。
  * @property {Record<string, VoiceStyle>} [voiceStyles] 当前形态可用的声线。
  * @property {import('./common.js').AssetRef} gptWeights 当前人格 GPT 权重。
  * @property {import('./common.js').AssetRef|null} sovitsWeights 当前人格原模型，使用共享模型时可为空。
  * @property {'v5turbo'} [sharedSovits] 合成时从全局设置取得，不持有全局权重。
  * @property {VoiceReference | null} defaultReference 同人格默认材料。
- * @property {Partial<Record<keyof typeof import('../reply-voice.js').deliveryNames, VoiceReference>>} [deliveries] 优先于情绪的逐语气参考录音。
+ * @property {Partial<Record<string, VoiceReference>>} [deliveries] 优先于情绪的逐语气参考录音。
  * @property {Object<string, VoiceReference>} emotions 按情绪选择材料，不隐式跨人格降级。
  */
 
@@ -37,6 +39,7 @@
  * @property {string | null} defaultModelId 必须指向本人格 models 中的一项；无模型时为 null。
  * @property {FormVoice | null} voice 可选声音配置，失效引用仍保留。
  * @property {Partial<FormVoice>} [inactiveVoice] 未启用的语音材料，可分次填写。
+ * @property {'original'|'v5turbo'} [voiceMode] 人格显式选择，未设置时沿用角色偏好。
  * @property {boolean} [replyVoiceEnabled] 用户明确设置的本人格回复语音开关。
  * @property {Record<string,string>} [voiceBaseline] 最近采用的语音包各项材料指纹。
  * @property {string} [voicePackageId] 当前语音所属的可更新安装包。
@@ -87,6 +90,7 @@
  * @property {'v2' | 'v3' | null} modelVersion 实际解析格式；无可用模型为 null。
  * @property {import('./presentation.js').ModelPresentation | null} presentation 经元数据检查的可选材料，不代表已成功加载。
  * @property {import('./presentation.js').PerformanceCatalog} performances 本次逻辑演出目录。
+ * @property {'original'|'v5turbo'} [voiceMode] 人格合成方案。
  * @property {string} [voicePackageId] 当前形态绑定的语音包。
  * @property {FormVoice | null} voice 同次解析的声音配置快照，之后按句情绪选择，不读可变全局目录。
  * @property {import('./common.js').Problem[]} problems 未配置和已配置失效使用不同 code。

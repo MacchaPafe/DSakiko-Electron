@@ -1,4 +1,3 @@
-import { deliveryNames } from '../../shared/reply-voice.js'
 import { fingerprint } from '../core/support.js'
 import { speakerNames } from './context.js'
 import { restoreReplay, turnFingerprint } from './replay.js'
@@ -28,14 +27,13 @@ export function controlSections(templates, request) {
     text: greeting[language] ?? greeting.Chinese,
     ...(translationLanguage && { translation: greeting[translationLanguage] ?? greeting.Chinese }),
     emotion: 'happiness',
-    delivery: 'upbeat',
+    ...(character.deliveries?.length && { delivery: 'default' }),
     ...(character.voiceStyles?.length && { voiceStyle: character.voiceStyles[0].id }),
     ...(character.modelVersion === 'v3' && { performance: { motion: 'auto', expression: 'auto' } })
   }))
   const context = {
     mode: request.mode,
     characters,
-    styleSpeakers: characters.filter((item) => item.voiceStyles?.length),
     performanceSpeakers: characters
       .filter((item) => item.modelVersion === 'v3')
       .map((item) => item.speaker),
@@ -43,9 +41,7 @@ export function controlSections(templates, request) {
     translationLanguage,
     languageName: languageNames[language],
     translationLanguageName: languageNames[translationLanguage],
-    deliveryOptions: Object.entries(deliveryNames)
-      .map(([key, name]) => key + '（' + name + '）')
-      .join('、'),
+
     example: JSON.stringify({ lines }),
     workspace: request.workspaceFiles,
     allowedTools: [
@@ -56,7 +52,7 @@ export function controlSections(templates, request) {
   }
   const sections = []
   function add(section, character, index) {
-    const key = character ? 'catalog:' + index : section
+    const key = character ? section + ':' + index : section
     const text = templates.render('runtime-controls.njk', { ...context, section, character }).trim()
     sections.push({ key, text, digest: fingerprint(text) })
   }
@@ -74,6 +70,7 @@ export function controlSections(templates, request) {
     'example'
   ])
     add(section)
+  characters.forEach((character, index) => add('voice', character, index))
   return sections
 }
 
@@ -171,7 +168,11 @@ export function prepareRuntimeControls(templates, request) {
 export function describeControls(snapshot, performanceControls) {
   const fields = (sent) =>
     Object.keys(sent ?? {}).map(
-      (key) => labels[key] ?? '动作表情目录（角色 ' + (Number(key.slice(8)) + 1) + '）'
+      (key) =>
+        labels[key] ??
+        (key.startsWith('voice:') ? '声线与语气（角色 ' : '动作表情目录（角色 ') +
+          (Number(key.split(':')[1]) + 1) +
+          '）'
     )
   return {
     mode: { full: '完整发送', partial: '部分更新', inherit: '沿用' }[snapshot.mode],

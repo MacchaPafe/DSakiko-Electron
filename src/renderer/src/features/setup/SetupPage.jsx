@@ -23,7 +23,7 @@ function SetupFooter({ state, flow }) {
   if (state.view === 'resources') {
     if (state.selection.length) {
       summary = `已选择 ${state.selection.length} 项`
-      primary = '下载并继续'
+      primary = '下载并开始使用'
       primaryAction = flow.download
       primaryDisabled =
         busy ||
@@ -67,6 +67,13 @@ function SetupFooter({ state, flow }) {
           <span className="setup-estimate-value" data-failed={estimateFailed || undefined}>
             {estimateFailed ? '核对失败' : formatBytes(estimateBytes, 2)}
           </span>
+          {state.view === 'resources' &&
+            !estimateLoading &&
+            !estimateFailed &&
+            estimateBytes > 0 &&
+            state.catalog?.sharedDownloadBytes > 0 && (
+              <small>（含 {formatBytes(state.catalog.sharedDownloadBytes)} 共享资源）</small>
+            )}
           <span className="setup-estimate-indicator">
             {estimateLoading && (
               <span className="setup-estimate-updating" role="status" aria-label="正在核对下载量">

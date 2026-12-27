@@ -6,8 +6,7 @@ export async function selectVoice(role, settings, assets, installations) {
   if (!role.voice) return role
   const resources = settings.speechStartup?.gptSovits?.resources
   const original = role.voice.sovitsWeights ? role : { ...role, voice: null }
-  if (turboPreference(settings, role.id) === 'disabled' || !resources?.versions?.v5turbo)
-    return original
+  if (!resources?.versions?.v5turbo) return original
   const record =
     role.voicePackageId && installations && turboPreference(settings, role.id) === 'auto'
       ? (await installations())[role.voicePackageId]

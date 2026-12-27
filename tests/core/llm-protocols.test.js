@@ -5,6 +5,7 @@ import { configureDeepSeek } from '../../src/backend/llm/deepseek-chat.js'
 import { configureChatGPTSearch } from '../../src/backend/llm/chatgpt-responses.js'
 import { reasoningOptions } from '../../src/backend/llm/adapters.js'
 import { Agent } from '../../src/backend/llm/interface.js'
+import { Conversations } from '../../src/backend/conversation/interface.js'
 import { Settings } from '../../src/backend/settings/interface.js'
 import { characterContext } from '../../src/backend/llm/context.js'
 import {
@@ -21,6 +22,7 @@ const answer = JSON.stringify({
 test('SDK 收到完整首句后即可开始准备，直到 SSE 结束才发布正式响应', async () => {
   const input = requestFor('openai-compatible', 'chat-completions', 'test')
   input.options.reasoning.enabled = false
+  input.characters[0].deliveries = [{ id: 'comforting', name: '安抚', description: '安慰时使用' }]
   input.characters[0].voiceStyles = [{ id: 'polite', name: '礼貌', description: '初次见面时使用' }]
   const preview = vi.fn()
   let stream
@@ -104,9 +106,16 @@ test('模型只能使用当前说话角色的声线，旧角色无需新增输�
     name: '另一位',
     displayName: '另一位',
     id: 'other',
+    deliveries: [{ id: 'softly', name: '悄悄话', description: '担心打扰别人' }],
     voiceStyles: [{ id: 'polite', name: '礼貌', description: '正式场合' }]
   }
-  const line = { speaker: '角色', text: '你好', emotion: 'like', voiceStyle: 'polite' }
+  const line = {
+    speaker: '角色',
+    text: '你好',
+    emotion: 'like',
+    voiceStyle: 'polite',
+    delivery: 'softly'
+  }
   input.characters.push(styled)
   const lines = agent.lines(
     JSON.stringify({ lines: [line, { ...line, speaker: '另一位' }] }),
@@ -114,6 +123,8 @@ test('模型只能使用当前说话角色的声线，旧角色无需新增输�
   )
   expect(lines[0]).not.toHaveProperty('voiceStyle')
   expect(lines[1].voiceStyle).toBe('polite')
+  expect(lines[0]).not.toHaveProperty('delivery')
+  expect(lines[1].delivery).toBe('softly')
 })
 
 test('忽略流式参数的兼容端点复用已返回的 JSON，整轮只发一次请求', async () => {
@@ -1077,6 +1088,83 @@ test('预设、协议和行为策略独立；仅官方或显式声明的代理�
   ).toThrow()
 })
 
+test.each([
+  ['连续失败', false, false, false],
+  ['纠正时调用本地工具后仍失败', false, true, false],
+  ['联网后仍失败', false, false, true],
+  ['纠正成功', true, false, false]
+])('下一轮只回放已采纳的纠正过程：%s', async (_, success, local, web) => {
+  const request = requestFor('deepseek', 'chat-completions', 'deepseek-flash')
+  request.connection.baseUrl = 'https://api.deepseek.com/v1'
+  const chat = { mode: request.mode, turns: [], meta: { extensions: { manualTitle: true } } }
+  if (web) request.tools.push({ ...request.tools[0], name: 'read_url' })
+  configureDeepSeek(request, chat)
+  const signature = [{ index: 0, calls: [{ type: 'deepseek_read_url', signature: 'saved' }] }]
+  const replies = [
+    {
+      content: '首答格式错误',
+      reasoning_content: '失败的思考',
+      ...(web && { server_tool_calls: signature })
+    },
+    ...(local
+      ? [
+          {
+            content: '',
+            tool_calls: [
+              {
+                id: 'one',
+                type: 'function',
+                function: { name: 'echo', arguments: '{"value":"ok"}' }
+              }
+            ]
+          }
+        ]
+      : []),
+    { content: success ? answer : '纠正也失败' },
+    { content: answer }
+  ]
+  const bodies = []
+  const agent = new Agent({
+    credential: () => 'fixture',
+    assets: {},
+    fetch: async (_, init) => {
+      bodies.push(JSON.parse(init.body))
+      return json(completion(replies.shift()))
+    }
+  })
+  const { turn, observer } = recorder(request, agent)
+  const result = agent.run(request, observer)
+  if (success) await result
+  else await expect(result).rejects.toHaveProperty('problem.code', 'invalid_output')
+  expect(JSON.stringify(bodies[1])).toContain('上一响应的台词格式有误')
+  const [input, ...responses] = turn.messages
+  chat.turns.push({
+    id: turn.turnId,
+    meta: { characterContext: turn.characterContext, runtimeControls: turn.runtimeControls },
+    messages: [{ id: 'input', kind: 'user', source: input.source, content: input }, ...responses]
+  })
+  const stored = JSON.parse(JSON.stringify(chat))
+  const history = Object.create(Conversations.prototype).history(chat)
+  expect(chat).toEqual(stored)
+  expect(JSON.stringify(chat)).toContain('首答格式错误')
+  const next = { ...request, turnId: 'next', history, runtimeControls: undefined }
+  next.input = { kind: 'message', message: { ...input, text: '继续聊吧' } }
+  await agent.run(next, recorder(next, agent).observer)
+  const sent = bodies.at(-1).messages
+  const text = JSON.stringify(sent)
+  expect(text).toContain('请调用 echo')
+  expect(text).toContain('继续聊吧')
+  expect(text.includes('首答格式错误')).toBe(success)
+  expect(text.includes('上一响应的台词格式有误')).toBe(success)
+  expect(text).not.toContain('纠正也失败')
+  if (!success) expect(text).not.toContain('失败的思考')
+  if (local) {
+    expect(sent.find((m) => m.role === 'assistant').tool_calls[0].id).toBe('one')
+    expect(sent.find((m) => m.role === 'tool').tool_call_id).toBe('one')
+  }
+  if (web) expect(sent.find((m) => m.role === 'assistant')?.server_tool_calls).toEqual(signature)
+})
+
 test('格式修复保留上一响应，不重复执行工具；摘要不包含协议密文', async () => {
   const requests = []
   const agent = new Agent({
@@ -1094,4 +1182,141 @@ test('格式修复保留上一响应，不重复执行工具；摘要不包含�
   expect(requests[1].messages.at(-2).content[0].text).toBe('不是 JSON')
   await agent.compress({ ...request, history: [turn] })
   expect(requests.at(-1).prompt).not.toContain('projectionFingerprint')
+})
+
+test('本地修复只回放干净台词，诊断统计不包含模型正文', async () => {
+  const input = requestFor('openai-compatible', 'chat-completions', 'test')
+  const steps = []
+  input.diagnostics = { recordStep: (step) => steps.push(step) }
+  const agent = new Agent({
+    credential: () => 'test',
+    assets: {},
+    generate: async () => ({ text: '额外旁白 {"lines":[{"text":"保密正文"}]} 以上' })
+  })
+  const { turn, observer } = recorder(input, agent)
+  await agent.run(input, observer)
+  expect(steps).toHaveLength(1)
+  expect(steps[0].dialogue.result).toBe('本地修复成功')
+  expect(JSON.stringify(steps[0].dialogue)).not.toContain('保密正文')
+  const messages = await agent.messages({ ...input, history: [turn] })
+  const text = messages.find((m) => m.role === 'assistant').content[0].text
+  expect(JSON.parse(text).lines[0]).toMatchObject({
+    speaker: '角色',
+    emotion: 'neutral',
+    text: '保密正文'
+  })
+  expect(text).not.toContain('额外旁白')
+})
+
+test.each(['补译', '补译改写原文', '补译索引错误', '拒绝调用工具'])(
+  '补译撤下原生和本地工具，只提交一次最终台词：%s',
+  async (mode) => {
+    const input = requestFor('deepseek', 'chat-completions', 'deepseek-flash')
+    input.connection.baseUrl = 'https://api.deepseek.com/v1'
+    input.options.translationLanguage = 'Chinese'
+    input.options.language = 'Japanese'
+    input.options.limits.maxFormatRepairs = 2
+    input.tools.push({ ...input.tools[0], name: 'read_url' })
+    input.tools[0].execute = vi.fn()
+    configureDeepSeek(input, {
+      mode: input.mode,
+      turns: [],
+      meta: { extensions: { manualTitle: true } }
+    })
+    const line = { speaker: '角色', text: '大丈夫？', emotion: 'like' }
+    const steps = [],
+      bodies = []
+    input.diagnostics = { recordStep: (step) => steps.push(step) }
+    const patch = {
+      补译: { content: JSON.stringify({ translations: [{ index: 1, translation: '没事吧？' }] }) },
+      补译改写原文: {
+        content: JSON.stringify({ lines: [{ ...line, text: '改变了原文', translation: '改写' }] })
+      },
+      补译索引错误: {
+        content: JSON.stringify({ translations: [{ index: 2, translation: '编号错了' }] })
+      },
+      拒绝调用工具: {
+        content: '',
+        tool_calls: [
+          {
+            id: 'blocked',
+            type: 'function',
+            function: { name: 'echo', arguments: '{"value":"no"}' }
+          }
+        ]
+      }
+    }[mode]
+    const replies = [
+      { content: JSON.stringify({ lines: [line] }) },
+      patch,
+      { content: JSON.stringify({ lines: [{ ...line, translation: '没事吧？' }] }) }
+    ]
+    const agent = new Agent({
+      credential: () => 'fixture',
+      assets: {},
+      fetch: async (_, init) => {
+        bodies.push(JSON.parse(init.body))
+        return json(completion(replies.shift()))
+      }
+    })
+    const { turn, observer } = recorder(input, agent)
+    await agent.run(input, observer)
+    expect(bodies[0].tools).toHaveLength(2)
+    expect(bodies[1].tools ?? []).toHaveLength(0)
+    expect(bodies[1].messages.at(-1).content).toContain('第 1 条')
+    expect(bodies[1].messages.at(-1).content).toContain('translations')
+    expect(steps[1].dialogue.mode).toBe('补译')
+    expect(input.tools[0].execute).not.toHaveBeenCalled()
+    expect(bodies.length).toBe(mode === '补译' ? 2 : 3)
+    if (bodies.length === 3) {
+      expect(bodies[2].messages.at(-1).content).toContain('重新输出完整')
+      expect(bodies[2].tools).toHaveLength(2)
+      expect(steps[2].dialogue.mode).toBe('完整重写')
+    }
+    const parts = turn.messages.flatMap((m) => m.parts ?? []).filter((p) => p.kind === 'dialogue')
+    expect(parts).toHaveLength(1)
+    expect(parts[0].lines[0]).toMatchObject({ text: line.text, translation: '没事吧？' })
+    const next = { ...input, history: JSON.parse(JSON.stringify([turn])) }
+    expect(JSON.stringify(await agent.messages(next))).toContain('本次仅补译')
+    next.connection = { ...input.connection, connectionId: 'other' }
+    const projected = JSON.stringify(await agent.messages(next))
+    expect(projected).not.toContain('本次仅补译')
+    expect(projected).toContain('没事吧？')
+  }
+)
+
+test('缺译首句可以预合成，补译前不发布，补译成功复用临时语音', async () => {
+  const input = requestFor('openai-compatible', 'chat-completions', 'test')
+  input.options.reasoning.enabled = false
+  input.options.translationLanguage = 'Chinese'
+  const preview = vi.fn(),
+    discard = vi.fn()
+  const text = JSON.stringify({
+    lines: [{ text: 'こんにちは。', speaker: '角色', emotion: 'like' }]
+  })
+  const chunk = { choices: [{ index: 0, delta: { content: text }, finish_reason: 'stop' }] }
+  const transport = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', {
+        headers: { 'content-type': 'text/event-stream' }
+      })
+    )
+    .mockImplementationOnce(async () => {
+      expect(preview).toHaveBeenCalledOnce()
+      expect(turn.messages.flatMap((m) => m.parts ?? [])).toHaveLength(0)
+      return json(
+        completion({
+          content: JSON.stringify({ translations: [{ index: 1, translation: '你好。' }] })
+        })
+      )
+    })
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch: transport })
+  const { turn, observer } = recorder(input, agent)
+  await agent.run(input, { ...observer, onFirstLine: preview, discardFirstLine: discard })
+  expect(discard).not.toHaveBeenCalled()
+  expect(turn.messages.at(-1).parts[0].lines[0]).toMatchObject({
+    text: 'こんにちは。',
+    translation: '你好。'
+  })
 })

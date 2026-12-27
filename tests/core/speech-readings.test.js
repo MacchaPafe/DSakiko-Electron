@@ -193,3 +193,38 @@ test('语音包声线限定当前形态，整套校验并保护本地修改', as
     expect(read).toThrow()
   }
 })
+
+test('新包按指定默认声线加载自定义语气，拒绝未定义或保留的语气标识', () => {
+  const refs = Object.fromEntries(['g', 's', 'a', 'b'].map((id) => ['role/' + id, { id }]))
+  const audio = { audio: 'a', text: '台词', language: 'ja' }
+  const style = {
+    name: '自然',
+    description: '熟悉的朋友',
+    defaultReference: audio,
+    deliveries: { softly: { ...audio, audio: 'b' } }
+  }
+  const form = {
+    defaultStyleId: 'casual',
+    voiceStyles: { casual: style },
+    deliveryDefinitions: { softly: { name: '悄悄话', description: '怕打扰别人' } }
+  }
+  const definition = {
+    schemaVersion: 1,
+    characterId: 'role',
+    architecture: 'v2ProPlus',
+    weights: { gpt: 'g', sovits: 's' },
+    forms: { default: form }
+  }
+  const read = () => voiceDefinition({ characterId: 'role' }, refs, definition).forms.default
+  expect(read()).toMatchObject({
+    defaultStyleId: 'casual',
+    defaultReference: { audio: { id: 'a' } },
+    deliveries: { softly: { audio: { id: 'b' } } },
+    deliveryDefinitions: form.deliveryDefinitions
+  })
+  form.deliveryDefinitions = {}
+  expect(read).toThrow()
+  form.deliveryDefinitions.default = { name: '默认', description: '保留' }
+  style.deliveries = { default: audio }
+  expect(read).toThrow()
+})

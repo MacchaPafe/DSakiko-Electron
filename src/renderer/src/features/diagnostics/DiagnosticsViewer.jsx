@@ -213,9 +213,9 @@ export function DiagnosticsViewer({
   }, [loadRuns])
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null
-  const targetStep =
-    selectedRun?.steps.find((step) => step.stepIndex === selectedStepIndex)?.stepIndex ??
-    selectedRun?.steps[0]?.stepIndex
+  const activeStep =
+    selectedRun?.steps.find((step) => step.stepIndex === selectedStepIndex) ?? selectedRun?.steps[0]
+  const targetStep = activeStep?.stepIndex
   const snapshot =
     loadedSnapshot?.runId === selectedRunId && loadedSnapshot?.stepIndex === targetStep
       ? loadedSnapshot
@@ -567,11 +567,8 @@ export function DiagnosticsViewer({
                   ))}
                 </div>
 
-                <ControlSummary
-                  controls={
-                    selectedRun.steps.find((step) => step.stepIndex === targetStep)?.runtimeControls
-                  }
-                />
+                <DialogueSummary dialogue={activeStep?.dialogue} />
+                <ControlSummary controls={activeStep?.runtimeControls} />
 
                 <div className="diag-tabs" role="group" aria-label="快照分段">
                   <Button
@@ -662,6 +659,24 @@ export function DiagnosticsViewer({
           </section>
         </div>
       )}
+    </div>
+  )
+}
+
+function DialogueSummary({ dialogue }) {
+  if (!dialogue) return null
+  const details = [...dialogue.fixes, ...dialogue.issues]
+  return (
+    <div className="diag-popover-hint">
+      <strong>
+        台词{dialogue.mode} · {dialogue.result}
+      </strong>
+      {details.map(({ line, field, reason }) => (
+        <div key={field + '-' + line}>
+          {line && '第 ' + line + ' 句 · '}
+          {field} · {reason}
+        </div>
+      ))}
     </div>
   )
 }

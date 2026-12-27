@@ -33,6 +33,7 @@ export function modelGroup(version) {
 
 /** 采用的共享模型是运行时选择，不把全局权重的资源引用写进角色。 */
 export function wantsTurbo(role, settings, record) {
+  if (role.voiceMode) return role.voiceMode === 'v5turbo'
   return usesTurbo(
     settings,
     role.id,
@@ -77,7 +78,7 @@ export async function voiceDependencies(setup, installed, settings) {
         name,
         formId: form.id,
         label: role.forms.length > 1 ? name + '（' + (form.displayName || form.id) + '）' : name,
-        active: !!form.voice,
+        active: !!form.voice && form.replyVoiceEnabled !== false,
         revision: role.revision,
         preference: turboPreference(settings, id),
         current: current ?? null,

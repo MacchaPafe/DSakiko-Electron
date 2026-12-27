@@ -64,7 +64,6 @@ import { AndroidDownload } from '../settings/AndroidDownload.jsx'
 import { SettingsPanel } from '../settings/SettingsPanel.jsx'
 import { useApplicationUpdate } from '../settings/use-application-update.js'
 import { ComposerDiagnosticsMenu, DiagnosticsViewer } from '../diagnostics/DiagnosticsViewer.jsx'
-import { ResourceDownloadConfirmation } from '../settings/Resources.jsx'
 import {
   characterStageThemeVars,
   resolveCharacterThemeColor
@@ -86,7 +85,7 @@ import './home.css'
 const storyControls =
   'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="menu"], [role="dialog"], [popover], .home-composer, .interaction-card, .story-rail'
 
-/** @typedef {{kind: 'characters', initialId?: string, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind:'android-download'} | {kind:'chat-download',chat:object} | {kind: 'resource', target: string, formId?: string} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
+/** @typedef {{kind: 'characters', initialId?: string, focusVoice?:boolean, focusAffiliation?: boolean, initialTab?: 'roles'|'personas', initialPersonaId?: string} | {kind: 'settings', entry: {section: string, target?: string}} | {kind:'android-download'} | {kind:'chat-download',chat:object} | {kind: 'outfits', target: {characterId: string, formId: string, tab?: string, section?: string, backgroundTab?: string}} | {kind: 'theatre', chat: import('../../../../shared/contracts/conversation.js').Chat|null} | {kind: 'downloads', category: 'all'|'resources'|'outfits'|'backgrounds'} | {kind: 'outfit-detail'|'voice-editor', render: (onClose: () => void) => import('react').ReactNode}} HomeDialogContent */
 /** @typedef {HomeDialogContent & import('../../components/ui/use-dialog-navigation.js').DialogPage} HomeDialogPage */
 
 function downloadPage(category) {
@@ -178,7 +177,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   } = useHomeLayout(state.target.tab)
   const pendingStoryReply = useRef(null)
   /** @type {ReturnType<typeof useDialogNavigation<HomeDialogPage>>} */
-  const { frames, open, push, replace, dismiss } = useDialogNavigation()
+  const { frames, open, push, dismiss } = useDialogNavigation()
   const [diagState, setDiagState] = useState(null)
   const [savingFakeScenario, setSavingFakeScenario] = useState(false)
   const [loadedChatDiag, setChatDiag] = useState(null)
@@ -522,8 +521,18 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const downloads = useDownloadJobs(client, {
     outfits: downloadsOpen || frames.some(({ page }) => page.kind === 'outfits'),
     backgrounds: downloadsOpen || frames.some(({ page }) => page.kind === 'outfits'),
-    resources: downloadsOpen
+    resources:
+      downloadsOpen ||
+      frames.some(({ page }) => ['settings', 'characters', 'voice-editor'].includes(page.kind))
   })
+  const completedResource = downloads.resources
+    .filter((job) => job.status === 'succeeded')
+    .sort((a, b) => b.completedAt - a.completedAt)[0]?.id
+  useEffect(() => {
+    if (!completedResource) return
+    void setup.refreshFeatures()
+    void setup.refreshManagedCatalog({ localChanged: true })
+  }, [completedResource, setup])
   useEffect(() => {
     void flow.mount()
     return () => flow.dispose()
@@ -1008,11 +1017,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function showAndroidDownload() {
     push({ kind: 'android-download', title: '下载手机客户端', layout: 'android-download-dialog' })
   }
-  function openDownload(target, title, formId) {
-    push({ kind: 'resource', target, title, formId, layout: 'outfit-detail-dialog' })
-  }
-  function resourceDownloadStarted(id) {
-    replace(id, downloadPage('resources'))
+  function showVoiceDetail(title, render) {
+    push({ kind: 'voice-editor', title, layout: 'voice-editor-dialog', render })
   }
   function showOutfits(target) {
     open({ kind: 'outfits', title: '舞台资源', layout: 'outfit-manager', target })
@@ -1080,8 +1086,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function showStorageDownloads() {
     push(downloadPage('all'))
   }
-  function manageStoredCharacter(id) {
+  function manageStoredCharacter(id, focusVoice = false) {
     push({
+      focusVoice,
       kind: 'characters',
       title: '角色管理',
       layout: 'character-manager-dialog',
@@ -1488,8 +1495,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             personaProblem={state.personaProblem}
             onRefreshPersonas={flow.refreshPersonas}
             focusAffiliation={page.focusAffiliation}
+            focusVoice={page.focusVoice}
             active={activeDialog === 'characters'}
-            completedJob={setupState.job?.status === 'succeeded' ? setupState.job.id : null}
+            completedJob={completedResource}
             packages={
               setupState.managedCatalog?.groups.find((group) => group.id === 'voices')?.options
             }
@@ -1503,13 +1511,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               onDismiss()
               if (rootDialog === 'persona-picker') dismiss(frames[0].id)
             }}
-            onPackage={(item, formId) =>
-              openDownload(
-                item.id,
-                item.updateAvailable ? '查看语音包更新' : '使用推荐语音包',
-                formId
-              )
-            }
+            onEditVoice={showVoiceDetail}
+            setup={setup}
+            downloads={downloads}
+            accelerator={setupState.managedCatalog?.accelerator}
           />
         )
       case 'theatre':
@@ -1542,7 +1547,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             setup={setup}
             setupState={setupState}
             onClose={onDismiss}
-            onDownload={openDownload}
+            downloads={downloads}
             onAndroidDownload={showAndroidDownload}
             onShowDownloads={showResourceDownloads}
             onStorageDownloads={showStorageDownloads}
@@ -1631,18 +1636,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             onMirrors={showDownloadMirrors}
           />
         )
-      case 'resource':
-        return (
-          <ResourceDownloadConfirmation
-            title={page.title}
-            target={page.target}
-            formId={page.formId}
-            client={client}
-            setup={setup}
-            onClose={onDismiss}
-            onStarted={() => resourceDownloadStarted(id)}
-          />
-        )
+      case 'voice-editor':
       case 'outfit-detail':
         return page.render(onDismiss)
     }
@@ -1789,6 +1783,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             </nav>
             <div className="home-sidebar-footer">
               <NoticeStack
+                client={client}
                 notices={state.notices}
                 onDismiss={flow.dismiss}
                 onSettings={openSettings}

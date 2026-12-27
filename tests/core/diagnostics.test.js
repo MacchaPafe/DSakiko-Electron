@@ -557,6 +557,11 @@ describe('fake protocol server end-to-end format_repair verification', () => {
       expect(run.steps[2].cacheReported).toBe(true)
       expect(run.steps[2].cacheHitRate).toBeCloseTo(0.8)
       expect(run.events).toContain('format_repaired')
+      expect(run.steps[1].dialogue).toMatchObject({
+        result: '需要纠正',
+        issues: [{ field: 'JSON' }]
+      })
+      expect(run.steps[2].dialogue).toMatchObject({ mode: '完整重写', result: '校验通过' })
 
       // 3. 验证快照可按需读取。
       const step3Snap = await backend.diagnostics.getStepSnapshot(chatId, run.runId, 3)

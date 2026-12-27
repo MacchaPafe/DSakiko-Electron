@@ -28,6 +28,7 @@ function fixture({ onboarding = { stage: 'welcome' }, jobs = [] } = {}) {
   const client = {
     onboarding: {
       getState: vi.fn(async () => onboarding),
+      finish: vi.fn(async () => ({ initialized: true, stage: 'complete' })),
       begin: vi.fn(async () => ({ stage: 'optional-resources', path: 'quick' })),
       returnToWelcome: vi.fn(async () => ({ stage: 'welcome', path: null, preparationId: null }))
     },
@@ -95,26 +96,24 @@ test('ASR 可独立选择；资源依赖与迟到容量估计隔离', async () =
   const { flow, client } = fixture()
   await selection(flow, 'asr')
   expect(flow.getSnapshot().selection).toEqual(['asr'])
-  flow.toggle('gsv')
   flow.toggle('asr')
-  expect(flow.getSnapshot().selection).toEqual(['gsv'])
   const old = deferred()
   client.setup.getCatalog.mockReturnValueOnce(old.promise)
   flow.toggle('voice.sakiko')
-  flow.toggle('gsv')
+  flow.toggle('voice.sakiko')
   await vi.waitFor(() => expect(flow.getSnapshot().catalogLoading).toBe(false))
   expect(flow.getSnapshot().selection).toEqual([])
   old.resolve({ groups: [], selectionDownloadBytes: 999 })
   await Promise.resolve()
   expect(flow.getSnapshot().catalog.selectionDownloadBytes).toBe(100)
   flow.toggle('voice.sakiko')
-  expect(flow.getSnapshot().selection).toEqual(['gsv', 'voice.sakiko'])
+  expect(flow.getSnapshot().selection).toEqual(['voice.sakiko'])
   expect(client.setup.getCatalog).toHaveBeenLastCalledWith({
-    selection: ['gsv', 'voice.sakiko'],
+    selection: ['voice.sakiko'],
     refresh: false
   })
   flow.toggle('voice.sakiko')
-  expect(flow.getSnapshot().selection).toEqual(['gsv'])
+  expect(flow.getSnapshot().selection).toEqual([])
   flow.dispose()
 })
 
@@ -138,6 +137,7 @@ test('丢失创建计划响应重试同一命令身份，较晚 running 响应�
   starting.resolve(job('running'))
   await retry
   expect(flow.getSnapshot().job.status).toBe('succeeded')
+  expect(flow.state.view).toBe('home')
   flow.dispose()
 })
 

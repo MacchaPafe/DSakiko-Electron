@@ -1,7 +1,13 @@
 import { extractAssetReferences } from '../resources/references.js'
 import path from 'node:path'
 import { pinOutfit } from './outfit-selection.js'
-import { isDelivery, isVoiceStyleKey, missingVoiceMaterials } from '../../shared/reply-voice.js'
+import { usableReference, styleDirectory } from '../../shared/voice-directory.js'
+import {
+  configuredVoice,
+  replyVoicePreference,
+  isVoiceStyleKey,
+  missingVoiceMaterials
+} from '../../shared/reply-voice.js'
 import { bangDreamCharacters } from './bang-dream.js'
 import {
   copy,
@@ -288,12 +294,12 @@ export class CharacterCatalog {
             : form.models.some((model) => model.id === form.defaultModelId)
         )
       for (const form of definition.forms) {
-        if (form.replyVoiceEnabled === undefined) continue
         requireValue(
-          typeof form.replyVoiceEnabled === 'boolean' &&
-            form.replyVoiceEnabled === Boolean(form.voice),
-          'invalid_voice_configuration'
+          form.voiceMode === undefined || ['original', 'v5turbo'].includes(form.voiceMode),
+          'invalid_voice_selection'
         )
+        if (form.replyVoiceEnabled === undefined) continue
+        requireValue(typeof form.replyVoiceEnabled === 'boolean', 'invalid_voice_configuration')
         if (form.replyVoiceEnabled)
           requireValue(
             !missingVoiceMaterials(form.voice).length,
@@ -683,9 +689,10 @@ export class CharacterCatalog {
         presets: (mapping.presets ?? []).filter((item) => !excluded.has(item.motion)),
         states: Object.entries(states).map(([id, description]) => ({ id, description }))
       },
-      voice: copy(form.voice),
+      voice: copy(configuredVoice(form)),
+      voiceMode: form.voiceMode,
       voicePackageId: form.voicePackageId,
-      replyVoiceEnabled: form.replyVoiceEnabled,
+      replyVoiceEnabled: replyVoicePreference(form),
       problems
     }
   }
@@ -718,18 +725,29 @@ export class CharacterCatalog {
    */
   async resolveVoice(capabilities, emotion, delivery, voiceStyle) {
     const voice = capabilities.voice
-    const styles = voice?.voiceStyles ?? {}
-    const style =
-      isVoiceStyleKey(voiceStyle) && Object.hasOwn(styles, voiceStyle) ? styles[voiceStyle] : null
-    const styleRef = isDelivery(delivery) ? style?.deliveries?.[delivery] : null
-    const deliveryRef = isDelivery(delivery) ? voice?.deliveries?.[delivery] : null
+    const { styles, id } = styleDirectory(voice)
+    const specified =
+      isVoiceStyleKey(voiceStyle) &&
+      Object.hasOwn(styles, voiceStyle) &&
+      usableReference(styles[voiceStyle].defaultReference)
+    const style = styles[specified ? voiceStyle : id]
+    const ref = isVoiceStyleKey(delivery) ? style?.deliveries?.[delivery] : null
+    const named = specified || !!voice?.defaultStyleId
+    const styleRef = named && usableReference(ref) ? ref : null
+    const deliveryRef = !named && usableReference(ref) ? ref : null
+    const legacy =
+      !named &&
+      !Object.values(styles).some((item) =>
+        Object.values(item.deliveries ?? {}).some(usableReference)
+      )
     const emotionRef =
-      emotion && Object.hasOwn(voice?.emotions ?? {}, emotion) ? voice.emotions[emotion] : null
-    const reference =
-      styleRef ?? style?.defaultReference ?? deliveryRef ?? emotionRef ?? voice?.defaultReference
+      legacy && emotion && Object.hasOwn(voice?.emotions ?? {}, emotion)
+        ? voice.emotions[emotion]
+        : null
+    const reference = styleRef ?? deliveryRef ?? emotionRef ?? style?.defaultReference
     let selected = 'default'
     if (styleRef) selected = 'styleDelivery'
-    else if (style?.defaultReference) selected = 'styleDefault'
+    else if (named && style?.defaultReference) selected = 'styleDefault'
     else if (deliveryRef) selected = 'delivery'
     else if (emotionRef) selected = 'emotion'
     if (!voice || !reference)

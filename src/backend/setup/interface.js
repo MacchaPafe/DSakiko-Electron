@@ -1,5 +1,6 @@
 import { loggedOperation } from '../core/operation-log.js'
 import path from 'node:path'
+import { installProgress } from './install-progress.js'
 import { mkdir, realpath, link, rm, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import {
@@ -40,7 +41,7 @@ import { SetupCatalog, setupGroups } from './catalog.js'
 import { scanLegacyDirectory, validateLegacySource } from './legacy.js'
 import { checkSpace, copyNew, sourcePath, stamp, walk } from './files.js'
 import { downloadFile, voiceDownloadSource } from './download.js'
-import { configuredVoice } from '../../shared/reply-voice.js'
+import { configuredVoice, clearReplyVoice, replyVoicePreference } from '../../shared/reply-voice.js'
 import { voiceBaseline, voiceChanges, applyVoiceChanges } from './voice-update.js'
 import { VoiceReuse, voiceDefinition } from './voice-reuse.js'
 import { collectDownloadCache, unusedDownloadFiles } from './cache.js'
@@ -124,7 +125,7 @@ function legacyPersonaId(persona) {
 /**
  * @typedef {object} SetupJob
  * @property {string} id 持久身份，计划与任务共用，重试不生成副本。
- * @property {'planned'|'running'|'paused'|'failed'|'cancelled'|'succeeded'} status 任务状态。
+ * @property {'planned'|'queued'|'running'|'paused'|'failed'|'cancelled'|'succeeded'} status 任务状态。
  * @property {string} phase 当前阶段。
  * @property {Object<string, import('../../shared/contracts/common.js').AssetRef>} refs 已持久准备的文件。
  */
@@ -206,6 +207,7 @@ export class ResourceSetup {
       if (job.status === 'succeeded' && Object.keys(job.refs ?? {}).length)
         await this.releaseCompleted(job).catch((error) => this.assets.reportMaintenance(error))
       if (job.status === 'running') {
+        if (job.kind === 'download') job.resumeOnLaunch = true
         job.status = 'paused'
         job.phase = 'interrupted'
         const item = job.items?.[job.currentItem]
@@ -396,10 +398,13 @@ export class ResourceSetup {
     installed = installationView(installed, components, componentContentId)
     configureVoices(components, installed, options)
     const groups = copy(setupGroups)
-    if (options.managed) await this.describeVoiceDependencies(groups, installed)
+    const dependencies = options.managed
+      ? await this.describeVoiceDependencies(groups, installed)
+      : []
     const gsvRuntime = components.find((item) => item.id === 'gsv.runtime')
     const accelerator = gsvRuntime?.target?.endsWith('-cuda') ? 'cuda' : 'cpu'
     const selectedForEstimate = []
+    const reserved = options.managed ? await this.reservedFiles() : new Set()
     let selectionAvailable = true
     for (const group of groups)
       for (const option of group.options) {
@@ -469,6 +474,7 @@ export class ResourceSetup {
             dependency?.id ?? (missing.some((item) => item.id.startsWith('gsv.')) ? 'gsv' : null)
         }
         if (options.managed) {
+          option.additionalBytes = this.additionalBytes(missing, reserved)
           const records = selected.map((item) => installed[item.id]).filter(Boolean)
           const own =
             voice || architecture ? records.filter((item) => item.id === option.id) : records
@@ -488,7 +494,10 @@ export class ResourceSetup {
             option.ready = true
           if (option.id === 'gsv' || option.id === 'asr')
             option.waiting = Boolean(this.runtimeWaiting?.(option.id))
-          if (voice && target) option.forms = await this.voiceOptions(target, installed[voice.id])
+          if (voice && target) {
+            option.forms = await this.voiceOptions(target, installed[voice.id], dependencies)
+            option.characterRevision = target.revision
+          }
           if (option.id === 'gsv.v5turbo' && options.selection?.includes(option.id))
             option.turboChoices = await this.turboChoices(installed)
           if (
@@ -515,6 +524,9 @@ export class ResourceSetup {
     return {
       groups,
       ...(refreshProblem && { refreshProblem }),
+      sharedDownloadBytes: downloadPlanBytes(
+        selectedForEstimate.filter((item) => item.id.startsWith('gsv.'))
+      ).download,
       selectionDownloadBytes:
         options.selection && selectionAvailable
           ? downloadFiles(selectedForEstimate).reduce((sum, file) => sum + file.sizeBytes, 0)
@@ -545,10 +557,11 @@ export class ResourceSetup {
       option.uncertain = names(dependencies.filter((d) => d.unknown))
       option.backup = backup
     }
+    return dependencies
   }
 
   /** 即使设置中尚有资源登记，磁盘离线时也不能允许开启模型。 */
-  async checkTurboMaterials(gpt, audio) {
+  async checkTurboMaterials(gpt, audio, sovits) {
     const resources = await this.settings.get('speechStartup.gptSovits.resources')
     const installed = await availableWeights(
       this.assets,
@@ -558,7 +571,16 @@ export class ResourceSetup {
     )
     const readable = async (ref) =>
       ref?.id ? !!(await this.assets.localPath(ref).catch(() => null)) : false
-    return { installed, usable: installed && (await readable(gpt)) && (await readable(audio)) }
+    let architecture = null
+    if (await readable(sovits)) {
+      const file = await this.assets.localPath(sovits)
+      architecture = (await inspectSovits(file).catch(() => null))?.architecture ?? null
+    }
+    return {
+      installed,
+      architecture,
+      usable: installed && (await readable(gpt)) && (await readable(audio))
+    }
   }
 
   previewVersionRemoval(id) {
@@ -628,12 +650,28 @@ export class ResourceSetup {
     return result
   }
 
-  async voiceOptions(role, record) {
+  async voiceOptions(role, record, dependencies) {
     return Promise.all(
       role.forms.map(async (form) => ({
         id: form.id,
-        enabled: Boolean(form.voice),
+        enabled: Boolean(form.voice) && form.replyVoiceEnabled !== false,
+        name: form.displayName || role.name,
+        losesVoice:
+          form.replyVoiceEnabled !== false &&
+          !!form.voice &&
+          form.voicePackageId === record?.id &&
+          !!record &&
+          !keepCustomVoice(form, record),
+        missingShared:
+          configuredVoice(form)?.sharedSovits === 'v5turbo' &&
+          dependencies.some((d) => d.id === role.id && d.formId === form.id && !d.ready),
         turboRecommended: matchesTurboPackage(record, role.id, form),
+        architecture: record?.voiceDefinition?.architecture,
+        packageWeights:
+          record?.voiceDefinition?.forms?.[form.id]?.sovitsWeights?.id ??
+          record?.voiceDefinition?.forms?.default?.sovitsWeights?.id,
+        sample:
+          record?.voiceDefinition?.samples?.[form.id] ?? record?.voiceDefinition?.samples?.default,
         materialBytes: await this.assetBytes(configuredVoice(form))
       }))
     )
@@ -755,6 +793,7 @@ export class ResourceSetup {
       const baseline =
         form.voiceBaseline ?? (form.voicePackageId === id ? voiceBaseline(previous) : {})
       forms.push({
+        mode: form.voiceMode,
         id: form.id,
         name: form.displayName || role.name,
         changes: voiceChanges(form, next, baseline, assetName)
@@ -762,7 +801,15 @@ export class ResourceSetup {
     }
     requireValue(forms.length, 'form_missing', '语音包中没有这个人格。')
     const preview = { id, contentId, voiceDefinition: incoming }
-    const review = { id, characterId: role.id, contentId, version, download, forms }
+    const review = {
+      id,
+      characterId: role.id,
+      contentId,
+      version,
+      download,
+      forms,
+      architecture: incoming.architecture
+    }
     if (recommendsTurbo(preview)) {
       const settings = await this.settings.get()
       const option = turboOption(role, preview, settings)
@@ -815,6 +862,32 @@ export class ResourceSetup {
     return [...result, voice]
   }
 
+  /** 同一内容只计一次。等待中的计划保留完整清单，以便前项取消后补齐共享依赖。 */
+  async reservedFiles() {
+    const reserved = new Set()
+    for (const item of await this.listJobs()) {
+      if (item.kind !== 'download' || !['running', 'queued'].includes(item.status)) continue
+      const job = await this.readJob(item.id)
+      for (const file of downloadFiles(job.selected)) reserved.add(file.sha256)
+    }
+    return reserved
+  }
+  additionalBytes(items, reserved) {
+    return downloadFiles(items).reduce(
+      (n, file) => (reserved.has(file.sha256) ? n : n + file.sizeBytes),
+      0
+    )
+  }
+
+  async downloadBreakdown(selected) {
+    const reserved = await this.reservedFiles()
+    const additional = (items) => this.additionalBytes(items, reserved)
+    return {
+      additionalBytes: additional(selected),
+      sharedBytes: additional(selected.filter((c) => c.id.startsWith('gsv.')))
+    }
+  }
+
   async quoteVoiceUpdate(selection, accelerator) {
     const records = await this.installations()
     const options = { accelerator, installedTarget: await this.installedGsvTarget(records) }
@@ -825,6 +898,7 @@ export class ResourceSetup {
     const token = fingerprint([selection, files.map((f) => f.sha256), selected.map((c) => c.id)])
     return {
       bytes: downloadPlanBytes(selected).download,
+      ...(await this.downloadBreakdown(selected)),
       dependencies: selected.slice(0, -1).map((c) => c.id),
       token
     }
@@ -878,7 +952,13 @@ export class ResourceSetup {
       if (!choice) continue
       const next = record.voiceDefinition.forms[form.id] ?? record.voiceDefinition.forms.default
       requireValue(next, 'form_missing')
-      applyVoiceChanges(form, next, choice.items, record.id, selection.mode === 'v5turbo')
+      applyVoiceChanges(
+        form,
+        next,
+        choice.items,
+        record.id,
+        (choice.mode ?? selection.mode) === 'v5turbo'
+      )
       applied.add(form.id)
     }
     await this.characters.save(role)
@@ -982,10 +1062,33 @@ export class ResourceSetup {
   }
 
   /** 仅释放安装包持有的引用，运行轮次和其他语音仍可持有相同素材。 */
-  async removeVoice(id) {
+  async removeVoice(id, characterRevision) {
     return this.queue.run('voice-changes', async () => {
       const record = (await this.installations())[id]
       requireValue(record?.voiceDefinition, 'resource_not_installed')
+      if (characterRevision !== undefined) {
+        const { role } = await this.managedVoice(id)
+        requireValue(
+          role.revision === characterRevision,
+          'revision_conflict',
+          '角色语音已变化，请刷新后重试。'
+        )
+        for (const form of role.forms) {
+          if (form.voicePackageId !== id) continue
+          if (keepCustomVoice(form, record)) {
+            delete form.voicePackageId
+            delete form.voiceBaseline
+          } else {
+            const disabled = replyVoicePreference(form) === false
+            clearReplyVoice(form)
+            if (!disabled) {
+              delete form.replyVoiceEnabled
+              delete form.voiceExplicit
+            }
+          }
+        }
+        await this.characters.save(role)
+      }
       await this.queue.run('installations', async () => {
         const installed = await this.installations()
         requireValue(installed[id]?.contentId === record.contentId, 'revision_conflict')
@@ -1025,14 +1128,14 @@ export class ResourceSetup {
       const active = this.running.has(snapshot.id)
       if (
         !active &&
-        !['paused', 'failed'].includes(snapshot.status) &&
+        !['queued', 'paused', 'failed'].includes(snapshot.status) &&
         !records.some((record) => record.jobId === snapshot.id)
       )
         continue
       const job = await this.readJob(snapshot.id)
       if (job?.kind !== 'download') continue
       if (
-        (active || ['paused', 'failed'].includes(job.status)) &&
+        (active || ['queued', 'paused', 'failed'].includes(job.status)) &&
         job.selected?.some((item) => ids.includes(item.id))
       )
         taskId ??= job.id
@@ -1209,6 +1312,21 @@ export class ResourceSetup {
           'setup_preparation_changed',
           '初始化方式已改变，请重新选择资源。'
         )
+    }
+    if (options.kind === 'download' && options.managed && Array.isArray(options.selection)) {
+      for (const item of await this.listJobs()) {
+        if (item.kind !== 'download' || !['queued', 'running'].includes(item.status)) continue
+        const prior = await this.readJob(item.id)
+        if (
+          fingerprint(prior.options.selection) === fingerprint(options.selection) &&
+          fingerprint(prior.voiceUpdate ?? null) === fingerprint(options.voiceUpdate ?? null) &&
+          fingerprint(prior.turboChoices ?? []) === fingerprint(options.turboChoices ?? []) &&
+          (!options.accelerator ||
+            options.accelerator === item.download.accelerator ||
+            !item.download.accelerator)
+        )
+          return item
+      }
     }
     const job = {
       id: uuid(),
@@ -1523,6 +1641,9 @@ export class ResourceSetup {
         job.kind === 'download'
           ? {
               bytes: downloaded,
+              step: job.step ? { ...job.step } : undefined,
+              targets: job.options.selection ?? [],
+              queuedAt: job.queuedAt,
               source: job.progress?.source ?? null,
               totalBytes: job.planBytes.download,
               ...(gsv && { accelerator: gsv.target?.endsWith('-cuda') ? 'cuda' : 'cpu' }),
@@ -1556,6 +1677,10 @@ export class ResourceSetup {
   }
   async save(job) {
     await writeJson(this.jobFile(job.id), job)
+    this.publishJob(job)
+  }
+
+  publishJob(job) {
     const snapshot = this.snapshot(job)
     this.bus.emit(job.id, snapshot)
     if (job.kind === 'download') this.publishDownloadJob(snapshot)
@@ -1591,80 +1716,164 @@ export class ResourceSetup {
     return this.bus.subscribe(id, listener, await this.getJob(id))
   }
 
-  /** 持久计划身份同时承担重试去重；任务不依附 HTTP 或页面生命周期。
+  /** 仅恢复退出时仍在执行或等待的任务，手动暂停的任务不参与。 */
+  async restoreDownloads() {
+    const context = await this.readOnboardingContext()
+    if (!context.initialized) return
+    const resume = await this.settings.get('downloads.autoResume')
+    for (const item of await this.listJobs()) {
+      if (item.kind !== 'download' || !['queued', 'paused'].includes(item.status)) continue
+      const job = await this.readJob(item.id)
+      if (!job.resumeOnLaunch && item.status !== 'queued') continue
+      delete job.resumeOnLaunch
+      job.status = resume ? 'queued' : 'paused'
+      job.phase = job.status
+      job.queuedAt ??= job.startedAt ?? job.createdAt
+      await this.save(job)
+    }
+    await this.drainDownloads()
+  }
+
+  async drainDownloads() {
+    return this.queue.run('admission', async () => {
+      if (this.closed || this.running.size) return
+      const waiting = (await this.listJobs())
+        .filter((item) => item.status === 'queued')
+        .sort((a, b) => a.download.queuedAt - b.download.queuedAt)
+      for (const next of waiting) {
+        if (this.closed) return
+        try {
+          await this.startUnlocked(next.id)
+          return
+        } catch (error) {
+          const job = await this.readJob(next.id)
+          if (job?.status === 'queued' && !this.closed) {
+            job.status = 'failed'
+            job.problem = problem(error)
+            await this.save(job)
+          }
+        }
+      }
+    })
+  }
+
+  /** 持久计划身份同时承担重试去重，任务不依附 HTTP 或页面生命周期。
    * @param {string} id 已确认计划的持久身份。
    * @returns {Promise<import('../../shared/contracts/setup.js').SetupSnapshot>} 受理后的快照，任务在后端继续执行。
    */
   async start(id) {
-    return this.queue.run('admission', async () => {
-      requireValue(!this.closed, 'setup_closed')
-      if (this.running.has(id)) return this.getJob(id)
-      requireValue(this.running.size === 0, 'setup_busy', '已有资源准备任务正在执行。')
-      const job = await this.readJob(id)
-      requireValue(job, 'setup_job_missing')
-      if (job.preparationId) {
-        const context = await this.readOnboardingContext()
-        requireValue(
-          context.preparationId === job.preparationId &&
-            !['returning', 'committing'].includes(context.stage),
-          'setup_preparation_changed',
-          '初始化方式已改变，请重新选择资源。'
-        )
-      }
-      if (job.status === 'succeeded') return this.snapshot(job)
-      requireValue(['planned', 'paused', 'failed'].includes(job.status), 'setup_job_not_resumable')
-      requireValue(job.phase !== 'planning', 'setup_plan_incomplete')
+    return this.queue.run('admission', () => this.startUnlocked(id))
+  }
+
+  async startUnlocked(id) {
+    requireValue(!this.closed, 'setup_closed')
+    if (this.running.has(id)) return this.getJob(id)
+    const job = await this.readJob(id)
+    requireValue(job, 'setup_job_missing')
+    if (job.preparationId) {
+      const context = await this.readOnboardingContext()
       requireValue(
-        job.status !== 'planned' || job.expiresAt > Date.now(),
-        'setup_plan_expired',
-        '计划已过期，请重新扫描或选择资源。'
+        context.preparationId === job.preparationId &&
+          !['returning', 'committing'].includes(context.stage),
+        'setup_preparation_changed',
+        '初始化方式已改变，请重新选择资源。'
       )
-      try {
-        job.volumes = await this.space(job)
-      } catch (error) {
-        job.status = 'failed'
-        job.problem = problem(error)
-        await this.save(job)
-        throw error
-      }
-      if (job.kind === 'download') job.voiceMirror = await this.settings?.get?.('downloads.voice')
-      job.status = 'running'
-      job.startedAt ??= Date.now()
+    }
+    if (job.status === 'succeeded') return this.snapshot(job)
+    requireValue(
+      ['planned', 'queued', 'paused', 'failed'].includes(job.status),
+      'setup_job_not_resumable'
+    )
+    requireValue(job.phase !== 'planning', 'setup_plan_incomplete')
+    requireValue(
+      job.status !== 'planned' || job.expiresAt > Date.now(),
+      'setup_plan_expired',
+      '计划已过期，请重新扫描或选择资源。'
+    )
+    delete job.resumeOnLaunch
+    if (this.running.size) {
+      requireValue(
+        job.kind === 'download' &&
+          (await this.readJob([...this.running.keys()][0])).kind === 'download',
+        'setup_busy',
+        '已有资源准备任务正在执行。'
+      )
+      job.queuedAt ??= Date.now()
+      job.status = 'queued'
+      job.phase = 'queued'
       job.problem = null
       await this.save(job)
-      const controller = new AbortController()
-      const active = { controller, action: 'pause', done: null }
-      this.running.set(id, active)
-      active.done = loggedOperation(
-        'backend',
-        'setup.execute',
-        () => this.execute(job, controller.signal),
-        { notify: false }
-      )
-        .catch(async (error) => {
-          job.status = controller.signal.aborted ? 'paused' : 'failed'
-          job.problem = controller.signal.aborted
-            ? null
-            : problem(error, { notify: true, operation: 'setup.execute' })
-          const item = job.items?.[job.currentItem]
-          if (item) {
-            item.status = job.status === 'paused' ? 'paused' : item.completed ? 'partial' : 'failed'
-            item.problem = job.problem
-          }
-          await this.save(job)
-          if (controller.signal.aborted && active.action === 'cancel') await this.cancel(job)
-        })
-        .catch((error) => {
-          this.bus.emit(job.id, this.snapshot(job))
-          this.assets.reportMaintenance(error)
-        })
-        .finally(() => {
-          this.running.delete(id)
-          // controlJob 持有 admission 等待 done，不能在此反向等待同一把锁。
-          void this.queue.run('admission', () => this.cleanDownloadCache())
-        })
       return this.snapshot(job)
-    })
+    }
+    try {
+      // 保留固定的清单。只有内容完全相同、已就绪的共享资源才能从后续计划中移除。
+      if (job.kind === 'download' && job.queuedAt) {
+        const installed = await this.installations()
+        const keep = []
+        for (const part of job.selected) {
+          const record = installed[part.id]
+          if (
+            part.kind !== 'voice' &&
+            !job.completed.includes(part.id) &&
+            !job.prepared?.[part.id] &&
+            record &&
+            record.contentId === part.contentId &&
+            (await this.installedReady(part, installed))
+          )
+            continue
+          keep.push(part)
+        }
+        job.selected = keep
+        job.planBytes = downloadPlanBytes(keep)
+      }
+      job.volumes = await this.space(job)
+    } catch (error) {
+      job.status = 'failed'
+      job.problem = problem(error)
+      await this.save(job)
+      throw error
+    }
+    if (job.kind === 'download') job.voiceMirror = await this.settings?.get?.('downloads.voice')
+    job.status = 'running'
+    job.startedAt ??= Date.now()
+    job.problem = null
+    await this.save(job)
+    const controller = new AbortController()
+    const active = { controller, action: 'pause', done: null }
+    this.running.set(id, active)
+    active.done = loggedOperation(
+      'backend',
+      'setup.execute',
+      () => this.execute(job, controller.signal),
+      { notify: false }
+    )
+      .catch(async (error) => {
+        job.status = controller.signal.aborted ? 'paused' : 'failed'
+        if (this.closed && job.kind === 'download' && !active.manual && controller.signal.aborted)
+          job.resumeOnLaunch = true
+        job.problem = controller.signal.aborted
+          ? null
+          : problem(error, { notify: true, operation: 'setup.execute' })
+        const item = job.items?.[job.currentItem]
+        if (item) {
+          item.status = job.status === 'paused' ? 'paused' : item.completed ? 'partial' : 'failed'
+          item.problem = job.problem
+        }
+        await this.save(job)
+        if (controller.signal.aborted && active.action === 'cancel') await this.cancel(job)
+      })
+      .catch((error) => {
+        this.bus.emit(job.id, this.snapshot(job))
+        this.assets.reportMaintenance(error)
+      })
+      .finally(() => {
+        this.running.delete(id)
+        // controlJob 持有 admission 等待 done，不能在此反向等待同一把锁。
+        void this.queue.run('admission', () => this.cleanDownloadCache())
+        if (!this.closed)
+          void this.drainDownloads().catch((error) => this.assets.reportMaintenance(error))
+      })
+    return this.snapshot(job)
   }
 
   async controlJob(id, action) {
@@ -1701,8 +1910,16 @@ export class ResourceSetup {
       const active = this.running.get(id)
       if (active) {
         active.action = action
+        active.manual = true
         active.controller.abort()
         await active.done
+      } else if (action === 'pause') {
+        const job = await this.readJob(id)
+        if (job?.status === 'queued') {
+          job.status = 'paused'
+          job.phase = 'paused'
+          await this.save(job)
+        }
       } else if (action === 'cancel') {
         const job = await this.readJob(id)
         requireValue(job, 'setup_job_missing')
@@ -1799,7 +2016,7 @@ export class ResourceSetup {
     await this.cleanDownloadCache()
   }
 
-  /** @param {SetupJob} job 已确认成功的任务。 @returns {Promise<void>} 只回收本次交接的资源，失败、暂停和未完成的计划仍能续传。 */
+  /** @param {SetupJob} job 已确认成功的任务。 @returns {Promise<boolean|undefined>} 回收并写入完成记录时返回 true。 */
   async releaseCompleted(job) {
     if (job.status !== 'succeeded' || !['legacy', 'download'].includes(job.kind)) return
     const refs = extractAssetReferences(job.refs)
@@ -1825,6 +2042,7 @@ export class ResourceSetup {
       for (const failure of result.failed)
         this.assets.reportMaintenance({ problem: failure.problem })
     }
+    return true
   }
 
   async execute(job, signal) {
@@ -1859,6 +2077,9 @@ export class ResourceSetup {
         await this.cleanRuntimeMaterials(job)
       }
       signal.throwIfAborted()
+      job.phase = 'committing'
+      job.step = { label: '正在应用设置', start: 99, end: 99, total: 1, completed: 0 }
+      await this.save(job)
       if (job.pendingRuntime) await this.commitRuntimeUpdate(job)
       if (await this.canBind(job)) await this.bindInstalledResources()
       await this.enablePreparedVoices(job)
@@ -1866,10 +2087,18 @@ export class ResourceSetup {
     signal.throwIfAborted()
     job.status = 'succeeded'
     job.completedAt = Date.now()
+    delete job.step
     job.phase = 'complete'
     job.progress = null
-    await this.save(job)
-    await this.releaseCompleted(job).catch((error) => this.assets.reportMaintenance(error))
+    // 使用资源交接事务写入的完成记录，避免外部先读到仍持有临时引用的成功任务。
+    const committed = await this.releaseCompleted(job).catch((error) => {
+      this.assets.reportMaintenance(error)
+      return false
+    })
+    if (committed) this.publishJob(job)
+    else await this.save(job)
+    if (job.selected?.some((item) => item.id.startsWith('gsv.') || item.kind === 'voice'))
+      void this.onSpeechInstalled?.().catch((error) => this.assets.reportMaintenance(error))
   }
 
   async importFile(job, key, signal) {
@@ -2227,7 +2456,7 @@ export class ResourceSetup {
       const role = await this.characters.readRaw(id)
       if (!role?.extensions?.pythonImport) continue
       for (const form of role.forms) {
-        if (await this.voiceReady(form.voice)) {
+        if (replyVoicePreference(form) !== false && (await this.voiceReady(form.voice))) {
           await this.settings.enablePreparedVoice(id, preference.revision)
           break
         }
@@ -2263,6 +2492,7 @@ export class ResourceSetup {
       const settings = await this.settings.get()
       const ready = await Promise.all(
         role.forms.map(async (form) => {
+          if (replyVoicePreference(form) === false) return false
           const effective = await selectVoice(
             { ...form, formId: form.id, id: characterId },
             settings,
@@ -2392,7 +2622,13 @@ export class ResourceSetup {
       if (!role) continue
       for (const form of role.forms) {
         const selected = await selectVoice(
-          { id: role.id, formId: form.id, voicePackageId: form.voicePackageId, voice: form.voice },
+          {
+            id: role.id,
+            formId: form.id,
+            voiceMode: form.voiceMode,
+            voicePackageId: form.voicePackageId,
+            voice: configuredVoice(form)
+          },
           global,
           this.assets,
           () => installed
@@ -2403,7 +2639,7 @@ export class ResourceSetup {
           characterId: role.id,
           formId: form.id,
           ready,
-          autoEnabled: ready && (form.replyVoiceEnabled ?? preference.enabled[role.id]) === true
+          autoEnabled: ready && (replyVoicePreference(form) ?? preference.enabled[role.id]) === true
         })
       }
     }
@@ -2426,6 +2662,16 @@ export class ResourceSetup {
       job.id,
       component.id.replaceAll('.', '-')
     )
+    let lastReport = 0
+    const progress = installProgress(job, component, () => {
+      const now = Date.now()
+      if (now - lastReport < 180 && job.step.completed) return
+      lastReport = now
+      this.downloadJobs.progress(job.id, () => ({
+        phase: job.phase,
+        download: this.snapshot(job).download
+      }))
+    })
     const runtime = component.kind === 'runtime'
     const destination = runtime ? path.join(this.library, 'runtimes', job.id, component.id) : base
     let prepared = job.prepared?.[component.id]?.refs ?? copy(component.reused ?? {})
@@ -2436,6 +2682,7 @@ export class ResourceSetup {
       for (const file of component.files) {
         signal.throwIfAborted()
         job.phase = 'downloading'
+        progress.file(file)
         const source = voiceDownloadSource(file.source, job.voiceMirror)
         job.progress = {
           component: component.id,
@@ -2450,7 +2697,9 @@ export class ResourceSetup {
         const cached = await downloadFile({ ...file, source }, this.cache, {
           fetch: this.transport,
           signal,
+          verify: progress.verify,
           progress: (bytes) => {
+            progress.update(bytes)
             const now = Date.now()
             job.downloaded[file.sha256] = bytes
             job.progress.completed = bytes
@@ -2473,16 +2722,28 @@ export class ResourceSetup {
         job.downloaded[file.sha256] = file.sizeBytes
         job.progress.completed = file.sizeBytes
         job.phase = 'installing'
+        progress.write(file)
         await this.save(job)
         if (file.archive)
-          await extractArchive(cached, destination, file.archive, file.expandedBytes, signal)
+          await extractArchive(
+            cached,
+            destination,
+            file.archive,
+            file.expandedBytes,
+            signal,
+            undefined,
+            progress.update
+          )
         else {
           await mkdir(path.dirname(path.join(destination, file.path)), { recursive: true })
-          await copyNew(cached, path.join(destination, file.path), signal)
+          await copyNew(cached, path.join(destination, file.path), signal, progress.update)
         }
       }
       let runtimeInfo = null
-      if (runtime) runtimeInfo = await prepareRuntime(component, destination, signal)
+      if (runtime)
+        runtimeInfo = await prepareRuntime(component, destination, signal, undefined, {
+          stage: progress.runtime
+        })
       else {
         const names = await walk(destination)
         if (component.kind === 'asr')
@@ -2501,7 +2762,10 @@ export class ResourceSetup {
               '语音识别模型包缺少必要文件。'
             )
         const modelNames = []
+        progress.register(names.length + 1)
+        let registeredCount = 0
         for (const name of names) {
+          progress.update(registeredCount++)
           const file = path.join(destination, name)
           if (component.kind === 'voice' && /\.(wav|mp3)$/i.test(name)) {
             prepared[name] = (
@@ -2745,7 +3009,7 @@ export class ResourceSetup {
       const definition = voice.forms[form.id] ?? voice.forms.default
       if (
         !definition ||
-        form.replyVoiceEnabled !== undefined ||
+        replyVoicePreference(form) !== undefined ||
         (form.voiceExplicit && !form.voicePackageId)
       )
         continue
@@ -2985,4 +3249,20 @@ export class ResourceSetup {
     this.bus.clear()
     this.downloadJobs.close()
   }
+}
+
+/** 提示与实际卸载使用相同判断，保留用户改过的整份配置。 */
+function keepCustomVoice(form, record) {
+  const previous = record.voiceDefinition?.forms[form.id] ?? record.voiceDefinition?.forms.default
+  const baseline = form.voiceBaseline ?? voiceBaseline(previous)
+  const current = voiceBaseline(configuredVoice(form))
+  return (
+    !previous ||
+    [...new Set([...Object.keys(current), ...Object.keys(baseline)])].some(
+      (key) =>
+        !/^(info|base|tone):/.test(key) &&
+        !(key === 'sovitsWeights' && !current[key]) &&
+        current[key] !== baseline[key]
+    )
+  )
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bell, Check, ChevronDown, ChevronUp, X } from 'lucide-react'
+import { VoiceSample } from '../characters/VoiceSample.jsx'
 import { Button } from '../../components/ui/button.jsx'
 
 /** @param {{header: string, content: string, mode?: string, children?: import('react').ReactNode, onDismiss?: () => void}} props 通用卡片材料。 @returns {import('react').ReactElement} 任务和持久通知共用的展示外壳。 */
@@ -21,7 +22,7 @@ export function StatusCard({ header, content, mode = 'notice', children, onDismi
     </article>
   )
 }
-function NoticeCard({ notice, onDismiss, onSettings }) {
+function NoticeCard({ client, notice, onDismiss, onSettings }) {
   function dismiss() {
     void onDismiss(notice.id)
   }
@@ -45,6 +46,13 @@ function NoticeCard({ notice, onDismiss, onSettings }) {
       onDismiss={dismiss}
     >
       <div className="status-card-actions">
+        {notice.kind === 'voice-ready' && notice.data.readyFormIds?.length > 0 && (
+          <VoiceSample
+            client={client}
+            characterId={notice.data.characterId}
+            formId={notice.data.readyFormIds[0]}
+          />
+        )}
         <Button variant="outline" size="sm" onClick={settings}>
           {action}
         </Button>
@@ -57,7 +65,7 @@ function NoticeCard({ notice, onDismiss, onSettings }) {
 }
 
 /** @param {{notices: object[], onDismiss: (id: string) => void, onSettings: (section: string) => void}} props 后端通知与设置入口。 @returns {import('react').ReactElement} 最旧通知在前，折叠后仍保留通知。 */
-export function NoticeStack({ notices, onDismiss, onSettings }) {
+export function NoticeStack({ client, notices, onDismiss, onSettings }) {
   const [expanded, setExpanded] = useState(false)
   const container = useRef(null)
   useEffect(() => {
@@ -84,6 +92,7 @@ export function NoticeStack({ notices, onDismiss, onSettings }) {
         <div className="notice-scroll">
           {visible.map((notice) => (
             <NoticeCard
+              client={client}
               key={notice.id}
               notice={notice}
               onDismiss={onDismiss}

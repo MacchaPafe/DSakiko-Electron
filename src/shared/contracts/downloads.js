@@ -1,4 +1,4 @@
-/** @typedef {{update: 'cdn'|'github', live2d: 'modelscope'|'r2', backgrounds: 'modelscope'|'r2', voice: 'modelscope'|'huggingface', detailed: boolean, prerelease: boolean|null}} DownloadPreferences 下载来源与更新渠道偏好。空的预发布偏好沿用安装版本的默认渠道。 */
+/** @typedef {{autoResume:boolean,update: 'cdn'|'github', live2d: 'modelscope'|'r2', backgrounds: 'modelscope'|'r2', voice: 'modelscope'|'huggingface', detailed: boolean, prerelease: boolean|null}} DownloadPreferences 下载来源与更新渠道偏好。空的预发布偏好沿用安装版本的默认渠道。 */
 
 export const domesticDownloads = Object.freeze({
   update: 'cdn',

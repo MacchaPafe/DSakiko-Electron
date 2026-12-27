@@ -1,15 +1,22 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, useRef } from 'react'
 import { TurboVoice } from './TurboVoice.jsx'
 import { Play, Square, Trash2 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
-import { Checkbox } from '../../components/ui/checkbox.jsx'
+import { Switch } from '../../components/ui/switch.jsx'
+import { VoiceSample, DraftPreview } from './VoiceSample.jsx'
+import { InstallResource } from '../settings/InstallResource.jsx'
 import { Textarea } from '../../components/ui/fields.jsx'
 import { SelectField } from '../../components/ui/SelectField.jsx'
 import { catalogTextSaveDelay } from '../../hooks/use-catalog-editor.js'
-import { formatBytes } from '../setup/presentation.js'
+import { StylePicker, StyleActions, DeliveryManager } from './VoiceLibrary.jsx'
+import {
+  styleDirectory,
+  deliveryDirectory,
+  usableReference,
+  withStyles
+} from '../../../../shared/voice-directory.js'
 import {
   configuredVoice,
-  deliveryNames,
   emotionNames,
   hasAnyVoiceMaterials,
   missingVoiceMaterials,
@@ -134,7 +141,7 @@ function FileSlot({ client, asset, label, extensions, purpose, choose, onChange 
             ) : (
               <Play size={12} aria-hidden="true" />
             )}
-            {playing ? '停止' : '试听'}
+            {playing ? '停止' : '试听录音'}
           </Button>
         )}
         <Button type="button" size="xs" variant="outline" onClick={handleChoose}>
@@ -183,7 +190,7 @@ function Reference({ value, label, onChange, ...props }) {
   return (
     <div className="role-reference">
       <FileSlot
-        key={reference.audio?.id}
+        key={(props.hidden ? 'hidden:' : 'visible:') + (reference.audio?.id ?? '')}
         {...props}
         label={label + '录音'}
         asset={reference.audio}
@@ -211,15 +218,28 @@ function Reference({ value, label, onChange, ...props }) {
   )
 }
 
-function ReferenceGroup({ title, hint, names, references = {}, language, onChange, ...fileProps }) {
-  const [active, setActive] = useState(null)
+function ReferenceGroup({
+  title,
+  definitions,
+  manage,
+  selected,
+  setSelected,
+  names,
+  references = {},
+  language,
+  onChange,
+  ...fileProps
+}) {
+  const [local, setLocal] = useState(null)
+  const active = setSelected ? selected : local
+  const setActive = setSelected ?? setLocal
   const entries = [
     ...Object.entries(names),
     ...Object.keys(references)
       .filter((key) => !Object.hasOwn(names, key))
       .map((key) => [key, key])
   ]
-  const configuredCount = Object.keys(references).length
+
   const activeLabel = names[active] ?? active
   // 展开空槽时不写入残缺材料，避免单纯查看配置就关闭角色语音。
   const activeReference = active
@@ -253,7 +273,7 @@ function ReferenceGroup({ title, hint, names, references = {}, language, onChang
         type="button"
         value={key}
         className="role-emotion-pill"
-        data-configured={Boolean(references[key]) || undefined}
+        data-configured={usableReference(references[key]) || undefined}
         aria-pressed={active === key}
         onClick={chooseReference}
       >
@@ -268,12 +288,13 @@ function ReferenceGroup({ title, hint, names, references = {}, language, onChang
       <div className="role-row">
         <div className="role-emotions-heading">
           <h4>{title}</h4>
-          <span className="role-emotion-count">
-            已配置 {configuredCount}/{entries.length}
-          </span>
         </div>
+        {manage && (
+          <Button size="sm" variant="ghost" onClick={manage}>
+            管理语气
+          </Button>
+        )}
       </div>
-      <p className="role-section-desc">{hint}</p>
       <div
         className={
           names !== emotionNames ? 'role-emotion-pills role-deliveries' : 'role-emotion-pills'
@@ -283,7 +304,7 @@ function ReferenceGroup({ title, hint, names, references = {}, language, onChang
       >
         {entries.map(renderChoice)}
       </div>
-      {activeReference && (
+      {activeReference && activeLabel && (
         <div className="role-emotion-editor">
           <div className="role-row">
             <h5>{activeLabel}参考音频</h5>
@@ -293,16 +314,19 @@ function ReferenceGroup({ title, hint, names, references = {}, language, onChang
                 variant="ghost"
                 size="xs"
                 className="role-danger"
-                disabled={!references[active] || active === 'defaultReference'}
+                disabled={!references[active]}
                 onClick={remove}
               >
-                移除
+                移除录音
               </Button>
               <Button type="button" variant="ghost" size="xs" onClick={close}>
                 收起
               </Button>
             </div>
           </div>
+          {definitions?.[active]?.description && (
+            <p className="role-section-desc">{definitions[active].description}</p>
+          )}
           <Reference {...fileProps} label={activeLabel} value={activeReference} onChange={update} />
         </div>
       )}
@@ -310,43 +334,128 @@ function ReferenceGroup({ title, hint, names, references = {}, language, onChang
   )
 }
 
-const styleReferenceNames = { defaultReference: '默认', ...deliveryNames }
-
-/** 在同一组里编辑声线默认参考和语气覆盖，移除语气后仍保留本声线。 */
-function StyleReferences({ styleId, style, onChange, ...fileProps }) {
-  function update(references, delay) {
-    const { defaultReference, ...deliveries } = references
-    onChange(styleId, { ...style, defaultReference, deliveries }, delay)
+/** 日常入口只提供安装、启用和试听。 */
+export function ReplyVoice({
+  client,
+  characterId,
+  form,
+  option,
+  install,
+  changeForm,
+  onEdit,
+  active
+}) {
+  const voice = configuredVoice(form)
+  const info = option?.forms?.find((item) => item.id === form.id)
+  const ready = voice && !missingVoiceMaterials(voice).length
+  const missingShared = ready && info?.missingShared
+  const showInstall = !missingShared && option?.available && (!option.ready || !ready)
+  const enabled = form.replyVoiceEnabled ?? !!form.voice
+  function toggle(checked) {
+    changeForm((draft) => setReplyVoice(draft, configuredVoice(draft), checked))
   }
+  let hint = '可以导入自己的模型和参考录音。'
+  if (showInstall) hint = '安装后，角色可以用语音回复。'
+  if (ready) hint = enabled ? '语音已启用' : '已关闭，语音配置已保留'
+  if (missingShared) hint = '共享资源已移除，补齐后可以继续使用。'
   return (
-    <ReferenceGroup
-      {...fileProps}
-      title={'声线 · ' + style.name}
-      hint={style.description}
-      names={styleReferenceNames}
-      references={{ defaultReference: style.defaultReference, ...style.deliveries }}
-      language={style.defaultReference?.language}
-      onChange={update}
-    />
+    <section className="role-card role-voice-section" tabIndex={-1}>
+      <div className="role-row">
+        <div className="role-card-header">
+          <h3>角色语音</h3>
+          <p className="role-section-desc">{hint}</p>
+        </div>
+        {ready && <Switch aria-label="启用语音合成" checked={enabled} onCheckedChange={toggle} />}
+      </div>
+      <div className="role-row">
+        <div className="role-actions">
+          {missingShared && (
+            <InstallResource
+              {...install}
+              client={client}
+              target="gsv.v5turbo"
+              label="补齐语音资源"
+            />
+          )}
+          {ready && !missingShared && active && (
+            <VoiceSample
+              client={client}
+              characterId={characterId}
+              formId={form.id}
+              sample={info?.sample}
+            />
+          )}
+          {showInstall && (
+            <InstallResource
+              {...install}
+              client={client}
+              target={option.id}
+              revision={option.characterRevision}
+              label={option.updateAvailable ? '更新语音包' : '安装语音包'}
+            />
+          )}
+        </div>
+        <Button variant="ghost" size="sm" onClick={onEdit}>
+          自定义语音
+        </Button>
+      </div>
+    </section>
   )
 }
 
-/** @param {object} props 当前形态、草稿资源入口及修改回调。 @returns {import('react').ReactElement} 当前形态的语音编辑区域。 */
-export function ReplyVoice({
+/** 子页保留本地草稿。返回时释放临时导入的文件，不触发主页面自动保存。 */
+export function VoiceEditor({
   characterId,
+  characterName,
+  multipleForms,
   client,
-  form,
-  changeForm,
+  initial,
   choose,
-  turboRecommended = false,
-  packageLabel,
-  packageAction,
-  onDeleteVoice
+  option,
+  install,
+  onSave,
+  onClose,
+  onDeleteVoice,
+  releaseDraft
 }) {
-  const enableId = useId()
+  const [form, setForm] = useState(initial)
+  const dirty = form !== initial && JSON.stringify(form) !== JSON.stringify(initial)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const info = option?.forms?.find((item) => item.id === form.id)
+  useEffect(
+    () => () => {
+      void releaseDraft().catch(() => {})
+    },
+    [releaseDraft]
+  )
+  function changeForm(update) {
+    setForm((current) => {
+      const next = structuredClone(current)
+      update(next)
+      return next
+    })
+  }
+  async function save() {
+    setBusy(true)
+    try {
+      await onSave(form)
+      onClose()
+    } catch (problem) {
+      setError(problem.message)
+      setBusy(false)
+    }
+  }
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
-  const [deleteEstimateBytes, setDeleteEstimateBytes] = useState(null)
+  const [section, setSection] = useState('main')
+  const [styleAction, setStyleAction] = useState('')
+  const [deliveryAction, setDeliveryAction] = useState(null)
+  const [confirmExit, setConfirmExit] = useState(false)
+  const [styleSelection, selectStyle] = useState(null)
+  const [delivery, selectDelivery] = useState(null)
+  const root = useRef(null)
+  const returnFocus = useRef(null)
   const [deleteStatus, setDeleteStatus] = useState('')
   const voice = configuredVoice(form) ?? {
     gptWeights: null,
@@ -354,42 +463,15 @@ export function ReplyVoice({
     defaultReference: null,
     emotions: {}
   }
-  const enabled = Boolean(form.voice)
-  const hasVoiceData = hasAnyVoiceMaterials(form)
-  const [usingTurbo, setUsingTurbo] = useState(false)
-  const commonMissing = missingVoiceMaterials({ ...voice, sharedSovits: 'v5turbo' })
-  const missing = usingTurbo
-    ? commonMissing
-    : missingVoiceMaterials({ ...voice, sharedSovits: undefined })
-  async function handleRequestDeleteVoice() {
+  const enabled = initial.replyVoiceEnabled ?? !!initial.voice
+  const hasVoiceData = hasAnyVoiceMaterials(initial)
+  const usingTurbo =
+    form.voiceMode === 'v5turbo' || (!form.voiceMode && voice.sharedSovits === 'v5turbo')
+  const missing = missingVoiceMaterials(voice)
+  function handleRequestDeleteVoice() {
     setDeleteStatus('')
     setConfirmDelete(true)
-    setDeleteEstimateBytes(null)
-    const ids = new Set()
-    if (voice.gptWeights?.id) ids.add(voice.gptWeights.id)
-    if (voice.sovitsWeights?.id) ids.add(voice.sovitsWeights.id)
-    if (voice.defaultReference?.audio?.id) ids.add(voice.defaultReference.audio.id)
-    for (const ref of [
-      ...Object.values(voice.emotions ?? {}),
-      ...Object.values(voice.deliveries ?? {}),
-      ...Object.values(voice.voiceStyles ?? {}).flatMap((style) => [
-        style.defaultReference,
-        ...Object.values(style.deliveries ?? {})
-      ])
-    ]) {
-      if (ref?.audio?.id) ids.add(ref.audio.id)
-    }
-    if (!ids.size) {
-      setDeleteEstimateBytes(0)
-      return
-    }
-    const inspected = await Promise.all(
-      [...ids].map((assetId) => client.assets.inspect({ id: assetId }).catch(() => null))
-    )
-    const totalBytes = inspected.reduce((sum, item) => sum + (item?.sizeBytes ?? 0), 0)
-    setDeleteEstimateBytes(totalBytes)
   }
-
   async function handleConfirmDeleteVoice() {
     if (!onDeleteVoice) return
     setDeleteBusy(true)
@@ -397,7 +479,8 @@ export function ReplyVoice({
     try {
       const feedback = await onDeleteVoice()
       setConfirmDelete(false)
-      if (feedback) setDeleteStatus(feedback)
+      if (feedback) onClose()
+      else setDeleteStatus('未能删除，请返回角色管理查看原因。')
     } finally {
       setDeleteBusy(false)
     }
@@ -419,16 +502,14 @@ export function ReplyVoice({
     write({ ...voice, emotions }, enabled, delay)
   }
 
-  function changeDeliveries(deliveries, delay) {
-    write({ ...voice, deliveries }, enabled, delay)
-  }
-
-  function changeStyle(key, style, delay) {
-    write({ ...voice, voiceStyles: { ...voice.voiceStyles, [key]: style } }, enabled, delay)
-  }
-
-  function handleToggleVoice(checked) {
-    write(voice, checked === true)
+  function changeMode(mode) {
+    changeForm((draft) => {
+      draft.voiceMode = mode
+      if (mode === 'v5turbo' && !voice.sovitsWeights) {
+        const next = { ...voice, sharedSovits: 'v5turbo' }
+        setReplyVoice(draft, next, enabled && !missingVoiceMaterials(next).length)
+      }
+    })
   }
 
   function handleGptWeightsChange(gptWeights) {
@@ -439,169 +520,308 @@ export function ReplyVoice({
     write({ ...voice, sovitsWeights })
   }
 
-  function handleDefaultReferenceChange(defaultReference, delay) {
-    write({ ...voice, defaultReference }, enabled, delay)
+  async function importFile(...args) {
+    setBusy(true)
+    try {
+      await choose(...args)
+    } catch (problem) {
+      setError(problem.message)
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const fileProps = { client, choose }
+  const fileProps = { client, choose: importFile, hidden: section !== 'main' || confirmExit }
+  const { styles, id: defaultId } = styleDirectory(voice)
+  const styleId = Object.hasOwn(styles, styleSelection) ? styleSelection : defaultId
+  const current = styles[styleId]
+  const multiple = Object.keys(styles).length > 1
+  const definitions = deliveryDirectory(voice)
+  const labels = Object.fromEntries(
+    Object.entries(definitions).map(([id, item]) => [id, item.name])
+  )
+  const roleName = multipleForms ? form.displayName : characterName
+  const header = { main: '自定义语音', tones: '管理语气', preview: '生成试听' }[section]
+  const editing = !!styleAction || !!deliveryAction
+  const hasEmotions = Object.keys(voice.emotions ?? {}).length > 0
+  const hasTones = Object.keys(definitions).length > 0
+  const emotionsEditor = hasEmotions && (
+    <details>
+      <summary>{hasTones ? '旧版情绪录音' : '情绪参考'}</summary>
+      <ReferenceGroup
+        {...fileProps}
+        title="情绪参考音频"
+        names={emotionNames}
+        references={voice.emotions}
+        language={current.defaultReference?.language}
+        onChange={changeEmotions}
+      />
+    </details>
+  )
+  function updateStyle(changes) {
+    const next = { ...current, ...changes }
+    // 旧包从录音推导语气。移除最后一条录音后仍需保留该语气，方便重新录制。
+    let updated = voice
+    if (
+      changes.deliveries &&
+      delivery &&
+      !Object.hasOwn(changes.deliveries, delivery) &&
+      definitions[delivery]
+    ) {
+      updated = {
+        ...voice,
+        deliveryDefinitions: { ...voice.deliveryDefinitions, [delivery]: definitions[delivery] }
+      }
+    }
+    if (!multiple && !voice.defaultStyleId && !voice.voiceStyles?.[styleId])
+      write({ ...updated, ...changes })
+    else write(withStyles(updated, { ...styles, [styleId]: next }, defaultId))
+  }
+  function open(section) {
+    returnFocus.current = document.activeElement
+    setSection(section)
+    requestAnimationFrame(() => root.current?.querySelector('header button')?.focus())
+  }
+  function back() {
+    if (confirmExit) {
+      setConfirmExit(false)
+      return
+    }
+    if (confirmDelete) {
+      setConfirmDelete(false)
+      return
+    }
+    if (styleAction) {
+      setStyleAction('')
+      return
+    }
+    if (deliveryAction) {
+      setDeliveryAction(null)
+      return
+    }
+    if (section !== 'main') {
+      setSection('main')
+      requestAnimationFrame(() => returnFocus.current?.focus({ preventScroll: true }))
+    } else if (dirty) setConfirmExit(true)
+    else onClose()
+  }
+  useEffect(() => {
+    const pane = root.current
+    function escape(event) {
+      event.preventDefault()
+      back()
+    }
+    pane.addEventListener('dialog-escape', escape)
+    return () => pane.removeEventListener('dialog-escape', escape)
+  })
+  useEffect(() => {
+    if (!configuredVoice(initial)?.gptWeights) return
+    void client.conversations
+      .previewReading(characterId, '', { formId: initial.id, prepareOnly: true })
+      .catch(() => {})
+  }, [initial, client, characterId])
+  const styleActions = (
+    <StyleActions
+      {...{ voice, styles, styleId, defaultId, write }}
+      select={selectStyle}
+      action={styleAction}
+      setAction={setStyleAction}
+    />
+  )
   return (
-    <section className="role-card role-voice-section">
-      <div className="role-row">
+    <div
+      ref={root}
+      className="voice-editor"
+      data-dialog-escape=""
+      data-dialog-busy={busy || deleteBusy ? true : undefined}
+    >
+      <header className="role-row">
         <div>
-          <h3>语音合成</h3>
+          <h2>{header}</h2>
           <p className="role-section-desc">
-            配置 GPT-SoVITS 模型与参考音频后，可以为角色合成语音。
+            {[...new Set([characterName, form.displayName])].filter(Boolean).join(' · ')}
           </p>
         </div>
-        {packageLabel && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!packageAction}
-            onClick={packageAction}
-          >
-            {packageLabel}
+        <div className="role-actions">
+          <Button size="sm" variant="ghost" onClick={back} disabled={busy || deleteBusy}>
+            返回
           </Button>
-        )}
-      </div>
-
-      <div className="role-voice-toggle-row">
-        <div className="role-voice-toggle">
-          <Checkbox
-            id={enableId}
-            aria-label="启用语音合成"
-            checked={enabled}
-            disabled={(!enabled && Boolean(missing.length)) || deleteBusy}
-            onCheckedChange={handleToggleVoice}
-          />
-          <label htmlFor={enableId}>启用语音合成</label>
-        </div>
-        {onDeleteVoice && hasVoiceData && !confirmDelete && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="role-danger"
-            disabled={deleteBusy}
-            onClick={() => void handleRequestDeleteVoice()}
-          >
-            <Trash2 size={13} aria-hidden="true" />
-            删除语音模型
-          </Button>
-        )}
-      </div>
-
-      {confirmDelete && (
-        <div className="role-voice-confirm" role="group" aria-label="删除">
-          <p>
-            删除后将无法为该角色合成语音。
-            {deleteEstimateBytes > 0 && `预计释放 ${formatBytes(deleteEstimateBytes)} 空间`}
-          </p>
-          <div className="role-voice-confirm-actions">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={deleteBusy}
-              onClick={() => setConfirmDelete(false)}
-            >
-              取消
+          {section === 'main' && !confirmExit && (
+            <Button size="sm" disabled={busy || deleteBusy || !dirty || editing} onClick={save}>
+              保存
             </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              disabled={deleteBusy}
-              onClick={() => void handleConfirmDeleteVoice()}
-            >
-              {deleteBusy ? '正在删除…' : '删除'}
+          )}
+        </div>
+      </header>
+      {error && <p role="alert">{error}</p>}
+      {confirmExit && (
+        <div className="voice-editor-body">
+          <h3>保存对语音配置的修改？</h3>
+          <div className="role-actions">
+            <Button size="sm" variant="ghost" onClick={back}>
+              继续编辑
+            </Button>
+            <Button size="sm" variant="outline" onClick={onClose} disabled={busy}>
+              放弃修改
+            </Button>
+            <Button size="sm" onClick={save} disabled={busy}>
+              保存
             </Button>
           </div>
         </div>
       )}
-
-      {deleteStatus && (
-        <p className="role-voice-status" role="status">
-          {deleteStatus}
-        </p>
+      {section === 'tones' && (
+        <div className="voice-editor-body">
+          <DeliveryManager
+            {...{ voice, styles, defaultId, definitions, write }}
+            action={deliveryAction}
+            setAction={setDeliveryAction}
+            onRemove={(key) => {
+              if (key === delivery) selectDelivery(null)
+            }}
+          />
+        </div>
       )}
-
-      {missing.length > 0 && (
-        <p className="role-voice-hint" role="note">
-          启用前还需填写{missing.join('、')}。
-        </p>
+      {section === 'preview' && (
+        <div className="voice-editor-body">
+          <DraftPreview
+            {...{
+              client,
+              characterId,
+              form,
+              voice,
+              styles,
+              styleId,
+              defaultId,
+              definitions,
+              delivery,
+              missing
+            }}
+            sample={info?.sample}
+          />
+        </div>
       )}
-
-      {characterId && hasVoiceData && (
-        <TurboVoice
-          voice={voice}
-          missing={commonMissing}
-          onAvailable={setUsingTurbo}
-          client={client}
-          characterId={characterId}
-          recommended={turboRecommended}
-        />
-      )}
-      <div className="role-file-group">
-        <FileSlot
-          key={'gpt-' + voice.gptWeights?.id}
+      <div className="voice-editor-body" hidden={section !== 'main' || confirmExit}>
+        {multiple && styleActions}
+        {multiple && !styleAction && (
+          <>
+            <StylePicker
+              styles={styles}
+              value={styleId}
+              defaultId={defaultId}
+              onChange={selectStyle}
+            />
+            <p className="role-section-desc">{current.description}</p>
+          </>
+        )}
+        <ReferenceGroup
           {...fileProps}
-          label="GPT 模型"
-          asset={voice.gptWeights}
-          purpose="model"
-          extensions={['ckpt']}
-          onChange={handleGptWeightsChange}
+          title="语气参考录音"
+          definitions={definitions}
+          names={labels}
+          references={current.deliveries}
+          language={current.defaultReference?.language}
+          selected={delivery}
+          setSelected={selectDelivery}
+          onChange={(deliveries) => updateStyle({ deliveries })}
+          manage={editing ? null : () => open('tones')}
         />
-        <FileSlot
-          key={'sovits-' + voice.sovitsWeights?.id}
-          {...fileProps}
-          label="SoVITS 模型"
-          asset={voice.sovitsWeights}
-          purpose="model"
-          extensions={['pth']}
-          onChange={handleSovitsWeightsChange}
-        />
+        <VoiceDetails key={styleId} expanded={!usableReference(current.defaultReference)}>
+          <summary>默认参考录音</summary>
+          <Reference
+            {...fileProps}
+            label="默认参考"
+            value={current.defaultReference}
+            onChange={(defaultReference) => updateStyle({ defaultReference })}
+          />
+          {hasTones && styleId === defaultId && emotionsEditor}
+        </VoiceDetails>
+        {!hasTones && emotionsEditor}
+        <VoiceDetails expanded={!voice.gptWeights || (!voice.sovitsWeights && !usingTurbo)}>
+          <summary>语音模型</summary>
+          <TurboVoice
+            {...{ form, voice, client, characterId, option, info, install, dirty, onClose }}
+            onChange={changeMode}
+          />
+          <div className="role-file-group">
+            <FileSlot
+              key={'gpt-' + voice.gptWeights?.id}
+              {...fileProps}
+              label="GPT 模型"
+              asset={voice.gptWeights}
+              purpose="model"
+              extensions={['ckpt']}
+              onChange={handleGptWeightsChange}
+            />
+            <FileSlot
+              key={'sovits-' + voice.sovitsWeights?.id}
+              {...fileProps}
+              label="SoVITS 模型"
+              asset={voice.sovitsWeights}
+              purpose="model"
+              extensions={['pth']}
+              onChange={handleSovitsWeightsChange}
+            />
+          </div>
+        </VoiceDetails>
+        {missing.length > 0 && (
+          <p className="role-voice-hint" role="note">
+            启用前还需填写{missing.join('、')}。
+          </p>
+        )}
+        <div className="role-actions">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={editing || busy}
+            onClick={() => open('preview')}
+          >
+            <Play />
+            生成试听
+          </Button>
+        </div>
+        {!multiple && styleActions}
+        {onDeleteVoice && hasVoiceData && !confirmDelete && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="role-danger"
+            disabled={busy || dirty || editing}
+            onClick={handleRequestDeleteVoice}
+          >
+            <Trash2 />
+            删除语音配置
+          </Button>
+        )}
+        {confirmDelete && (
+          <div className="role-voice-confirm" role="group" aria-label="删除">
+            <p>
+              删除{roleName}的语音配置？{roleName}将无法用语音回复。
+              {multipleForms && '其他人格不受影响。'}
+            </p>
+            <div className="role-voice-confirm-actions">
+              <Button variant="ghost" size="sm" disabled={deleteBusy} onClick={back}>
+                取消
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={deleteBusy}
+                onClick={handleConfirmDeleteVoice}
+              >
+                确认删除
+              </Button>
+            </div>
+          </div>
+        )}
+        {deleteStatus && <p role="status">{deleteStatus}</p>}
       </div>
-
-      <Reference
-        {...fileProps}
-        label="默认参考"
-        value={voice.defaultReference}
-        onChange={handleDefaultReferenceChange}
-      />
-
-      {Object.entries(voice.voiceStyles ?? {}).map(([key, style]) => (
-        <StyleReferences
-          key={key}
-          {...fileProps}
-          styleId={key}
-          style={style}
-          onChange={changeStyle}
-        />
-      ))}
-      <ReferenceGroup
-        {...fileProps}
-        title="语气参考音频"
-        hint={
-          Object.keys(voice.voiceStyles ?? {}).length
-            ? '台词未指定可用声线时，优先采用这里的语气参考。'
-            : '为轻快、低声等不同说话语气设置参考录音，让配音更贴合台词。'
-        }
-        names={deliveryNames}
-        references={voice.deliveries}
-        language={voice.defaultReference?.language}
-        onChange={changeDeliveries}
-      />
-      <ReferenceGroup
-        {...fileProps}
-        title="情绪参考音频"
-        hint="为不同情绪设置参考录音，让配音更有感情。"
-        names={emotionNames}
-        references={voice.emotions}
-        language={voice.defaultReference?.language}
-        onChange={changeEmotions}
-      />
-    </section>
+    </div>
   )
+}
+
+/** 初次进入时展开待补充的材料，填写完成后保持用户的展开状态。 */
+function VoiceDetails({ expanded, children }) {
+  const [open] = useState(expanded)
+  return <details open={open}>{children}</details>
 }

@@ -16,7 +16,7 @@ import { Switch } from '../../components/ui/switch.jsx'
 import { catalogTextSaveDelay, useCatalogEditor } from '../../hooks/use-catalog-editor.js'
 import { orderItems, sameOrder, useSortableRows } from '../../hooks/use-sortable-rows.js'
 import { clearReplyVoice } from '../../../../shared/reply-voice.js'
-import { ReplyVoice } from './ReplyVoice.jsx'
+import { ReplyVoice, VoiceEditor } from './ReplyVoice.jsx'
 import { mergeCharacterEdit, newCharacter, newForm } from './character-edit.js'
 import '../../components/ui/sortable-rows.css'
 import './characters.css'
@@ -53,7 +53,11 @@ export function CharacterManager({
   onClose,
   onChat,
   onOutfits,
-  onPackage,
+  setup,
+  downloads,
+  accelerator,
+  onEditVoice,
+  focusVoice,
   packages,
   completedJob
 }) {
@@ -236,20 +240,21 @@ export function CharacterManager({
   }
 
   function choose(purpose, extensions, apply) {
-    return perform(async () => {
-      if (!draft.current) draft.current = (await client.assets.createDraft([], draftLost)).draftId
-      const [item] = await assetTransfer(client).importFiles({
-        purpose,
-        draftId: draft.current,
-        single: true,
-        extensions
-      })
-      if (!item) return
-      if (item.libraryItemId) await client.assets.removeLibraryItem(item.libraryItemId)
-      if (!extensions.includes(item.name.split('.').pop().toLowerCase()))
-        throw new Error('请选择 ' + extensions.join(' / ') + ' 文件。')
-      apply(item.asset)
+    return perform(() => importFile(purpose, extensions, apply))
+  }
+  async function importFile(purpose, extensions, apply) {
+    if (!draft.current) draft.current = (await client.assets.createDraft([], draftLost)).draftId
+    const [item] = await assetTransfer(client).importFiles({
+      purpose,
+      draftId: draft.current,
+      single: true,
+      extensions
     })
+    if (!item) return
+    if (item.libraryItemId) await client.assets.removeLibraryItem(item.libraryItemId)
+    if (!extensions.includes(item.name.split('.').pop().toLowerCase()))
+      throw new Error('请选择 ' + extensions.join(' / ') + ' 文件。')
+    apply(item.asset)
   }
 
   async function persistCharacter(previous, submitted) {
@@ -565,8 +570,36 @@ export function CharacterManager({
     )
   }
 
-  function openPackage() {
-    return navigate(() => onPackage(packageOption, formId))
+  const install = { setup, downloads, accelerator }
+  function openVoice() {
+    return navigate(async () => {
+      const previous = await client.characters.get(id)
+      const initial = previous.forms.find((item) => item.id === formId)
+      if (!initial) throw new Error('该人格已被移除。')
+      async function saveVoice(next) {
+        const submitted = {
+          ...previous,
+          forms: previous.forms.map((item) => (item.id === formId ? next : item))
+        }
+        select(await persistCharacter(previous, submitted), true)
+      }
+      onEditVoice('自定义语音', (onClose) => (
+        <VoiceEditor
+          characterId={id}
+          characterName={previous.name}
+          multipleForms={previous.forms.length > 1}
+          client={client}
+          initial={initial}
+          option={packageOption}
+          choose={importFile}
+          onSave={saveVoice}
+          onClose={onClose}
+          onDeleteVoice={handleDeleteFormVoice}
+          releaseDraft={releaseDraft}
+          install={install}
+        />
+      ))
+    })
   }
 
   /**
@@ -680,10 +713,13 @@ export function CharacterManager({
     else void navigate(() => openBoundPersona(id, formId))
   }
 
-  let packageLabel = null
-  if (packageOption)
-    packageLabel = packageOption.updateAvailable ? '查看语音包更新' : '使用推荐语音包'
-
+  useEffect(() => {
+    if (focusVoice && initialId === loadedId && formId) {
+      const card = root.current?.querySelector('.role-voice-section')
+      card?.scrollIntoView({ block: 'nearest' })
+      card?.focus({ preventScroll: true })
+    }
+  }, [focusVoice, initialId, loadedId, formId])
   const affiliationMode = edited?.bangDreamId ? 'bang-dream' : (affiliationOverride ?? 'other')
   const roleDisplayName = edited?.name?.trim() || base?.name || edited?.displayName || '该角色'
   const useFormSelfName = edited?.selfNameMode === 'form'
@@ -1262,14 +1298,10 @@ export function CharacterManager({
                           client={client}
                           form={form}
                           changeForm={changeForm}
-                          choose={choose}
-                          turboRecommended={
-                            packageOption?.forms?.find((item) => item.id === form.id)
-                              ?.turboRecommended
-                          }
-                          packageLabel={packageLabel}
-                          packageAction={openPackage}
-                          onDeleteVoice={handleDeleteFormVoice}
+                          install={install}
+                          active={active}
+                          option={packageOption}
+                          onEdit={openVoice}
                         />
                       </>
                     )}

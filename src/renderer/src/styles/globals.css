@@ -581,9 +581,14 @@ body,
   padding: 16px 20px;
 }
 .resource-voices {
-  padding: 16px 20px 12px;
-  background: var(--resource-inset);
+  padding: 12px 20px;
+}
+.resource-card > .resource-description {
+  margin: 0;
+  padding: 10px 20px;
   border-top: 1px solid var(--border);
+  background: var(--resource-inset);
+  font-size: 13px;
 }
 .resource-section-label {
   display: flex;

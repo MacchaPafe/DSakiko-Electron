@@ -1778,7 +1778,7 @@ test('旧版回执精简后仍能按原始提交识别编辑，已复制到工�
   )
 })
 
-test('声线和语气随台词进入历史、重配音和归档，旧台词仍按情绪回退', async () => {
+test('声线和语气随台词进入历史、重配音和归档，仅有情绪的旧配置仍按情绪回退', async () => {
   const { backend, chatId, agent } = await fixture(async (request, observer) => {
     const result = response(request.turnId)
     Object.assign(result.appendParts[0].lines[0], {
@@ -1835,7 +1835,15 @@ test('声线和语气随台词进入历史、重配音和归档，旧台词仍�
     voice: { referenceText: '轻柔默认' }
   })
   for (const mode of [undefined, 'quiet', '__proto__'])
-    expect((await characters.resolveVoice({ voice }, 'like', mode)).selected).toBe('emotion')
+    expect((await characters.resolveVoice({ voice }, 'like', mode)).selected).toBe('default')
+  expect(
+    (
+      await characters.resolveVoice(
+        { voice: { ...voice, deliveries: {}, voiceStyles: {} } },
+        'like'
+      )
+    ).selected
+  ).toBe('emotion')
   expect((await characters.resolveVoice({ voice }, 'fear', 'quiet')).selected).toBe('default')
   await conversations.createTurn(
     chatId,
@@ -1848,9 +1856,11 @@ test('声线和语气随台词进入历史、重配音和归档，旧台词仍�
   const line = conversations.locate(snap.chat, ref)
   expect(line.delivery).toBe('comforting')
   expect(line.voiceStyle).toBe('soft')
-  expect(agent.run.mock.calls[0][0].characters[0].voiceStyles).toEqual([
-    { id: 'soft', name: '轻柔', description: '气氛柔和时使用' }
-  ])
+  expect(agent.run.mock.calls[0][0].characters[0].voiceStyles).toContainEqual({
+    id: 'soft',
+    name: '轻柔',
+    description: '气氛柔和时使用'
+  })
   const archive = await conversations.exportChats([chatId])
   const imported = await conversations.importChats(archive)
   const restored = (await backend.store.load(imported.chatIds[0])).chat

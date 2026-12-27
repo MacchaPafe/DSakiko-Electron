@@ -34,6 +34,7 @@ export const MAX_DIAGNOSTIC_EXPORT_BYTES = 16 * 1024 * 1024
  * @property {number | null} cacheWriteTokens 新写入缓存的输入 Token。
  * @property {number | null} cacheHitRate 命中率（0–1），总输入无效或缓存读取字段未知时为 null。
  * @property {{mode: string, fields: string[], reason?: string, performanceUpdate?: string[]}} [runtimeControls] 本轮初始配置及本步追加的演出配置，不含提示词正文。
+ * @property {{mode: string, result: string, fixes: object[], issues: object[]}} [dialogue] 台词校验、修复方式与结果，仅含行号和字段原因。
  * @property {boolean} cacheReported 服务端是否明确返回了有效的缓存读取 Token 数。
  * @property {boolean} hasSnapshot 该步是否仍保留在内存中的完整快照。
  */

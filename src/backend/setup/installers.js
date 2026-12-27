@@ -11,7 +11,15 @@ import { requireValue, failure } from '../core/support.js'
 import { relativeFile, sourcePath } from './files.js'
 
 /** 解包仅接受普通文件/目录；拒绝链接、路径穿越、大小超额和同名覆盖。 */
-export async function extractArchive(file, directory, format, limit, signal, include = () => true) {
+export async function extractArchive(
+  file,
+  directory,
+  format,
+  limit,
+  signal,
+  include = () => true,
+  onProgress
+) {
   await mkdir(directory, { recursive: true })
   let total = 0
   const names = new Set()
@@ -42,6 +50,7 @@ export async function extractArchive(file, directory, format, limit, signal, inc
       const counter = new Transform({
         transform(chunk, encoding, callback) {
           bytes += chunk.length
+          onProgress?.(total - item.uncompressedSize + bytes)
           if (bytes > item.uncompressedSize)
             return callback(failure('archive_too_large', '压缩包大小声明无效。'))
           callback(null, chunk)
@@ -72,7 +81,12 @@ export async function extractArchive(file, directory, format, limit, signal, inc
     })
     if (invalid) throw invalid
     signal?.throwIfAborted()
+    let extracted = 0
     await tar.x({
+      onReadEntry(item) {
+        extracted += item.size
+        onProgress?.(extracted)
+      },
       file,
       cwd: directory,
       strict: true,
@@ -142,10 +156,11 @@ export async function prepareRuntime(
   directory,
   signal,
   run = runRuntimeCommand,
-  { skipCudaDeviceCheck = false } = {}
+  { skipCudaDeviceCheck = false, stage = () => {} } = {}
 ) {
   const windows = component.target.startsWith('win32-')
   if (component.id === 'asr.runtime') {
+    stage('正在检查语音输入', 0, 1, 3500)
     const entry = await sourcePath(
       directory,
       'node_modules/@huggingface/transformers/dist/transformers.node.mjs'
@@ -184,11 +199,13 @@ export async function prepareRuntime(
     HF_HUB_OFFLINE: '1',
     PYTHONNOUSERSITE: '1'
   }
+  stage('正在创建语音环境', 0, 0.1, 2500)
   await run(uv, ['venv', '--python', python, environment, '--offline'], {
     cwd: directory,
     signal,
     env
   })
+  stage('正在安装语音环境', 0.1, 0.74, 30000)
   const interpreter = path.join(environment, windows ? 'Scripts/python.exe' : 'bin/python')
   await run(
     uv,
@@ -208,6 +225,7 @@ export async function prepareRuntime(
     ],
     { cwd: directory, signal, env }
   )
+  stage('正在检查语音功能', 0.74, 0.97, 10000)
   await run(
     interpreter,
     ['-I', '-c', 'import torch,torchaudio,transformers,soundfile,pyopenjtalk,onnxruntime'],
@@ -232,6 +250,7 @@ export async function prepareRuntime(
     }
   }
   requireValue((await stat(interpreter)).isFile(), 'runtime_validation_failed')
+  stage('正在检查音频工具', 0.97, 1, 800)
   await run(ffmpeg, ['-version'], { cwd: directory, signal, env })
   return { pythonExecutable: interpreter, ffmpegExecutable: ffmpeg }
 }

@@ -179,6 +179,7 @@ export const settingsDefinition = {
     loop: config.boolean({ default: true })
   },
   downloads: {
+    autoResume: config.boolean({ default: true }),
     update: config.enum({ default: domesticDownloads.update, values: ['cdn', 'github'] }),
     live2d: config.enum({ default: domesticDownloads.live2d, values: ['modelscope', 'r2'] }),
     backgrounds: config.enum({

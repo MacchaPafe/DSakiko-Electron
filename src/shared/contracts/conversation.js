@@ -64,7 +64,7 @@
  * @property {string | null} formId 生成时固定的形态；仅资源缺失的导入记录可为 null，修复前不能猜形态合成。
  * @property {string} text 合法的完整台词，不随演出进度裁剪。
  * @property {string | null} translation 翻译。
- * @property {keyof typeof import('../reply-voice.js').deliveryNames} [delivery] 合成语气，重合成沿用原值。
+ * @property {string} [delivery] 合成语气，重合成沿用原值。
  * @property {string} [voiceStyle] 当前形态的声线标识，重合成沿用原值。
  * @property {string | null} emotion 原情绪语义，重合成不重新推断。
  * @property {SpokenContent} spoken 固定发声语义；修改正文时由受限编辑操作同步更新。
@@ -107,6 +107,7 @@
  * @property {Array<object>} content 按原顺序保存的 SDK text/reasoning/tool-call 块及允许的 providerOptions。
  * @property {Metadata} providerOptions 消息级协议材料，例如 Completions 的 reasoning_details。
  * @property {Record<string, string>} [performanceControls] 随本步追加并可原样回放的配置项摘要。
+ * @property {boolean} [formatRepair] 本步第一条追加提示为格式纠正，失败时从回放中排除。
  * @property {string[]} [promptAdditions] 本次响应前追加的演出变更或格式修复提示，随有效协议历史原样回放。
  * @property {import('../server-web.js').ServerWebActivity} [serverWeb] 对话中展示的服务端网页工具与引用。
  * @property {string} projectionFingerprint 业务片段摘要；编辑台词或调用参数后不复用原始响应。

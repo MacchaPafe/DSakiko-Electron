@@ -37,3 +37,23 @@ test('V5 下载失败时保留任务实际来源和切换镜像入口', () => {
     expect(describeDownload(job)).toMatchObject({ sourceLabel, selectable: true, resume: true })
   }
 })
+
+test('安装阶段使用实际读写和有界的时间估计，不显示虚构的百分比', () => {
+  const job = {
+    kind: 'download',
+    status: 'running',
+    phase: 'installing',
+    download: {
+      bytes: 100,
+      totalBytes: 100,
+      step: { label: '正在安装语音环境', start: 40, end: 70, since: 1000, duration: 30000 }
+    }
+  }
+  const view = describeDownload(job, 31000)
+  expect(view.status).toBe('正在准备语音功能')
+  expect(view.progress.percent).toBeCloseTo(61.145, 1)
+  expect(view.progress.description).toBe('')
+  expect(describeDownload(job, 9999999).progress.percent).toBeLessThan(70)
+  job.download.step = { label: '正在解压', start: 70, end: 80, completed: 50, total: 100 }
+  expect(describeDownload(job).progress).toMatchObject({ percent: 75, description: '' })
+})

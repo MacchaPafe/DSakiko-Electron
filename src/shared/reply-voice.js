@@ -59,17 +59,7 @@ export function missingVoiceMaterials(voice) {
     if (!reference?.language?.trim()) missing.push(label + '语言')
   }
   inspect(voice?.defaultReference, '默认参考')
-  for (const [emotion, reference] of Object.entries(voice?.emotions ?? {}))
-    inspect(reference, (emotionNames[emotion] ?? emotion) + '参考')
-  for (const [key, reference] of Object.entries(voice?.deliveries ?? {}))
-    inspect(reference, (deliveryNames[key] ?? key) + '语气参考')
-  for (const [key, style] of Object.entries(voice?.voiceStyles ?? {})) {
-    if (!isVoiceStyleKey(key) || !style?.name?.trim() || !style.description?.trim())
-      missing.push('声线名称与说明')
-    inspect(style?.defaultReference, style?.name + '默认参考')
-    for (const [tag, ref] of Object.entries(style?.deliveries ?? {}))
-      inspect(ref, style.name + (deliveryNames[tag] ?? tag) + '参考')
-  }
+  // 可选材料允许分次填写，合成时只选完整的录音。
   return missing
 }
 
@@ -78,11 +68,15 @@ export function configuredVoice(form) {
   return form.voice ?? form.inactiveVoice ?? null
 }
 
+/** 旧存档用 inactiveVoice 表示停用。未选择过的角色继续继承全局偏好。 */
+export function replyVoicePreference(form) {
+  return form.replyVoiceEnabled ?? (!form.voice && form.inactiveVoice ? false : undefined)
+}
+
 /** @param {object} form 形态草稿。 @param {object|null} materials 完整或部分材料。 @param {boolean} enabled 是否启用。 */
 export function setReplyVoice(form, materials, enabled) {
-  form.voice = enabled ? materials : null
-  if (!enabled && materials) form.inactiveVoice = materials
-  else delete form.inactiveVoice
+  form.voice = materials
+  delete form.inactiveVoice
   form.replyVoiceEnabled = enabled
   form.voiceExplicit = true
 }
@@ -112,6 +106,7 @@ export function hasAnyVoiceMaterials(form) {
 export function clearReplyVoice(form) {
   form.voice = null
   delete form.inactiveVoice
+  delete form.voiceMode
   delete form.voicePackageId
   delete form.voiceBaseline
   form.replyVoiceEnabled = false

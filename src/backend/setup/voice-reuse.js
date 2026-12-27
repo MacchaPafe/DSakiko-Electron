@@ -110,19 +110,22 @@ export function voiceDefinition(component, refs, voice) {
     )
     return { audio: asset(value.audio), text: value.text, language: value.language }
   }
-  function deliveries(values) {
+  function deliveries(values, definitions) {
     requireValue(
       values && typeof values === 'object' && !Array.isArray(values),
       'voice_manifest_invalid'
     )
     return Object.fromEntries(
       Object.entries(values).map(([name, value]) => {
-        requireValue(isDelivery(name), 'voice_manifest_invalid')
+        requireValue(
+          isDelivery(name) || (isVoiceStyleKey(name) && Object.hasOwn(definitions ?? {}, name)),
+          'voice_manifest_invalid'
+        )
         return [name, reference(value)]
       })
     )
   }
-  function voiceStyle([key, style]) {
+  function voiceStyle([key, style], definitions) {
     requireValue(
       isVoiceStyleKey(key) &&
         typeof style?.name === 'string' &&
@@ -137,7 +140,7 @@ export function voiceDefinition(component, refs, voice) {
         name: style.name.trim(),
         description: style.description.trim(),
         defaultReference: reference(style.defaultReference),
-        deliveries: deliveries(style.deliveries ?? {})
+        deliveries: deliveries(style.deliveries ?? {}, definitions)
       }
     ]
   }
@@ -146,19 +149,55 @@ export function voiceDefinition(component, refs, voice) {
     const entry = {
       gptWeights: asset(voice.weights.gpt),
       sovitsWeights: asset(voice.weights.sovits),
-      defaultReference: reference(definition.defaultReference),
+      defaultReference: reference(
+        definition.defaultStyleId
+          ? definition.voiceStyles?.[definition.defaultStyleId]?.defaultReference
+          : definition.defaultReference
+      ),
       emotions: Object.fromEntries(
         Object.entries(definition.emotions ?? {}).map(([name, value]) => [name, reference(value)])
       )
     }
-    if (definition.deliveries) entry.deliveries = deliveries(definition.deliveries)
+    if (definition.deliveryDefinitions) {
+      entry.deliveryDefinitions = {}
+      for (const [key, item] of Object.entries(definition.deliveryDefinitions)) {
+        requireValue(
+          isVoiceStyleKey(key) &&
+            key !== 'default' &&
+            typeof item?.name === 'string' &&
+            item.name.trim() &&
+            typeof item.description === 'string' &&
+            item.description.trim(),
+          'voice_manifest_invalid'
+        )
+        entry.deliveryDefinitions[key] = {
+          name: item.name.trim(),
+          description: item.description.trim()
+        }
+      }
+    }
+    if (definition.deliveries)
+      entry.deliveries = deliveries(definition.deliveries, entry.deliveryDefinitions)
     if (definition.voiceStyles !== undefined) {
       const styles = definition.voiceStyles
       requireValue(
         styles && typeof styles === 'object' && !Array.isArray(styles),
         'voice_manifest_invalid'
       )
-      entry.voiceStyles = Object.fromEntries(Object.entries(styles).map(voiceStyle))
+      entry.voiceStyles = Object.fromEntries(
+        Object.entries(styles).map((pair) => voiceStyle(pair, entry.deliveryDefinitions))
+      )
+    }
+    if (definition.defaultStyleId !== undefined) {
+      requireValue(
+        isVoiceStyleKey(definition.defaultStyleId) &&
+          Object.hasOwn(entry.voiceStyles ?? {}, definition.defaultStyleId),
+        'voice_manifest_invalid'
+      )
+      entry.defaultStyleId = definition.defaultStyleId
+      const selected = entry.voiceStyles[entry.defaultStyleId]
+      entry.defaultReference = selected.defaultReference
+      entry.deliveries = selected.deliveries
     }
     if (voice.architecture === 'v5turbo' && voice.weights.sovits === '@shared') {
       entry.sharedSovits = 'v5turbo'
@@ -184,7 +223,13 @@ export function voiceDefinition(component, refs, voice) {
     )
       forms[id] = entry
   }
+  const samples = {}
+  for (const [id, form] of Object.entries(voice.forms)) {
+    if (typeof form.sample === 'string' && form.sample.trim() && form.sample.length <= 120)
+      samples[id] = form.sample
+  }
   return {
+    ...(Object.keys(samples).length && { samples }),
     architecture: voice.architecture,
     ...(voice.recommendedArchitecture === 'v5turbo' && { recommendedArchitecture: 'v5turbo' }),
     forms
@@ -200,11 +245,9 @@ export function pruneVoice(entry, removed = new Set()) {
     for (const [key, value] of Object.entries(group ?? {}))
       if (missing(value.audio)) delete group[key]
   }
-  for (const [key, style] of Object.entries(entry.voiceStyles ?? {})) {
-    if (
-      missing(style.defaultReference.audio) ||
-      Object.values(style.deliveries).some((ref) => missing(ref.audio))
-    )
-      delete entry.voiceStyles[key]
+  for (const style of Object.values(entry.voiceStyles ?? {})) {
+    if (missing(style.defaultReference?.audio)) delete style.defaultReference
+    for (const [tag, reference] of Object.entries(style.deliveries ?? {}))
+      if (missing(reference.audio)) delete style.deliveries[tag]
   }
 }

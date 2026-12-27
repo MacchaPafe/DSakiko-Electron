@@ -2,7 +2,7 @@ import { randomUuid } from '../../host/random.js'
 /**
  * @typedef {import('../../../../shared/contracts/setup.js').SetupSnapshot} SetupSnapshot
  * @typedef {{id: string, name: string, ready: boolean, available: boolean, sizeKnown: boolean, downloadBytes: number, appleSilicon?: boolean, accelerator?: 'cpu'|'cuda', requiresSelection?: string|null, unavailableReason: string|null}} ResourceOption
- * @typedef {{groups: Array<{id: string, options: ResourceOption[]}>, selectionDownloadBytes: number|null, accelerator?: 'cpu'|'cuda', refreshProblem?: import('../../../../shared/contracts/common.js').Problem}} ResourceCatalog
+ * @typedef {{groups: Array<{id: string, options: ResourceOption[]}>, selectionDownloadBytes: number|null, sharedDownloadBytes?:number, accelerator?: 'cpu'|'cuda', refreshProblem?: import('../../../../shared/contracts/common.js').Problem}} ResourceCatalog
  * @typedef {object} SetupFlowState
  * @property {'loading'|'welcome'|'legacy'|'import'|'resources'|'download'|'home'|'error'} view 当前页面；快速开始返回前需确认后端撤回准备身份。
  * @property {boolean} restoringHome 启动时直接恢复已初始化的主页。
@@ -279,25 +279,9 @@ export class SetupFlow {
     const option = options.find((item) => item.id === id)
     if (!option?.available || option.ready) return
     const selection = new Set(this.state.selection)
-    if (selection.has(id)) {
-      selection.delete(id)
-      const removed = new Set([id])
-      for (const key of removed)
-        for (const item of options) {
-          if (item.requiresSelection === key) {
-            removed.add(item.id)
-            selection.delete(item.id)
-          }
-        }
-    } else {
-      const chain = []
-      let current = option
-      while (current && !chain.includes(current.id)) {
-        chain.push(current.id)
-        current = options.find((item) => item.id === current.requiresSelection)
-      }
-      for (const key of chain.reverse()) selection.add(key)
-    }
+    // 选择只记录用户意图，取消最后一个角色时不留下自动补齐的依赖。
+    if (selection.has(id)) selection.delete(id)
+    else selection.add(id)
     this.planRequest = null
     this.update({ selection: [...selection], problem: null })
     void this.loadCatalog()
@@ -388,7 +372,11 @@ export class SetupFlow {
         { requestId: this.planRequest.requestId }
       )
       if (!this.current(generation)) return
+      // 先提交角色，再启动已核对的任务，避免刚开始下载就被引导提交暂停。
+      const onboarding = await this.client.onboarding.finish()
+      if (!this.current(generation)) return
       this.planRequest = null
+      this.update({ onboarding, view: 'home' })
       this.watchJob(job)
       await this.sendJobCommand('start', [job.id])
     } catch (error) {
@@ -413,23 +401,19 @@ export class SetupFlow {
     try {
       const jobs = await this.client.setup.listJobs()
       if (!this.current(generation)) return
-      const existing = jobs.find((job) => job.status === 'running')
-      if (existing && (voiceUpdate || turboChoices?.length))
-        throw new Error('已有下载正在进行，请稍后再应用语音包。')
-      if (existing && existing.kind !== 'download') throw new Error('已有资源准备任务正在执行。')
-      const job =
-        existing ??
-        (await this.client.setup.createPlan({
-          kind: 'download',
-          managed: true,
-          selection: Array.isArray(selection) ? selection : [selection],
-          accelerator,
-          ...(turboChoices?.length && { turboChoices }),
-          voiceUpdate
-        }))
+      if (jobs.some((job) => job.status === 'running' && job.kind !== 'download'))
+        throw new Error('已有资源准备任务正在执行。')
+      const job = await this.client.setup.createPlan({
+        kind: 'download',
+        managed: true,
+        selection: Array.isArray(selection) ? selection : [selection],
+        accelerator,
+        ...(turboChoices?.length && { turboChoices }),
+        voiceUpdate
+      })
       if (!this.current(generation)) return
       this.watchJob(job)
-      if (!existing) await this.sendJobCommand('start', [job.id])
+      if (!['running', 'queued'].includes(job.status)) await this.sendJobCommand('start', [job.id])
     } finally {
       if (this.current(generation)) this.update({ pending: null })
     }

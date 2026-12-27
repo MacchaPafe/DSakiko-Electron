@@ -22,6 +22,7 @@ import { createBackendClient } from '../../src/renderer/src/backend/client.js'
 import { matchBangDreamCharacters } from '../../src/backend/characters/bang-dream.js'
 import { OutfitSources } from '../../src/backend/live2d-import/sources.js'
 import { builtinCharacterFixtures } from '../helpers/builtin-characters.js'
+import { turboPackages } from '../helpers/turbo-packages.js'
 import { directoryLink } from '../helpers/platform.js'
 
 const cleanups = []
@@ -45,6 +46,40 @@ async function fixture({ builtinDirectory, ...options } = {}) {
   cleanups.push(() => backend.close())
   return { root, roots, backend }
 }
+test.each([true, false])(
+  '重启恢复运行和排队下载，手动暂停始终不变，自动恢复 %s',
+  async (resume) => {
+    const { setupOptions, fetch } = turboPackages()
+    const { backend, roots } = await fixture({ setupOptions, fetch })
+    await backend.onboarding.begin({ path: 'quick' })
+    await backend.onboarding.finish()
+    if (!resume) await backend.settings.set('downloads.autoResume', false)
+    const { setup } = backend
+    const plan = (id) => setup.createPlan({ kind: 'download', managed: true, selection: [id] })
+    const first = await plan('gsv.v5turbo')
+    const second = await plan('gsv.v2ProPlus')
+    const manual = await plan('voice.anon')
+    setup.transport = async (_url, { signal }) =>
+      new Promise((resolve, reject) => {
+        signal.throwIfAborted()
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    for (const item of [first, second, manual]) await setup.start(item.id)
+    await setup.controlJob(manual.id, 'pause')
+    await backend.close()
+    const restarted = await createCoreBackend({
+      ...roots,
+      setupOptions,
+      fetch,
+      scanReminders: false
+    })
+    cleanups.push(() => restarted.close())
+    const status = async (plan) => (await restarted.setup.getJob(plan.id)).status
+    for (const item of [first, second])
+      await expect.poll(() => status(item)).toBe(resume ? 'succeeded' : 'paused')
+    expect(await status(manual)).toBe('paused')
+  }
+)
 test('苹果芯片运行包升级保留设备偏好，切换设备时通知语音服务', async () => {
   const { backend } = await fixture({ setupOptions: { platform: 'darwin', arch: 'arm64' } })
   const { settings, setup, speech } = backend
@@ -2059,5 +2094,40 @@ test('自建角色的权重标志会提示依赖，试听采用临时底模，�
   })
   expect(release).toHaveBeenCalledWith('preview')
   expect(await characters.get(id)).toEqual(role)
+  role.forms.push({ ...role.forms[0], id: 'other', displayName: '其他', voiceMode: 'original' })
+  await characters.save(role)
+  await conversations.previewReading(id, '你好', { formId: 'other', language: 'zh' })
+  expect(submit.mock.calls.at(-1)[0]).toMatchObject({
+    language: 'zh',
+    voice: { sovitsWeights: files['custom.pth'] }
+  })
+  const disabled = await characters.get(id)
+  disabled.forms[1].replyVoiceEnabled = false
+  const saved = await characters.save(disabled)
+  const draft = {
+    voice: { ...voice, deliveries: { softly: { ...voice.defaultReference, text: '未保存' } } },
+    voiceMode: 'original'
+  }
+  await conversations.previewReading(id, '你好', {
+    formId: 'other',
+    language: 'zh',
+    delivery: 'softly',
+    draft
+  })
+  expect(submit.mock.calls.at(-1)[0].voice).toMatchObject({
+    referenceText: '未保存',
+    sovitsWeights: files['custom.pth']
+  })
+  expect(await characters.get(id)).toEqual(saved)
+  const preload = vi.spyOn(speech, 'preload').mockResolvedValue(undefined)
+  vi.spyOn(setup, 'gsvReady').mockResolvedValue(true)
+  await settings.set('speechStartup.warmupOnStartup', false)
+  const prepare = () => conversations.previewReading(id, '', { formId: 'other', prepareOnly: true })
+  await prepare()
+  expect(preload).not.toHaveBeenCalled()
+  await settings.set('speechStartup.warmupOnStartup', true)
+  await prepare()
+  expect(preload.mock.calls[0][1][0].sovitsWeights).toEqual(files['custom.pth'])
+  expect(submit).toHaveBeenCalledTimes(3)
   await assets.releaseOwner(owner)
 })

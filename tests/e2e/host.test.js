@@ -30,46 +30,54 @@ async function verifyFormVoiceFiles(page, modelFile) {
     buffer: Buffer.from('逐句选择参考录音。')
   })
   await manager.getByRole('button', { name: '创建角色' }).click()
+  const openVoice = async () => {
+    await manager.getByRole('button', { name: '自定义语音' }).click()
+    await voice.getByText('语音模型', { exact: true }).waitFor()
+  }
+  const voice = page.getByRole('dialog', { name: '自定义语音' })
+  await openVoice()
   const pick = async (label, file) => {
     await application.evaluate(({ dialog }, selected) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] })
     }, file)
-    await manager
+    await voice
       .locator('.role-file')
       .filter({ has: page.getByText(label, { exact: true }) })
       .getByRole('button', { name: '选择文件' })
       .click()
-    await manager.getByText(file.split(/[\\/]/).pop(), { exact: true }).waitFor()
+    await voice.getByText(file.split(/[\\/]/).pop(), { exact: true }).waitFor()
   }
   await pick('GPT 模型', modelFile)
+  await voice.getByRole('button', { name: '保存', exact: true }).click()
   await manager.getByRole('button', { name: '关闭角色管理' }).click()
   await page
     .getByRole('button', { name: '编辑角色：语音文件测试' })
     .or(page.getByRole('button', { name: '确认角色归属：语音文件测试' }))
     .click()
-  await manager.getByText('model.ckpt', { exact: true }).waitFor()
-  const enable = manager.getByRole('checkbox', { name: '启用语音合成', exact: true })
-  expect(await enable.isDisabled()).toBe(true)
+  await openVoice()
+  await voice.getByText('model.ckpt', { exact: true }).waitFor()
+  const enable = manager.getByRole('switch', { name: '启用语音合成', exact: true })
+  await voice.getByRole('note').waitFor()
   const weights = join(directory, 'voice.pth'),
     recording = join(directory, 'reference.wav')
   await writeFile(weights, 'voice')
   await writeFile(recording, Buffer.alloc(44))
   await pick('SoVITS 模型', weights)
   await pick('默认参考录音', recording)
-  await manager.getByLabel('录音对应文本').fill('你好。')
-  const language = manager.getByRole('combobox', { name: '默认参考语言' })
+  await voice.getByLabel('录音对应文本').fill('你好。')
+  const language = voice.getByRole('combobox', { name: '默认参考语言' })
   await language.click()
-  await manager.getByRole('option', { name: '中文', exact: true }).click()
-  await enable.check()
+  await voice.getByRole('option', { name: '中文', exact: true }).click()
+  await voice.getByRole('button', { name: '保存', exact: true }).click()
+  await enable.click()
   const role = (await client.characters.list()).find((item) => item.name === '语音文件测试')
   await expect
     .poll(async () => (await client.characters.get(role.id)).forms[0].voice?.defaultReference.text)
     .toBe('你好。')
-  await enable.uncheck()
+  await enable.click()
   await expect
     .poll(
-      async () =>
-        (await client.characters.get(role.id)).forms[0].inactiveVoice?.defaultReference.language
+      async () => (await client.characters.get(role.id)).forms[0].voice?.defaultReference.language
     )
     .toBe('all_zh')
   await manager.getByRole('button', { name: '关闭角色管理' }).click()
@@ -226,6 +234,7 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
     nodeVisible: typeof window.require !== 'undefined'
   }))
   expect(bootstrap.methods.sort()).toEqual([
+    'androidDownloads',
     'appUpdate',
     'chatGPTAccount',
     'cleanStorage',
