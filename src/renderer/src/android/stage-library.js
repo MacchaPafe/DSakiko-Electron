@@ -1,4 +1,7 @@
+import { randomUuid } from '../host/random.js'
 import { historyAssets, createChatDownloads } from './chat-downloads.js'
+import { installSources } from './resource-source.js'
+import { traceConnection } from './connectivity.js'
 import { native } from './bridge.js'
 
 export const standardBudget = 1_000_000_000
@@ -167,6 +170,17 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     client,
     selected
   let state = { index: emptyIndex(), busy: false, problem: '', status: '', missing: 0, staged: 0 }
+  let onDemand = false
+  let capabilities = new Set()
+  let closeSources
+  const transfers = new Map()
+  const appeared = new Set()
+  const deferred = new Map()
+  const prefetching = new Set()
+  const pendingAudio = new Map()
+  let voiceEpoch = 0
+  let resuming = false
+  const progress = new Map()
   let queue = Promise.resolve()
   let sequence = 0
   let connected = false
@@ -175,14 +189,19 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     state = { ...state, ...patch }
     for (const listener of listeners) listener()
   }
-  async function open() {
-    const reply = await call('stageOpen')
+  async function open(preview = false) {
+    const reply = await call('stageOpen', { preview })
+    onDemand = !!reply.onDemand
     base = reply.base
     available = reply.files
     free = reply.free
     const saved = reply.state
     if (saved.version && saved.version !== 1) throw Error('请升级客户端后打开本机数据。')
     const source = saved.version ? saved : emptyIndex()
+    if (reply.migrating) {
+      available = inventory(contents(source))
+      queue = queue.then(() => open()).catch((error) => update({ problem: error.message }))
+    }
     const valid = (item) => isComplete(item, available)
     const index = {
       ...source,
@@ -198,9 +217,46 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     })
     return index
   }
+  // 目录中的文件仅是候选。原生层在交付 URL 前校验选中清单，并保护 SDK 迟读的依赖。
+  async function verify(wanted, hold) {
+    if (!onDemand) return available
+    const start = performance.now()
+    const result = await call('stageVerify', { files: wanted, hold })
+    if (hold)
+      traceConnection(
+        '文件核验',
+        Object.keys(result).length === Object.keys(wanted).length ? '完整' : '缺失',
+        performance.now() - start
+      )
+    for (const key of Object.keys(wanted)) {
+      if (result[key] === wanted[key]) available[key] = result[key]
+      else delete available[key]
+    }
+    return result
+  }
+  function find(asset) {
+    return (
+      state.index.models.find((m) => m.presentation.model.id === asset.id) ??
+      pendingAudio.get(asset.id) ??
+      state.index.images.find((i) => i.id === asset.id)
+    )
+  }
+  async function local(asset, hold) {
+    const record = find(asset)
+    if (!record || !isComplete(record, await verify(inventory([record]), hold))) return null
+    if (record.file) return { file: record.file, url: base + record.file.digest }
+    return {
+      url: base + record.manifest.entry.digest,
+      manifest: record.manifest,
+      bounds: record.presentation.bounds
+    }
+  }
   async function commit(index, prune = true, projection) {
     const keep = inventory(contents(index))
     await call('stageCommit', { state: index, keep, prune, projection })
+    closeSources?.published(
+      new Set(contents(index).map((item) => item.presentation?.model.id ?? item.id))
+    )
     if (prune) available = keep
     update({ index, staged: Math.max(0, bytes(available) - bytes(keep)) })
   }
@@ -224,17 +280,45 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     return result
   }
   async function catalog() {
-    const { roles, version } = await client.conversations.getOfflineCatalog()
-    if (version !== 1) throw Error('电脑端暂不支持离线舞台，请更新电脑端。')
+    const old = state.index.directory
+    const reply = capabilities.has('stage-directory')
+      ? await client.conversations.getOfflineCatalog({ directory: true, known: old?.revision })
+      : await client.conversations.getOfflineCatalog()
+    const { roles, version } = reply
+    if (version === 2 && reply.unchanged && old?.revision && reply.revision === old.revision)
+      return { roles: state.index.roles, directory: old }
+    if (version === 2) {
+      if (
+        !reply.complete ||
+        !reply.revision ||
+        !Array.isArray(reply.scenes) ||
+        !Array.isArray(roles) ||
+        new Set(reply.scenes.map((item) => item.chatId)).size !== reply.scenes.length ||
+        reply.scenes.some((item) => !item.chatId || !Array.isArray(item.actors)) ||
+        new Set(roles.map((role) => role.id)).size !== roles.length
+      )
+        throw Error('资源目录不完整。')
+    } else if (version !== 1) throw Error('电脑端暂不支持离线舞台，请更新电脑端。')
     for (const role of roles)
       for (const outfit of role.outfits) {
         outfit.roleId = role.id
         outfit.key = outfitKey(role, outfit)
       }
-    return roles
+    return {
+      roles,
+      directory: version === 2 ? { revision: reply.revision, scenes: reply.scenes } : null
+    }
   }
   async function prepare(item, leases) {
     const asset = item.presentation?.model ?? { id: item.id }
+    const saved = find(asset)
+    if (saved && isComplete(saved, await verify(inventory([saved])))) {
+      const sameMapping = saved.presentation?.mapping?.id === item.presentation?.mapping?.id
+      const motions = sameMapping
+        ? saved.motions
+        : await client.performance.getLocalStageMotions(item.presentation)
+      return { record: { ...saved, ...item, motions, last: Date.now() }, requests: [] }
+    }
     const lease = await client.assets.access(
       asset,
       undefined,
@@ -245,12 +329,23 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     const last = Date.now()
     if (!item.presentation) {
       if (!lease.file) throw Error('缺少图片的离线清单，请更新电脑端。')
+      if (onDemand) await verify({ [lease.file.digest]: lease.file.size })
       return {
         record: { ...item, file: lease.file, last },
         requests: [{ ...lease.file, url: lease.url }]
       }
     }
     const { manifest } = lease
+    if (lease.local)
+      return {
+        record: {
+          ...item,
+          manifest,
+          motions: await client.performance.getLocalStageMotions(item.presentation),
+          last
+        },
+        requests: []
+      }
     if (manifest?.version !== 1 || !manifest.files || !manifest.entry)
       throw Error(item.name + ' 缺少完整的模型清单。')
     const motions = await client.performance.getLocalStageMotions(item.presentation)
@@ -261,11 +356,28 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
       if (!ticket || !url.href.startsWith(ticket)) throw Error('模型引用超出了授权范围。')
       requests.push({ ...file, url: url.href })
     }
+    if (onDemand) await verify(inventory([{ manifest }]))
     return { record: { ...item, manifest, motions, last }, requests }
   }
   async function storeFiles(files) {
-    await call('stageDownload', { files })
-    for (const file of files) available[file.digest] = file.size
+    const waits = []
+    const batch = []
+    for (const file of files) {
+      if (transfers.has(file.digest)) waits.push(transfers.get(file.digest))
+      else batch.push(file)
+    }
+    if (batch.length) {
+      const task = call('stageDownload', { files: batch })
+        .then(() => {
+          for (const file of batch) available[file.digest] = file.size
+        })
+        .finally(() => {
+          for (const file of batch) transfers.delete(file.digest)
+        })
+      for (const file of batch) transfers.set(file.digest, task)
+      waits.push(task)
+    }
+    await Promise.all(waits)
   }
   async function collect(items, estimate = false, interrupted = () => false, checkpoint) {
     const leases = []
@@ -285,15 +397,19 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
       if (estimate) return size
       if (size && size + 8388608 > free)
         throw Error('空间不足，还需要约 ' + Math.ceil(size / 1000000) + ' MB。请清理后重试。')
-      const batch = checkpoint ? 1 : 16
+      const batch = checkpoint ? 1 : 8
       for (let i = 0; i < additions.length; i += batch) {
         if (checkpoint) await checkpoint(additions[i])
         if (interrupted()) return null
+        for (const record of records)
+          if (record.presentation)
+            progress.set(record.presentation.model.id, { done: i, total: additions.length })
         if (!checkpoint) update({ status: '正在下载 ' + i + ' / ' + additions.length + ' 个文件' })
         await storeFiles(additions.slice(i, i + batch))
       }
       return records
     } finally {
+      for (const item of items) if (item.presentation) progress.delete(item.presentation.model.id)
       await Promise.all(leases.map((id) => client.assets.releaseAccess(id).catch(() => {})))
     }
   }
@@ -314,11 +430,26 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     const stale = () => state.legacy || epoch !== sequence
     if (stale()) return
     const index = await open()
-    const roles = await catalog()
+    const { roles, directory } = await catalog()
     if (stale()) return
     const scene = resolveScene(roles, selected)
-    const current = await collect(requestedItems(roles, scene), false, stale)
-    if (!current || stale()) return
+    const items = requestedItems(roles, scene)
+    if (directory && directory.revision !== index.directory?.revision) {
+      // 目录是正式选择的证据，不能因新服装暂时缺文件而继续选用已经删除的服装。
+      await commit({ ...index, roles, directory }, false)
+    }
+    const shown = () =>
+      items.filter((item) => item.presentation && appeared.has(item.presentation.model.id))
+    const current = await collect(items, false, stale)
+    if (stale()) {
+      if (connected && !state.legacy) {
+        for (const item of shown()) deferred.set(item.key, item)
+        resumeDeferred()
+      }
+      return
+    }
+    if (!current) return
+    for (const item of current) if (item.key) deferred.delete(item.key)
     const scenes = [
       scene,
       ...index.scenes.filter(
@@ -327,7 +458,7 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
           old.background !== scene.background
       )
     ]
-    let next = merge({ ...index, roles, scenes }, current)
+    let next = merge({ ...index, roles, scenes, directory }, current)
     // 优先切换当前舞台。未完成的整套下载和旧版仍保留到对应角色核对完成。
     await commit(next, false)
     const unseen = index.pins.filter((id) => !roles.some((r) => r.id === id))
@@ -354,6 +485,29 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     await commit(compactIndex(next))
     update({ missing: 0, problem: unseen.length ? '部分完整下载的角色已从电脑移除。' : '' })
   }
+  // 每批结束时让出队列。只有已绘制首帧的旧角色在新舞台之后继续补齐。
+  function resumeDeferred() {
+    if (resuming || !deferred.size || !connected || state.legacy) return
+    resuming = true
+    void run(async () => {
+      const epoch = sequence
+      const stale = () => !connected || state.legacy || epoch !== sequence
+      while (deferred.size && !stale()) {
+        const [key, item] = deferred.entries().next().value
+        deferred.delete(key)
+        if (!state.index.roles.some((role) => role.outfits.some((o) => o.key === key))) continue
+        const records = await collect([item], false, stale)
+        if (stale()) {
+          if (connected && !state.legacy) deferred.set(key, item)
+          break
+        }
+        if (records) await commit(compactIndex(merge(state.index, records)), false)
+      }
+    }, true).finally(() => {
+      resuming = false
+      resumeDeferred()
+    })
+  }
   function select(next) {
     selected = next
     const epoch = ++sequence
@@ -370,11 +524,11 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
         index.pins.push(id)
         await commit(index, false)
       }
-      const roles = await catalog()
+      const { roles, directory } = await catalog()
       const role = roles.find((r) => r.id === id)
       if (!role) throw Error('电脑端已移除这个角色。')
       const records = await collect(roleItems(role))
-      await commit(compactIndex(merge({ ...index, roles }, records)))
+      await commit(compactIndex(merge({ ...index, roles, directory }, records)))
     })
   }
   const library = {
@@ -387,14 +541,114 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     setLegacy(legacy) {
       sequence++
       if (legacy) library.downloads.interrupt()
-      library.history.setLegacy(legacy)
       update({ legacy })
       if (!legacy && connected) void library.retry()
     },
     open,
     select,
-    attach(value) {
+    setCapabilities(next) {
+      if (
+        capabilities.has('offline-history') !== next.has('offline-history') ||
+        !next.has('offline-history')
+      )
+        library.history?.setLegacy?.(!next.has('offline-history'))
+      capabilities = next
+      library.history?.setCapabilities?.(next)
+    },
+    attach(value, connection) {
       client = value
+      if (connection) {
+        closeSources = installSources(
+          client.assets,
+          local,
+          (hold) => (onDemand ? call('stageRelease', { hold }) : undefined),
+          connection,
+          async (remote, hold) => {
+            if (!onDemand) return false
+            await call('stageHold', { hold, files: inventory([remote]) })
+            return true
+          }
+        )
+      }
+    },
+    close() {
+      connected = false
+      voiceEpoch++
+      deferred.clear()
+      closeSources?.()
+      sequence++
+      library.downloads.interrupt()
+    },
+    firstFrame(id, elapsed) {
+      if (Number.isFinite(elapsed)) traceConnection('模型首帧', 'ok', elapsed)
+      appeared.add(id)
+      if (appeared.size > 32) appeared.delete(appeared.values().next().value)
+    },
+    progress(id) {
+      return progress.get(id)
+    },
+    async missing(items) {
+      const missing = []
+      for (const item of items) {
+        const hit = await library.available(item.presentation?.model ?? item)
+        if (!hit) missing.push(item)
+      }
+      return missing
+    },
+    async available(asset) {
+      const item = find(asset)
+      return !!item && isComplete(item, await verify(inventory([item])))
+    },
+    async prefetch(items) {
+      if (state.legacy || !connected) return
+      const epoch = voiceEpoch
+      const stale = () => epoch !== voiceEpoch || !connected || state.legacy
+      const fresh = items.filter((item) => !prefetching.has(item.id))
+      for (const item of fresh) prefetching.add(item.id)
+      // 传输与模型补齐并行。已校验的前缀可以立即播放，持有到串行提交完成。
+      const commits = []
+      const staged = []
+      try {
+        for (let i = 0; i < fresh.length && !stale(); i += 8) {
+          const batch = fresh.slice(i, i + 8)
+          await Promise.allSettled(
+            batch.map(async (item) => {
+              if ((await library.available(item)) || stale()) return
+              const [record] = (await collect([item], false, stale)) ?? []
+              if (!record) return
+              const hold = randomUuid()
+              if (!isComplete(record, await verify(inventory([record]), hold))) return
+              pendingAudio.set(item.id, record)
+              staged.push({ record, hold })
+            })
+          )
+          if (staged.length) {
+            const additions = staged.splice(0)
+            commits.push(
+              run(async () => {
+                if (!state.legacy)
+                  await commit(
+                    compactIndex(
+                      merge(
+                        state.index,
+                        additions.map((a) => a.record)
+                      )
+                    ),
+                    false
+                  )
+              }, true).finally(async () => {
+                for (const { record, hold } of additions) {
+                  pendingAudio.delete(record.id)
+                  if (onDemand) await call('stageRelease', { hold }).catch(() => {})
+                }
+              })
+            )
+          }
+        }
+        await Promise.allSettled(commits)
+      } finally {
+        for (const item of fresh) prefetching.delete(item.id)
+      }
     },
     observe(flow) {
       const stopHistory = library.history.observe(flow, client, library.media)
@@ -433,7 +687,13 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
       }
       const stop = flow.subscribe(refresh)
       const unwatch = client.observeConnection((value) => {
-        if (!value.connected) library.downloads.interrupt()
+        if (!value.connected) {
+          sequence++
+          voiceEpoch++
+          appeared.clear()
+          deferred.clear()
+          library.downloads.interrupt()
+        }
         if (value.connected && !connected) {
           previous = null
           if (flow.getSnapshot().snapshot?.local || flow.getSnapshot().settings?.local)
@@ -462,7 +722,7 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     estimate: (id) =>
       run(async () => {
         await open()
-        const roles = await catalog()
+        const { roles } = await catalog()
         const role = roles.find((r) => r.id === id)
         if (!role) throw Error('未找到角色。')
         return collect(roleItems(role), true)
@@ -566,7 +826,8 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
           return new Blob([await response.arrayBuffer()], { type: image.file.type })
         }
         if (!base) return load(signal)
-        if (address?.startsWith(base) && available[file.digest] !== file.size)
+        if (onDemand && !address?.startsWith(base)) await verify({ [file.digest]: file.size })
+        if (!onDemand && address?.startsWith(base) && available[file.digest] !== file.size)
           throw Error('离线文件已失效，请重新同步。')
         if (
           available[file.digest] !== file.size &&
@@ -579,7 +840,7 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
             return load(signal)
           }
         }
-        if (available[file.digest] !== file.size) return load(signal)
+        if (!address?.startsWith(base) && available[file.digest] !== file.size) return load(signal)
         const response = await fetch(base + file.digest, { signal })
         if (!response.ok) return load(signal)
         return response.arrayBuffer()

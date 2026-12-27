@@ -360,8 +360,26 @@ test('构建后的 Electron 提供新宿主接口，HTTP 后端可独立于原�
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const settingsDialog = page.getByRole('dialog', { name: '设置' })
   await settingsDialog.getByRole('button', { name: '应用', exact: true }).click()
-  await settingsDialog.getByRole('heading', { name: '下载镜像', exact: true }).waitFor()
-  const mirrorPreset = settingsDialog.getByRole('switch', { name: '使用国内镜像下载' })
+  for (const name of ['界面主题', '全局回复语言']) {
+    const buttons = settingsDialog.getByRole('group', { name }).getByRole('button')
+    await buttons.first().waitFor()
+    const wrapped = await buttons.evaluateAll((items) =>
+      items
+        .filter((item) => {
+          const range = document.createRange()
+          range.selectNodeContents(item)
+          return range.getClientRects().length > 1
+        })
+        .map((item) => item.textContent)
+    )
+    expect(wrapped).toEqual([])
+  }
+  const mirrors = settingsDialog.getByRole('region', { name: '下载镜像', exact: true })
+  await mirrors.getByRole('heading', { name: '下载镜像', exact: true }).waitFor()
+  const cards = mirrors.getByRole('article')
+  expect(await cards.count()).toBe(2)
+  await cards.last().getByRole('switch', { name: '启动时继续语音资源下载' }).waitFor()
+  const mirrorPreset = cards.first().getByRole('switch', { name: '使用国内镜像下载' })
   await expect.poll(() => mirrorPreset.getAttribute('aria-checked')).toBe('true')
   await settingsDialog.getByRole('tab', { name: '详细', exact: true }).click()
   const updateMirror = settingsDialog

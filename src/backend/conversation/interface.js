@@ -663,8 +663,12 @@ export class Conversations {
     }
   }
 
-  /** @returns {Promise<object>} 仅投影已安装的服装、头像和对话关联背景。文件仍需单独申请租约。 */
-  async getOfflineCatalog() {
+  /** @param {{directory?: boolean, known?: string}} [options] 手机上次完整提交的版本。
+   * @returns {Promise<object>} 目录只带不可变引用，模型清单和文件按需获取。 */
+  async getOfflineCatalog(options = {}) {
+    const directory = options?.directory === true
+    const current = async () => fingerprint((await this.characters.state()).characters)
+    const before = directory ? await current() : null
     const roles = []
     for (const item of await this.characters.list()) {
       const role = await this.characters.get(item.id)
@@ -686,11 +690,21 @@ export class Conversations {
         name: item.name,
         outfits,
         defaultId: primary.defaultModelId,
+        ...(directory && { defaultFormId: role.defaultFormId }),
         avatars: role.forms.map((form) => form.avatar).filter(Boolean),
         backgrounds: []
       })
     }
+    const scenes = []
     for (const chat of await this.store.list({ includeBackground: true })) {
+      if (directory) {
+        requireValue(Array.isArray(chat.stageActors), 'chat_unavailable')
+        scenes.push({
+          chatId: chat.id,
+          actors: chat.stageActors,
+          background: chat.stageBackground?.id ?? null
+        })
+      }
       const background = Object.hasOwn(chat, 'stageBackground')
         ? chat.stageBackground
         : await this.store.getStageBackground(chat.id)
@@ -700,7 +714,11 @@ export class Conversations {
           role.backgrounds.push(background.id)
       }
     }
-    return { version: 1, roles }
+    if (!directory) return { version: 1, roles }
+    requireValue(before === (await current()), 'history_changed')
+    const revision = fingerprint([roles, scenes])
+    if (options.known === revision) return { version: 2, revision, unchanged: true }
+    return { version: 2, revision, roles, scenes, complete: true }
   }
 
   /**

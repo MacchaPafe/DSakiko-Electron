@@ -90,7 +90,10 @@ export async function v3MotionGroups(data, cacheRoot) {
   const entries = Array.isArray(indexed) ? grouped.concat(indexed) : grouped
   const files = [
     ...new Set(entries.map((entry) => entry?.File).filter((file) => typeof file === 'string'))
-  ].sort()
+  ]
+    // 有些原始包把表情也放在 Default。按关键词分组前排除，避免 exp_idle01 抢占身体待机。
+    .filter((file) => !/^exp_/iu.test(path.posix.basename(file)))
+    .sort()
   if (!cacheRoot) return classify(files)
   const key = createHash('sha256').update(JSON.stringify(files)).digest('hex')
   const file = path.join(cacheRoot, 'live2d-motion-groups', 'v1', key + '.json')

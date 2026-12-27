@@ -445,6 +445,7 @@ export function HistoryPanel({
     [groups]
   )
   const chatId = snapshot?.chat.id
+  const PendingText = optionalPlatform()?.offline?.PendingText
   const lastContent = useRef(contentKey)
   const localHash = useRef(null)
   const historyHash = snapshot?.history?.hash
@@ -606,7 +607,7 @@ export function HistoryPanel({
         key={turn.id}
         client={client}
         snapshot={snapshot}
-        offline={!!optionalPlatform()?.computer?.offline}
+        offline={!!snapshot?.local || !!optionalPlatform()?.computer?.offline}
         turn={turn}
         remaining={groups.length - index - 1}
         rows={rows}
@@ -726,6 +727,7 @@ export function HistoryPanel({
           <HistoryList items={groups} initialRow={initialRow} onMeasured={handleScroll}>
             {renderTurn}
           </HistoryList>
+          {PendingText && <PendingText chatId={chatId} />}
           {snapshot?.problem && <p className="home-inline-problem">{snapshot.problem.message}</p>}
         </TabPanel>
         {hasReminders && (

@@ -548,6 +548,26 @@ test('网页、原生和内部三个入口不能混用令牌或票据，关闭�
     (await post('events-ticket', { commandSession: sessionId }, credential)).value
       .commandSessionExpired
   expect(await verifyWindow(token)).toBe(false)
+  // 两个标签页共用网页身份，只有重连的页面替换自己的旧连接。
+  const connectPage = async (page, attempt) => {
+    const { value } = await post('events-ticket', { event: { page, attempt } }, token)
+    const socket = new WebSocket(value.url, { origin: webOrigin })
+    await once(socket, 'open')
+    return socket
+  }
+  const page = crypto.randomUUID()
+  const first = await connectPage(page, 1)
+  const sibling = await connectPage(crypto.randomUUID(), 1)
+  const replaced = once(first, 'close')
+  const freshPage = await connectPage(page, 2)
+  expect((await replaced)[0]).toBe(4009)
+  expect(sibling.readyState).toBe(WebSocket.OPEN)
+  expect(f.server.deviceStatus().connected).toBe(1)
+  for (const socket of [freshPage, sibling]) {
+    const closed = once(socket, 'close')
+    socket.close()
+    await closed
+  }
   await f.invite()
   const [off, on] = await Promise.all([
     f.admin('configure', { enabled: false }),
@@ -828,4 +848,99 @@ test('离开连接页、拒绝、取消、超期、关闭发现都不会留下�
     expect((await f.admin('list')).nearby).toBeNull()
     await expect(f.admin('approve', deviceId)).rejects.toThrow()
   }
+})
+
+test('原生事件按实例和连接尝试接管，票据晚到、会话续期及旧关闭均不能抢回订阅', async () => {
+  const f = await fixture()
+  const phone = await f.pair()
+  let token = await phone.session.getToken()
+  const issue = (instance, attempt) =>
+    f.post('events-ticket', { event: { instance, attempt } }, token)
+  const ticket = async (instance, attempt) => (await issue(instance, attempt)).value.url
+  const open = async (url) => {
+    const client = new WebSocket(url, { ca: f.ca })
+    await once(client, 'open')
+    return client
+  }
+  const subscribe = async (client) => {
+    const event = once(client, 'message')
+    client.send(JSON.stringify({ kind: 'subscribe', topic: 'notices', id: 'same' }))
+    await event
+  }
+  const listeners = new Set()
+  const disposed = vi.fn()
+  f.backend.notices.observe = (listener) => {
+    listeners.add(listener)
+    listener({ notices: [] })
+    return () => {
+      listeners.delete(listener)
+      disposed()
+    }
+  }
+  const old = await open(await ticket(8, 1))
+  await subscribe(old)
+  const slow = await ticket(8, 2)
+  const newer = await ticket(8, 3)
+  // 签发未使用的票据不影响当前订阅。
+  const ack = once(old, 'message')
+  old.send(JSON.stringify({ kind: 'probe', id: 'p' }))
+  expect(JSON.parse((await ack)[0]).kind).toBe('probe-ack')
+  expect(disposed).not.toHaveBeenCalled()
+  const oldClose = once(old, 'close')
+  const next = await open(newer)
+  expect((await oldClose)[0]).toBe(4009)
+  expect(disposed).toHaveBeenCalledTimes(1)
+  expect(listeners.size).toBe(0)
+  await subscribe(next)
+  await expect(open(slow)).rejects.toThrow('409')
+  expect((await issue(8, 3)).problem.code).toBe('connection_replaced')
+  expect((await issue(8, 2)).problem.code).toBe('connection_replaced')
+  const late = await ticket(8, 99)
+  token = await f.session(phone.deviceId, phone.key).getToken()
+  const nextClose = once(next, 'close')
+  const restarted = await open(await ticket(9, 1))
+  expect((await nextClose)[0]).toBe(4009)
+  await subscribe(restarted)
+  expect(listeners.size).toBe(1)
+  expect(disposed).toHaveBeenCalledTimes(2)
+  const closed = once(restarted, 'close')
+  restarted.close()
+  await closed
+  await vi.waitFor(() => expect(listeners.size).toBe(0))
+  await expect(open(late)).rejects.toThrow('409')
+  expect((await issue(8, 100)).problem.code).toBe('connection_replaced')
+  expect(disposed).toHaveBeenCalledTimes(3)
+})
+
+test('接管时异步建立中的旧订阅完成后只释放一次，不能向新连接推送', async () => {
+  const f = await fixture()
+  const phone = await f.pair()
+  const token = await phone.session.getToken()
+  const open = async (attempt) => {
+    const { value } = await f.post('events-ticket', { event: { instance: 1, attempt } }, token)
+    const socket = new WebSocket(value.url, { ca: f.ca })
+    await once(socket, 'open')
+    return socket
+  }
+  let complete
+  const dispose = vi.fn()
+  f.backend.settings = {
+    observe: (listener) =>
+      new Promise((resolve) => {
+        complete = () => {
+          listener({})
+          resolve(dispose)
+        }
+      })
+  }
+  const a = await open(1)
+  a.send(JSON.stringify({ kind: 'subscribe', topic: 'settings', id: 'one' }))
+  await vi.waitFor(() => expect(complete).toBeTypeOf('function'))
+  const b = await open(2)
+  const listener = vi.fn()
+  b.on('message', listener)
+  complete()
+  await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1))
+  expect(listener).not.toHaveBeenCalled()
+  b.close()
 })

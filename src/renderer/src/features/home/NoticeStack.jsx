@@ -31,7 +31,7 @@ function NoticeCard({ client, notice, onDismiss, onSettings }) {
     else onSettings('connections')
   }
   let header = '配置大模型连接'
-  let content = '当前没有配置大模型连接。'
+  let content = '尚未配置大模型连接，暂时无法生成回复。'
   let action = '前往配置'
   if (notice.kind === 'voice-ready') {
     header = notice.data.characterName + '的语音已就绪'

@@ -33,5 +33,8 @@ export function useSettingDraft(confirmed, save) {
       })
     return queue.current
   }
-  return { value: draft ?? confirmed, problem, resetting, change, commit }
+  function cancel() {
+    setDraft(null)
+  }
+  return { value: draft ?? confirmed, problem, resetting, change, commit, cancel }
 }

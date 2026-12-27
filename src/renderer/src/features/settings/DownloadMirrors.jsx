@@ -2,7 +2,7 @@ import { Choice } from '../../components/ui/Choice.jsx'
 import { forwardRef } from 'react'
 import { useSaveAction } from '../../components/ui/use-save-action.js'
 import { Tab, TabList, Tabs } from '../../components/ui/segmented-tabs.jsx'
-import { SwitchRow } from './SwitchSetting.jsx'
+import { SwitchRow, SwitchSetting } from './SwitchSetting.jsx'
 import {
   domesticDownloads,
   domesticDownloadState,
@@ -92,7 +92,7 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
   }
 
   function handleResume(autoResume) {
-    void save({ autoResume })
+    return client.settings.update({ downloads: { autoResume } })
   }
   function handleTogglePreset() {
     void save(groupState === true ? internationalDownloads : domesticDownloads)
@@ -119,60 +119,61 @@ export const DownloadMirrors = forwardRef(function DownloadMirrors(
         </Tabs>
       </div>
 
-      <article
-        className="settings-card settings-mirror-card"
-        data-highlighted={highlighted ? 'true' : undefined}
-      >
-        <SwitchRow
+      <div className="settings-stack">
+        <article
+          className="settings-card settings-mirror-card"
+          data-highlighted={highlighted ? 'true' : undefined}
+        >
+          {mode === 'simple' ? (
+            <SwitchRow
+              title="使用国内镜像下载"
+              badge={groupState === 'mixed' ? '已自定义' : null}
+              hint={presetDescription}
+              checked={groupState === true}
+              mixed={groupState === 'mixed'}
+              disabled={saving}
+              onCheckedChange={handleTogglePreset}
+            />
+          ) : (
+            <div className="settings-mirror-list">
+              {MIRROR_ITEMS.map((item) => {
+                const { label, isDomestic } = describeMirrorSource(item, preferences)
+                const choices = [item.domestic, item.international]
+                return (
+                  <div key={item.key} className="settings-mirror-row">
+                    <div className="settings-mirror-row-copy">
+                      <h4>{item.title}</h4>
+                      <p>
+                        当前从 {label} 下载（{isDomestic ? '国内镜像' : '国际源'}）
+                      </p>
+                    </div>
+                    <Choice
+                      segmented
+                      label={`${item.title}下载来源`}
+                      value={preferences[item.key]}
+                      options={choices}
+                      disabled={saving}
+                      onChange={(value) => handleSelectMirror(item.key, value)}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {error && (
+            <p className="settings-error" role="alert">
+              {error}
+            </p>
+          )}
+        </article>
+        <SwitchSetting
           title="启动时继续语音资源下载"
           hint="仅恢复退出时正在下载或排队的任务。"
           checked={preferences.autoResume !== false}
-          disabled={saving}
-          onCheckedChange={handleResume}
+          onChange={handleResume}
         />
-        {mode === 'simple' ? (
-          <SwitchRow
-            title="使用国内镜像下载"
-            badge={groupState === 'mixed' ? '已自定义' : null}
-            hint={presetDescription}
-            checked={groupState === true}
-            mixed={groupState === 'mixed'}
-            disabled={saving}
-            onCheckedChange={handleTogglePreset}
-          />
-        ) : (
-          <div className="settings-mirror-list">
-            {MIRROR_ITEMS.map((item) => {
-              const { label, isDomestic } = describeMirrorSource(item, preferences)
-              const choices = [item.domestic, item.international]
-              return (
-                <div key={item.key} className="settings-mirror-row">
-                  <div className="settings-mirror-row-copy">
-                    <h4>{item.title}</h4>
-                    <p>
-                      当前从 {label} 下载（{isDomestic ? '国内镜像' : '国际源'}）
-                    </p>
-                  </div>
-                  <Choice
-                    segmented
-                    label={`${item.title}下载来源`}
-                    value={preferences[item.key]}
-                    options={choices}
-                    disabled={saving}
-                    onChange={(value) => handleSelectMirror(item.key, value)}
-                  />
-                </div>
-              )
-            })}
-          </div>
-        )}
-
-        {error && (
-          <p className="settings-error" role="alert">
-            {error}
-          </p>
-        )}
-      </article>
+      </div>
     </section>
   )
 })

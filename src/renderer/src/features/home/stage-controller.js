@@ -264,7 +264,7 @@ export class StageController {
       this.selectionKey = selectionKey
       this.actors.forEach((actor) => actor.reset())
       this.update({
-        loading: false,
+        loading: this.actors.some((a) => a.state.waitingFrame),
         problem: null,
         canRetryModel: false,
         failedOutfitKey: null,
@@ -317,7 +317,10 @@ export class StageController {
       }
       await this.actors[0].showModel(presentation)
     } catch (error) {
-      if (epoch === this.epoch) this.update({ problem: error.message, modelsSettled: true })
+      if (epoch === this.epoch) {
+        this.actors.forEach((actor) => actor.endWait(true))
+        this.update({ problem: error.message, modelsSettled: true, loading: false })
+      }
     }
   }
 

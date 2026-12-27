@@ -146,19 +146,53 @@ export function resolveFollowUpMotion(catalog, plan, direction) {
   return primary && canRepeat(primary.id) ? primary : null
 }
 
+// 只为核对过的 V3 动作名补充语境。不同角色的手势不同，但都能配合自然表情。
+function neutralGesture({ version, text, idle, nod, safeMotion, fresh, previousId }) {
+  const available = (id) => version === 'v3' && safeMotion(id)
+  const check = available('mtn_check01') && 'mtn_check01'
+  const serious = available('mtn_serious01') && 'mtn_serious01'
+  const usable = (id) => id && id !== previousId && fresh(id)
+  const line = (text ?? '').trim()
+  if (/[?？][」』”’"')）]*$/u.test(line)) {
+    if (available('mtn_question01') && usable('mtn_question01')) return 'mtn_question01'
+  } else if (
+    /^(?:嗯+|好(?:的)?|对|是的|明白了|知道了|うん|はい|そうだね|わかった|ok|yes)(?:[，。、,！!.\s…]|$)/iu.test(
+      line
+    ) &&
+    usable(nod)
+  ) {
+    return nod
+  }
+
+  // 台词之间穿插停顿。只剩点头的老模型也不要紧接着换另一种点头。
+  const cycle = [check, idle, serious].filter(Boolean)
+  if (!check && !serious && nod) cycle.unshift(nod)
+  const start = cycle.findIndex((id) => !fresh(id)) + 1
+  const ordered = [...cycle.slice(start), ...cycle.slice(0, start)]
+  return ordered.find(usable) || ordered.find(fresh) || idle || ordered[0]
+}
+
 /**
  * 按实际目标模型解析演出，两个通道独立回退，不覆盖历史选择。
  * @param {import('../characters/model-catalog.js').ModelCatalog | object} catalog 实际目标模型目录。
  * @param {import('../../shared/contracts/presentation.js').PerformanceSelection | null} selection 原始选择。
  * @param {string | null} emotion 台词情绪。
- * @param {{direction?: 'C' | 'L' | 'R', theatre?: boolean, replay?:boolean, previousMotion?:string, activity?: 'idle' | 'thinking' | 'voice-input' | null}} options 宿主方向和运行状态。
+ * @param {{direction?: 'C' | 'L' | 'R', theatre?: boolean, replay?:boolean, previousMotion?:string, previousId?:string, text?:string, activity?: 'idle' | 'thinking' | 'voice-input' | null}} options 宿主方向和运行状态。
  * @returns {import('../../shared/contracts/presentation.js').ResolvedPerformance} 可执行的包内资源与回退说明。
  */
 export function resolvePerformance(
   catalog,
   selection,
   emotion,
-  { direction = 'C', activity = null, theatre = false, replay = false, previousMotion } = {}
+  {
+    direction = 'C',
+    activity = null,
+    theatre = false,
+    replay = false,
+    previousMotion,
+    previousId,
+    text = ''
+  } = {}
 ) {
   const normalized = String(emotion ?? '')
     .trim()
@@ -242,31 +276,36 @@ export function resolvePerformance(
       const named = (pattern) =>
         ids.filter((id) => {
           const file = playable(id)?.member.split('/').at(-1) ?? ''
+          // 原始包的 Default 里也可能混入 exp_idle01 等表情文件。
+          if (/^exp_/iu.test(file) || /^exp_/iu.test(id)) return false
           return pattern.test(id) || pattern.test(file)
         })
       const authored = [
         ...(catalog.groups?.['neutral_' + direction] ?? []),
         ...(catalog.groups?.neutral ?? [])
       ].filter(safeMotion)
-      const gestures = named(/(?:^|[_-])nod[0-9]*(?:[_.-]|$)/iu).filter(safeMotion)
+      const nod = safeMotion('mtn_nod01')
+        ? 'mtn_nod01'
+        : named(/(?:^|[_-])nod[0-9]*(?:[_.-]|$)/iu).find(safeMotion)
       const idle = [
         ...(catalog.groups?.['idle_motion_' + direction] ?? []),
         ...(catalog.groups?.idle_motion ?? []),
         ...named(/(?:^|[_-])idle[0-9]*(?:[_.-]|$)/iu)
       ].find(safeMotion)
-      // 连续平静对白走完一组点头后留一次自然停顿，避免两个点头动作无限交替。
       const fresh = (id) => playable(id).member !== previousMotion
-      const previous = gestures.findIndex((id) => !fresh(id))
-      const next = gestures.slice(previous + 1).find(fresh)
       motion =
         sibling ||
         authored.find(fresh) ||
-        next ||
-        (authored.length && gestures.find(fresh)) ||
-        idle ||
-        gestures.find(fresh) ||
-        authored[0] ||
-        gestures[0]
+        neutralGesture({
+          version: catalog.version,
+          text,
+          idle,
+          nod,
+          safeMotion,
+          fresh,
+          previousId
+        }) ||
+        authored[0]
       if (motion && motion === idle) result.group = 'idle'
     } else {
       const pools = [

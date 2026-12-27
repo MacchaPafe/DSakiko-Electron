@@ -378,24 +378,98 @@ html[data-android] .computer-sheet :is(.android-welcome, .local-look) {
 html[data-android] .home-page[data-offline] .home-composer:not([data-mobile-tools]) textarea {
   grid-column: 1 / -2;
 }
-html[data-android] .phone-network {
-  position: absolute;
-  z-index: 9;
-  top: calc(var(--safe-t) + 12px);
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  border-radius: 20px;
-  padding: 7px 12px;
-  background: #18233b99;
-  color: white;
-  font-size: 12px;
-  max-width: 58%;
-  backdrop-filter: blur(12px);
-}
 .android-pc svg {
   flex-shrink: 0;
+}
+html[data-android] .phone-tools {
+  position: absolute;
+  left: var(--edge-l, 16px);
+  top: var(--bar-t, 16px);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  background: var(--glass-toolbar);
+  color: var(--foreground);
+  border-radius: 24px;
+  box-shadow: 0 2px 12px var(--shadow-card);
+  backdrop-filter: blur(12px);
+}
+html[data-android] .home-stage .phone-tools .sidebar-restore {
+  position: static;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  min-width: 44px;
+  min-height: 44px;
+}
+.connection-label {
+  height: 44px;
+  min-width: 44px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px 0 0;
+  font-size: 13px;
+}
+.connection-label::before {
+  content: '';
+  height: 18px;
+  border-left: 1px solid var(--border);
+}
+.connection-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 26vw;
+}
+html[data-android] .home-stage:has(.connection-label) .history-handle.reminder-handle {
+  left: var(--edge-l);
+  top: calc(var(--bar-t) + 50px);
+}
+html[data-android] .home-page[data-full] .phone-tools {
+  top: calc(var(--bar-t) + 22px);
+}
+html[data-android] .home-page[data-clean] .phone-tools {
+  display: none;
+}
+.pc-menu-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pc-menu-title h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.pc-menu-title .pc-close {
+  height: 44px;
+  width: 44px;
+  padding: 0;
+  justify-content: center;
+}
+.android-welcome .pc-exit {
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  justify-content: center;
+}
+
+.connection-details {
+  max-height: 32dvh;
+  overflow: auto;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.connection-details summary {
+  cursor: pointer;
+  padding: 12px 0;
+}
+
+.route-status {
+  overflow-wrap: anywhere;
+  padding-bottom: 8px;
+  border-bottom: 1px solid currentColor;
+}
+.route-status p {
+  margin: 8px 0;
 }

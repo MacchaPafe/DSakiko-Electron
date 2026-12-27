@@ -1,6 +1,7 @@
 import { checkDeviceOrigin } from './device-session.js'
 /**
  * @typedef {object} BackendTransport
+ * @property {boolean} [managesRetry] 宿主已负责恢复间隔。
  * @property {(route:string,options:{body?:object,file?:Blob,signal?:AbortSignal})=>Promise<{ok:boolean,result:object}>} request 一次发送，不重试。宿主负责凭据、表单和响应解码。
  * @property {(url:string)=>Pick<WebSocket,'addEventListener'|'readyState'|'send'|'close'>} openEvents 消费一次性事件地址。原生宿主可将消息桥接为相同事件。
  */

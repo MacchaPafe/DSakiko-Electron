@@ -1,3 +1,4 @@
+import { eventProbe, requestProbe, traceConnection } from './connectivity.js'
 import { MAX_UPLOAD_BYTES } from '../../../shared/contracts/assets.js'
 import { randomUuid } from '../host/random.js'
 
@@ -37,29 +38,116 @@ export function native(op, args = {}) {
 }
 
 class EventSocket extends EventTarget {
+  pendingSubscriptions = new Map()
   readyState = 0
   socket = randomUuid()
-  constructor(url) {
+  constructor(url, computer) {
     super()
+    this.computer = computer
+    this.probe = eventProbe(
+      (message) => this.send(JSON.stringify(message)),
+      () => this.close()
+    )
     sockets.set(this.socket, this)
-    native('open', { socket: this.socket, url }).catch(() => this.close())
+    native('open', { socket: this.socket, url })
+      .then(() => {
+        // 原生打开任务在工作线程执行，页面可能已在任务开始前关闭了通道。
+        if (this.readyState === 3) return native('close', { socket: this.socket })
+      })
+      .catch(() => this.close())
   }
-  receive({ type, data }) {
-    if (type === 'close') return this.closed()
-    if (type === 'open') this.readyState = 1
+  receive({ type, data, code }) {
+    if (type === 'close') return this.closed(code)
+    if (type === 'open') {
+      this.readyState = 1
+      this.visibility()
+    }
+    if (type === 'message') this.lastPacket = performance.now()
+    if (type === 'message' && this.warming) {
+      this.warming = false
+      void native('routeHealthy').catch(() => {})
+    }
+    if (type === 'message' && this.computer?.capabilities?.has('event-probe')) {
+      let message
+      try {
+        message = JSON.parse(data)
+      } catch {
+        return
+      }
+      if (message.kind === 'probe-ack') {
+        this.probe.received(message.id)
+        return
+      }
+      const sub = this.pendingSubscriptions.get(message.id)
+      if (sub)
+        traceConnection(
+          '订阅首包',
+          message.kind === 'subscription-error' ? '失败' : 'ok',
+          performance.now() - sub.start
+        )
+      this.settled(message.id)
+      this.probe.received()
+    }
     this.dispatchEvent(new MessageEvent(type, { data }))
   }
+  visibility(wake = false) {
+    if (this.readyState !== 1) return
+    const capable = this.computer?.capabilities?.has('event-probe')
+    if (document.hidden || window.dsVisible === false || window.dsNetwork === false) {
+      this.pause()
+      if (!capable || window.dsNetwork === false) this.close()
+    } else if (capable) {
+      this.probe.start(wake)
+      if (wake) this.probe.check()
+    } else if (wake) this.close()
+  }
+  networkChanged() {
+    this.warming = true
+    void native('warm').catch(() => {})
+    // 切网初期有时仍能通过旧链路应答。网络稳定后只补查一次，近期有数据则跳过。
+    clearTimeout(this.recheck)
+    this.recheck = setTimeout(() => {
+      if (this.readyState === 1 && performance.now() - (this.lastPacket ?? -Infinity) >= 1000)
+        this.probe.check()
+    }, 2000)
+  }
+  settled(id) {
+    clearTimeout(this.pendingSubscriptions.get(id)?.timer)
+    this.pendingSubscriptions.delete(id)
+  }
+  pause() {
+    clearTimeout(this.recheck)
+    this.probe.pause()
+    for (const id of this.pendingSubscriptions.keys()) this.settled(id)
+  }
   send(text) {
+    if (this.computer?.capabilities?.has('event-probe')) {
+      const { kind, id } = JSON.parse(text)
+      if (kind === 'unsubscribe') this.settled(id)
+      if (kind === 'subscribe' && !document.hidden && window.dsVisible !== false) {
+        this.settled(id)
+        this.pendingSubscriptions.set(id, {
+          start: performance.now(),
+          timer: setTimeout(() => {
+            this.settled(id)
+            this.probe.check()
+          }, 3000)
+        })
+      }
+    }
     native('send', { socket: this.socket, text })
       .then((ok) => {
         if (!ok) this.close()
       })
       .catch(() => this.close())
   }
-  closed() {
+  closed(code) {
     if (!sockets.delete(this.socket)) return
+    this.pause()
+    if (this.readyState === 1 && this.computer && code !== 4009)
+      void native('routeLost').catch(() => {})
     this.readyState = 3
-    this.dispatchEvent(new Event('close'))
+    this.dispatchEvent(Object.assign(new Event('close'), { code }))
   }
   close() {
     if (this.readyState === 3) return
@@ -94,12 +182,18 @@ export function mapResources(route, result, origin, base) {
   return result
 }
 
-/** @param {object} computer 当前电脑。 @param {object} protocol 认证结果。 @returns {void} 三种能力共享同一份副本，缺少任一能力时只读已有内容。 */
+/** @param {object} computer 当前电脑。 @param {object} protocol 认证结果。 @returns {void} 每轮认证后重新计算各项能力。 */
 export function applyProtocol(computer, protocol) {
   if (!computer) return
-  const legacy = !['offline-stage', 'offline-history', 'submission-receipt'].every((name) =>
-    protocol?.capabilities?.includes(name)
+  const next = new Set(protocol?.capabilities ?? [])
+  if (
+    computer.capabilities?.size === next.size &&
+    [...next].every((cap) => computer.capabilities.has(cap))
   )
+    return
+  computer.capabilities = next
+  computer.onCapabilities?.(computer.capabilities)
+  const legacy = !computer.capabilities.has('offline-stage')
   if (legacy === computer.legacy) return
   computer.legacy = legacy
   computer.onCompatibility?.(legacy)
@@ -108,9 +202,48 @@ export function applyProtocol(computer, protocol) {
 /** @param {string} serverId 当前已授权的电脑。 @param {Function} onLost 身份失效时返回连接页。 @returns {import('../backend/transport.js').BackendTransport} */
 export function androidTransport(serverId, onLost, computer) {
   let retry = !!computer?.offline
-  let reconnect
+  let reconnect, events
+  const paused = () =>
+    globalThis.document?.hidden ||
+    window.dsVisible === false ||
+    window.dsNetwork === false ||
+    computer?.automatic === false
+  const probe = requestProbe(
+    async () => {
+      if (paused()) return
+      const result = await native('request', {
+        route: '/api/v1/health',
+        serverId,
+        fingerprint: computer?.fingerprint
+      })
+      if (!result.ok || JSON.parse(result.data).status !== 'running') throw Error('健康检查失败')
+    },
+    () => {
+      if (!paused()) {
+        retry = true
+        events?.close()
+      }
+    }
+  )
+  const wake = (event) => {
+    if (paused()) probe.success()
+    else if (
+      event.type === 'android-network' &&
+      events?.readyState === 1 &&
+      computer?.capabilities?.has('event-probe')
+    ) {
+      events.networkChanged()
+    }
+    events?.visibility(true)
+  }
+  window.addEventListener('android-visibility', wake)
+  window.addEventListener('android-network', wake)
+  globalThis.document?.addEventListener?.('visibilitychange', wake)
   async function request(route, { body, file, signal } = {}) {
     signal?.throwIfAborted()
+    const start = performance.now()
+    let timeout
+    const ticket = route === '/api/v1/events-ticket'
     try {
       // 只在重建订阅前尝试重新发现电脑。旧写请求的结果未知时绝不重发。
       if (route === '/api/v1/events-ticket' && globalThis.document?.hidden)
@@ -130,6 +263,11 @@ export function androidTransport(serverId, onLost, computer) {
         window.dispatchEvent(new CustomEvent('android-computer', { detail: info.name }))
         retry = false
       }
+      // 冷启动时先等本轮认证协商，旧电脑仍收到原有的命令回执字段。
+      if (ticket && body?.event && !computer?.capabilities?.has('event-takeover')) {
+        body = { ...body }
+        delete body.event
+      }
       const payload = {
         serverId,
         fingerprint: computer?.fingerprint,
@@ -138,10 +276,17 @@ export function androidTransport(serverId, onLost, computer) {
       }
       if (file && route !== '/api/v1/call/assets/upload') throw new Error('上传请求无效。')
       signal?.throwIfAborted()
+      if (computer && /\/(getOfflineCatalog|getOfflineIndex|listChats)$/.test(route))
+        timeout = setTimeout(() => {
+          if (!signal?.aborted && !paused()) probe.suspect()
+        }, 3000)
       const response = file
         ? await withUpload(file, signal, (upload) => native('request', { ...payload, upload }))
         : await native('request', payload)
       signal?.throwIfAborted()
+      probe.success()
+      if (ticket || timeout)
+        traceConnection(ticket ? '订阅票据' : '目录', 'ok', performance.now() - start)
       if (response.protocol) applyProtocol(computer, response.protocol)
       const result = mapResources(
         route,
@@ -152,22 +297,62 @@ export function androidTransport(serverId, onLost, computer) {
       if (result.problem?.code === 'unauthorized') retry = true
       return { ok: response.ok, result }
     } catch (error) {
-      if (['offline', 'identity'].includes(error.code)) retry = true
+      if (signal?.aborted) throw error
+      if (ticket || timeout)
+        traceConnection(
+          ticket ? '恢复连接' : '目录',
+          error.code ?? 'unknown',
+          performance.now() - start
+        )
+      if (error.code === 'offline') {
+        if (ticket || !computer) retry = true
+        else if (!file && !paused()) probe.error()
+      }
+      if (computer && ['identity', 'certificate_time', 'tls'].includes(error.code)) {
+        computer.automatic = false
+        computer.problem = error.message
+        computer.issue = error.code
+        retry = true
+        error.problem = { code: error.code, message: error.message, retryable: false }
+        error.pauseRetry = true
+        events?.close()
+      }
       if (
         computer &&
         ['permission', 'unauthorized', 'update_client', 'update_desktop'].includes(error.code)
       ) {
         computer.automatic = false
+        computer.issue = error.code
         computer.problem = error.message
+        error.problem = { code: error.code, message: error.message, retryable: false }
+        error.pauseRetry = true
         if (error.code === 'unauthorized') computer.retained = true
+        events?.close()
         throw error
       }
       if (['unauthorized', 'permission', 'update_client', 'update_desktop'].includes(error.code))
         onLost(error)
       throw error
+    } finally {
+      clearTimeout(timeout)
     }
   }
-  return { request, openEvents: (url) => new EventSocket(url) }
+  function dispose() {
+    probe.success()
+    window.removeEventListener('android-visibility', wake)
+    window.removeEventListener('android-network', wake)
+    globalThis.document?.removeEventListener?.('visibilitychange', wake)
+  }
+  return {
+    request,
+    paused,
+    managesRetry: !!computer,
+    dispose,
+    openEvents: (url) => {
+      events = new EventSocket(url, computer)
+      return events
+    }
+  }
 }
 
 // 每块经 base64 编码后最多 256 KiB。临时文件只用于本次命令，不跨页面持有。

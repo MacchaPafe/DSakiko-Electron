@@ -70,7 +70,7 @@ export function createBrowserPlatform({ serverId, deviceId, session }) {
           session,
           web: true
         })
-        return createBackendClient({ transport, clientId: deviceId })
+        return createBackendClient({ transport, clientId: deviceId, eventInstance: 'page' })
       }
     },
     lifecycle: createLifecycle({

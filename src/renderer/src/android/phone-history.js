@@ -1,3 +1,4 @@
+import { randomUuid } from '../host/random.js'
 import { orderedJson } from '../../../shared/submission-material.js'
 import { native } from './bridge.js'
 
@@ -17,6 +18,11 @@ export function createPhoneHistory(info, storage, bridge = native) {
     error = '',
     notice = ''
   let legacy = false
+  let receipts = true
+  let canSubmit = false
+  let online = false
+  const permitted = new Set()
+  let generation = 0
   let snapshot
   const read = (key) => {
     const rows = JSON.parse(storage.getItem(key) ?? '[]')
@@ -46,9 +52,16 @@ export function createPhoneHistory(info, storage, bridge = native) {
     const result = await bridge('historyRead', scope)
     if (result.version && result.version !== 1) throw Error('请更新客户端后读取本机记录。')
     if (result.version) data = result
+    const savedRows = pending()
+    if (savedRows.some((row) => row.status === 'queued'))
+      set(
+        'submissions',
+        savedRows.map((row) => (row.status === 'queued' ? { ...row, status: 'paused' } : row))
+      )
     notify()
   }
   function finish(requestId) {
+    permitted.delete(requestId)
     const list = pending()
     if (list.some((row) => row.requestId === requestId))
       set(
@@ -65,7 +78,7 @@ export function createPhoneHistory(info, storage, bridge = native) {
     ])
     const list = pending()
     const previous = list.find((item) => item.key === key)
-    if (previous && previous.status !== 'absent')
+    if (previous && (previous.offline || previous.status !== 'absent'))
       throw Error('上一条消息尚未确认是否发出，请先在侧栏检查。')
     if (previous?.material === material) options.requestId = intent.requestId = previous.requestId
     set('submissions', [
@@ -75,7 +88,7 @@ export function createPhoneHistory(info, storage, bridge = native) {
     sending.add(options.requestId)
   }
   async function record(key, chatId, intent, draft, options, submission, chatOptions) {
-    if (legacy) {
+    if (!receipts || legacy) {
       if (pending().some((row) => row.key === key))
         throw Error('上次发送尚未核对，请更新电脑端并重连后再发送。')
       return
@@ -108,11 +121,147 @@ export function createPhoneHistory(info, storage, bridge = native) {
       throw error
     }
   }
+  // 用户点击发送后才建立记录。许可只驻留本次页面，绝不从持久化状态重建。
+  function queueText(chatId, draft, text, expectedHistory) {
+    if (!canSubmit || !chatId || !expectedHistory || !text.trim() || legacy) return false
+    const key = 'chat:' + chatId
+    const rows = pending()
+    if (rows.some((row) => row.key === key)) throw Error('请先处理上一条消息。')
+    const requestId = randomUuid()
+    const row = {
+      key,
+      chatId,
+      requestId,
+      draft,
+      submission: { text, attachments: [] },
+      options: { requestId },
+      expectedHistory,
+      status: 'queued',
+      offline: true,
+      edited: true
+    }
+    set('submissions', [...rows, row])
+    permitted.add(requestId)
+    return true
+  }
+  function change(id, patch) {
+    const rows = pending()
+    const row = rows.find((item) => item.requestId === id)
+    if (!row) return false
+    Object.assign(row, patch)
+    set('submissions', rows)
+    return true
+  }
+  function cancel(id) {
+    const row = pending().find((item) => item.requestId === id)
+    if (!row?.offline || !['queued', 'paused', 'conflict', 'rejected'].includes(row.status)) return
+    const drafts = saved()
+    if (!drafts.some((item) => item.key === row.key && item.text === row.draft))
+      set('unsent', [...drafts, { key: row.key, title: '已取消发送', text: row.draft }])
+    finish(id)
+  }
+  function resend(id) {
+    const rows = pending()
+    const row = rows.find((item) => item.requestId === id)
+    const view = flow?.getSnapshot().snapshot
+    if (
+      !online ||
+      !canSubmit ||
+      !row?.offline ||
+      !view ||
+      view.local ||
+      view.chat.id !== row.chatId ||
+      !view.history?.hash ||
+      !view.admission?.canGenerate ||
+      sending.has(id)
+    )
+      return
+    if (['conflict', 'paused', 'rejected'].includes(row.status)) {
+      row.requestId = randomUuid()
+      row.options = { requestId: row.requestId }
+      row.expectedHistory = view.history.hash
+    } else if (row.status !== 'absent') return
+    else row.retryOriginal = true
+    row.status = 'queued'
+    set('submissions', rows)
+    permitted.add(row.requestId)
+    return enqueue(flush)
+  }
+  async function flush() {
+    const epoch = generation
+    if (
+      !online ||
+      !canSubmit ||
+      legacy ||
+      !flow ||
+      globalThis.document?.hidden ||
+      globalThis.window?.dsVisible === false
+    )
+      return
+    for (const row of pending()) {
+      const id = row.requestId
+      if (row.status !== 'queued' || !permitted.has(id) || sending.has(id)) continue
+      const { submission, options, chatId, expectedHistory } = row
+      const view = await client.conversations.getSnapshot(chatId).catch(() => null)
+      if (!view || view.local || !view.history?.hash || view.chat?.id !== chatId) continue
+      const current = flow?.getSnapshot()?.snapshot
+      if (current?.local && current.chat.id === chatId) continue
+      // 丢回执后用户显式重试仍沿用原请求号。先让电脑查受理记录，再检查原历史。
+      if (!row.retryOriginal && expectedHistory !== view.history.hash) {
+        if (permitted.delete(id)) change(id, { status: 'conflict' })
+        continue
+      }
+      if (!view.admission?.canGenerate) continue
+      const input = {
+        id: null,
+        kind: 'user',
+        source: { kind: 'manual' },
+        content: submission,
+        extensions: {}
+      }
+      const hash = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(orderedJson({ input, options, replaceId: null }))
+      )
+      const proof = Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, '0')).join(
+        ''
+      )
+      if (
+        epoch !== generation ||
+        !online ||
+        !flow ||
+        !canSubmit ||
+        legacy ||
+        !permitted.has(id) ||
+        globalThis.document?.hidden ||
+        globalThis.window?.dsVisible === false
+      )
+        return
+      if (!change(id, { status: 'unknown', proof })) continue
+      permitted.delete(id)
+      sending.add(id)
+      try {
+        await client.conversations.createTurn(chatId, submission, options, expectedHistory)
+        finish(id)
+      } catch (e) {
+        if (e.code === 'history_changed') {
+          change(id, { status: 'conflict' })
+          if (e.problem?.snapshot) flow?.acceptSnapshot?.(e.problem.snapshot)
+        }
+      } finally {
+        sending.delete(id)
+      }
+    }
+  }
   async function check() {
-    if (!client || legacy) return
+    if (!client || legacy || !receipts) return
     for (const entry of pending()) {
-      if (legacy) return
-      if (sending.has(entry.requestId)) continue
+      if (legacy || !receipts) return
+      if (
+        sending.has(entry.requestId) ||
+        (entry.offline && !['absent', 'unknown'].includes(entry.status))
+      )
+        continue
       let reply
       try {
         reply = await client.conversations.getSubmissionReceipt(
@@ -125,7 +274,7 @@ export function createPhoneHistory(info, storage, bridge = native) {
       }
       const current = pending()
       const original = current.find((row) => row.requestId === entry.requestId)
-      if (legacy || !original || !flow || sending.has(entry.requestId)) continue
+      if (!receipts || legacy || !original || !flow || sending.has(entry.requestId)) continue
       if (reply.status === 'accepted' || reply.status === 'removed') {
         const input = flow.inputs.get(entry.key)
         if (!original.edited && (storage.getItem(draftPrefix + entry.key) ?? '') === entry.draft) {
@@ -218,6 +367,7 @@ export function createPhoneHistory(info, storage, bridge = native) {
   }
   async function sync(epoch) {
     if (legacy || !flow || epoch !== sequence) return
+    await flush()
     await check()
     if (legacy || !flow || epoch !== sequence) return
     const { complete, chats: list } = await client.conversations.getOfflineIndex()
@@ -260,7 +410,7 @@ export function createPhoneHistory(info, storage, bridge = native) {
           } catch {
             anchor = null
           }
-          if (anchor?.id && !history.rows.some((r) => r.id === anchor.id)) {
+          if (!history.truncated && anchor?.id && !history.rows.some((r) => r.id === anchor.id)) {
             const valid = new Set(history.rows.map((row) => row.id))
             const at = old.rows.findIndex((row) => row.id === anchor.id)
             const neighbor =
@@ -294,6 +444,7 @@ export function createPhoneHistory(info, storage, bridge = native) {
       if (anchor) storage.setItem(pos, JSON.stringify(anchor))
       else storage.removeItem(pos)
     }
+    for (const row of pending()) if (row.offline && !ids.has(row.chatId)) cancel(row.requestId)
     for (const old of data.chats)
       if (!ids.has(old.id)) {
         archive('chat:' + old.id, old.title)
@@ -352,12 +503,22 @@ export function createPhoneHistory(info, storage, bridge = native) {
       )
     }
     const stop = owner.subscribe(refresh)
+    function wake() {
+      if (permitted.size) void enqueue(flush)
+    }
+    globalThis.window?.addEventListener?.('android-visibility', wake)
+    globalThis.document?.addEventListener?.('visibilitychange', wake)
     const unwatch = backend.observeConnection((value) => {
+      online = value.connected
       if (!value.connected) {
+        generation++
         sequence++
         clearTimeout(timer)
       }
-      if (value.connected && !connected) prior = null
+      if (value.connected && !connected) {
+        prior = null
+        if (permitted.size) void enqueue(flush)
+      }
       connected = value.connected
       refresh()
     })
@@ -366,13 +527,31 @@ export function createPhoneHistory(info, storage, bridge = native) {
       stop()
       unwatch()
       clearTimeout(timer)
+      globalThis.window?.removeEventListener?.('android-visibility', wake)
+      globalThis.document?.removeEventListener?.('visibilitychange', wake)
+      online = false
+      generation++
       flow = null
     }
   }
   notify()
   return {
     open,
+    queueText,
+    resend,
+    cancel,
+    setCapabilities(caps) {
+      receipts = caps.has('submission-receipt')
+      canSubmit = caps.has('conditional-text') && receipts
+      if (!canSubmit) generation++
+    },
+    suspend() {
+      generation++
+      for (const id of permitted) change(id, { status: 'paused' })
+      permitted.clear()
+    },
     setLegacy(value) {
+      if (legacy === value) return
       legacy = value
       sequence++
       notify()

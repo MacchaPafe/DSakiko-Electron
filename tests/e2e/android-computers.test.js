@@ -21,7 +21,14 @@ function offlineBridge() {
         init: { computers: [pc], version: '159' },
         computers: { computers: [pc], permitted: false },
         stageOpen: { base: '', files: { ['a'.repeat(64)]: 35700000 }, state: {} },
-        historyRead: {},
+        historyRead: JSON.parse(sessionStorage.getItem('test-history') ?? '{}'),
+        routeStatus: {
+          network: '蜂窝 + VPN',
+          connected: false,
+          duration: 4300,
+          discovery: '暂停',
+          rows: [{ address: '192.168.0.2:18421', priority: '兜底', state: '等待重试', delay: 1500 }]
+        },
         stageUsage: 0,
         appVersion: { updates: true, version: '0.2.0-beta.1', code: 5 }
       }
@@ -118,6 +125,7 @@ test('Android 切换电脑面板按点击位置收起，返回与退出过渡保
     await open()
     await btn('管理电脑').click()
     await btn('修改本机备注').waitFor()
+    expect(await sheet.getByText('连接诊断').count()).toBe(0)
     await page.evaluate(() => window.androidBack())
     await btn('管理电脑').waitFor()
     await page.evaluate(() => window.androidBack())
@@ -185,6 +193,42 @@ test('Android 离线设置复用开关，存储概览区分缓存与离线保存
       deviceScaleFactor: 1
     })
     await inspect('android-storage-small')
+  })
+}, 60000)
+
+test('手机离线时可核对副本，明确确认后才取消离线保存', async () => {
+  await withAndroid(offlineBridge, async (page) => {
+    await page.evaluate(() => {
+      const chat = {
+        id: 'saved',
+        title: '高松灯的对话',
+        characterIds: ['tomori'],
+        mode: 'single-character',
+        revision: 1,
+        rows: [],
+        replays: []
+      }
+      sessionStorage.setItem(
+        'test-history',
+        JSON.stringify({ version: 1, chats: [chat], pins: { saved: 'voice' } })
+      )
+    })
+    await page.reload()
+    const btn = (name) => page.getByRole('button', { name, exact: true })
+    await btn('展开侧栏').click()
+    await btn('设置').click()
+    await btn('存储空间').click()
+    await page.locator('.stage-saved summary').first().click()
+    const saved = page.getByText('已离线保存 · 含语音')
+    await saved.waitFor()
+    expect(await btn('查看下载大小').count()).toBe(0)
+    await btn('取消离线保存').click()
+    await page.getByRole('group', { name: '确认取消离线保存' }).getByText('返回').click()
+    expect(await saved.isVisible()).toBe(true)
+    await btn('取消离线保存').click()
+    await btn('确认取消').click()
+    await page.getByText(/点击侧栏中对话/).waitFor()
+    expect(await saved.count()).toBe(0)
   })
 }, 60000)
 
@@ -346,3 +390,36 @@ test('候选扫码只在本机开发者模式可用，无效二维码不发请�
     expect(await scan.count()).toBe(0)
   })
 }, 60000)
+
+test('窄屏离线状态独立打开电脑菜单，关闭回到舞台', async () => {
+  await withAndroid(offlineBridge, async (page, cdp) => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 320,
+      height: 700,
+      mobile: true,
+      deviceScaleFactor: 1
+    })
+    const left = page.getByRole('button', { name: '展开侧栏', exact: true })
+    const label = page.locator('.connection-label')
+    await label.waitFor()
+    const box = await left.boundingBox()
+    const status = await label.boundingBox()
+    expect(status.x).toBeGreaterThanOrEqual(box.x + box.width)
+    expect(status.height).toBeGreaterThanOrEqual(40)
+    await label.click({ trial: true })
+    await page.evaluate(() => localStorage.setItem('dsakiko.ui.android.developer', 'true'))
+    await label.click()
+    const dialog = page.locator('dialog.computer-menu')
+    await dialog.waitFor()
+    await dialog.evaluate((node) => Promise.allSettled(node.getAnimations().map((a) => a.finished)))
+    expect(await dialog.getByText('返回配对页', { exact: true }).isVisible()).toBe(true)
+    await dialog.getByRole('button', { name: '管理电脑' }).click()
+    await dialog.getByText('连接诊断').click()
+    await dialog.getByText('局域网发现 · 暂停').waitFor()
+    await dialog.getByText('兜底 · 等待重试 · 2 秒后重试').waitFor()
+    await page.evaluate(() => window.androidBack())
+    await dialog.getByRole('button', { name: '返回舞台' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    expect(await left.isVisible()).toBe(true)
+  })
+})

@@ -4,52 +4,146 @@ import { ChevronLeft, CloudCheck, RefreshCw, ChevronRight, CloudDownload } from 
 import { platformHost } from '../host/platform.js'
 import { formatBytes } from '../features/setup/presentation.js'
 import { Button } from '../components/ui/button.jsx'
+import { Checkbox } from '../components/ui/checkbox.jsx'
+import { Progress } from '../components/ui/progress.jsx'
 import { Choice } from '../components/ui/Choice.jsx'
 import '../features/settings/storage.css'
 import './offline.css'
 
-function DownloadStatus({ task, controls, offline }) {
-  const { phase, done, total, paused, error, mode, id } = task
-  const label = mode === 'voice' ? '含语音' : '完整'
+function DownloadStatus({ task, controls, offline, title, savedMode }) {
+  const { phase, done, total, paused, error, mode, id, size } = task
+  const hasProgress = total > 0 && (phase === 'download' || phase === 'estimate')
   let message
-  if (phase === 'history') message = '正在计算需要下载的内容…'
-  if (phase === 'estimate') message = '正在计算下载大小 · ' + done + ' / ' + total
+  if (phase === 'history') message = '正在读取对话记录…'
+  if (phase === 'estimate')
+    message = total ? '正在计算下载大小 · ' + done + ' / ' + total : '正在计算下载大小…'
   if (phase === 'confirm')
-    message =
-      label + ' · 预计需要下载 ' + formatBytes(task.size) + '（手机里已有的文件不会重复下载）。'
-  if (phase === 'download')
-    message = (paused ? '已暂停' : '正在下载') + ' · ' + done + ' / ' + total + ' 项资源'
+    message = size ? '预计下载 ' + formatBytes(size) : '内容已在本机，无需下载'
+  if (phase === 'download') {
+    message = paused ? '已暂停' : '正在下载'
+    if (total) message += ' · ' + done + ' / ' + total + ' 项资源'
+  }
   if (phase === 'saving') message = '正在保存…'
   if (phase === 'error') message = error
   return (
-    <div className="offline-confirm">
-      <p role="status">{message}</p>
-      {total > 0 && (phase === 'download' || phase === 'estimate') && (
-        <progress aria-label={message} value={done} max={total} />
+    <div className="chat-transfer">
+      {title && <h4>{title}</h4>}
+      <strong role="status">{message}</strong>
+      {phase === 'confirm' && (
+        <p>
+          {mode === 'voice' ? '保存对话、图片、舞台和语音。' : '保存对话、图片和舞台，不含语音。'}
+          {savedMode === 'voice' && mode === 'text' && '手机上已下载的语音可能被清理。'}
+        </p>
       )}
+      {hasProgress && <Progress aria-label={message} value={(done / total) * 100} />}
       {phase !== 'saving' && (
-        <div>
-          <Button variant="ghost" size="sm" onClick={controls.cancel}>
+        <div className="chat-save-actions">
+          <Button variant="outline" onClick={controls.cancel}>
             {phase === 'error' ? '关闭' : '取消'}
           </Button>
           {phase === 'confirm' && (
-            <Button size="sm" disabled={offline} onClick={controls.start}>
-              确认下载
+            <Button disabled={offline} onClick={controls.start}>
+              {size ? '确认下载' : '确认保存'}
             </Button>
           )}
           {phase === 'download' && (
-            <Button size="sm" onClick={controls.pause}>
-              {paused ? '继续' : '暂停'}
-            </Button>
+            <Button onClick={controls.pause}>{paused ? '继续' : '暂停'}</Button>
           )}
           {phase === 'error' && !offline && (
-            <Button size="sm" onClick={() => controls.estimate(id, mode)}>
-              重试
-            </Button>
+            <Button onClick={() => controls.estimate(id, mode)}>重试</Button>
           )}
         </div>
       )}
     </div>
+  )
+}
+
+function ChatSave({ chat, mode, ready, offline, blocked, task, store }) {
+  const [voice, setVoice] = useState(task?.mode === 'voice')
+  const [removing, setRemoving] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const count = chat.rows ? chat.rows.length + ' 条本机记录' : '本机暂无记录'
+  const disabled = blocked || saving
+  function estimate(scope) {
+    void store.downloads.estimate(chat.id, scope)
+  }
+  async function remove() {
+    setSaving(true)
+    try {
+      await store.history.pin(chat.id, null)
+      await store.media()
+    } finally {
+      setSaving(false)
+      setRemoving(false)
+    }
+  }
+  return (
+    <article className="settings-card chat-save">
+      <div className="chat-save-title">
+        {ready ? <CloudCheck aria-hidden="true" /> : <CloudDownload aria-hidden="true" />}
+        <div>
+          <h4>{chat.title}</h4>
+          <p>
+            {count}
+            {chat.truncated && ' · 部分历史'}
+          </p>
+        </div>
+      </div>
+      {mode && (
+        <p role="status">
+          {ready ? '已离线保存' : '待补齐'} · {mode === 'voice' ? '含语音' : '不含语音'}
+        </p>
+      )}
+      {task && (
+        <DownloadStatus task={task} controls={store.downloads} offline={offline} savedMode={mode} />
+      )}
+      {!task && removing && (
+        <div className="chat-transfer" role="group" aria-label="确认取消离线保存">
+          <p>取消后，手机可能自动清理这段对话和相关资源。电脑上的记录不受影响。</p>
+          <div className="chat-save-actions">
+            <Button variant="outline" disabled={saving} onClick={() => setRemoving(false)}>
+              返回
+            </Button>
+            <Button variant="destructive" disabled={disabled} onClick={remove}>
+              确认取消
+            </Button>
+          </div>
+        </div>
+      )}
+      {!task && !mode && !offline && (
+        <div className="chat-save-scope">
+          <p>保存全部对话记录、图片和舞台，离线时也能回看。</p>
+          <label>
+            <Checkbox checked={voice} disabled={disabled} onCheckedChange={setVoice} />
+            同时保存语音
+          </label>
+          <Button disabled={disabled} onClick={() => estimate(voice ? 'voice' : 'text')}>
+            查看下载大小
+          </Button>
+        </div>
+      )}
+      {!task && mode && !removing && (
+        <div className="chat-save-actions">
+          {!offline && !ready && (
+            <Button disabled={disabled} onClick={() => estimate(mode)}>
+              补齐下载
+            </Button>
+          )}
+          {!offline && (
+            <Button
+              variant="outline"
+              disabled={disabled}
+              onClick={() => estimate(mode === 'voice' ? 'text' : 'voice')}
+            >
+              {mode === 'voice' ? '不再保留语音' : '下载语音'}
+            </Button>
+          )}
+          <Button variant="ghost" disabled={disabled} onClick={() => setRemoving(true)}>
+            取消离线保存
+          </Button>
+        </div>
+      )}
+    </article>
   )
 }
 
@@ -155,56 +249,19 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
         label: '确认下载'
       })
   }
-  async function pinChat(id, mode) {
-    setPending(null)
-    if (mode) {
-      if (!offline && !legacy) return store.downloads.estimate(id, mode)
-      return
-    }
-    await store.history.pin(id, null)
-    await store.media()
-  }
   function chatOption(chat) {
     const mode = copy.pins?.[chat.id]
     return (
-      <article key={chat.id} className="settings-card settings-stack">
-        <h4>{chat.title}</h4>
-        <p>
-          {chat.rows ? chat.rows.length + ' 条本机记录' : '未离线缓存'}
-          {chat.truncated && ' · 部分历史'}
-          {mode && (ready.has(chat.id) ? ' · 已离线保存' : ' · 待补齐')}
-        </p>
-        <Choice
-          label={chat.title + ' 离线范围'}
-          segmented
-          value={mode ?? 'standard'}
-          options={[
-            { label: '自动', value: 'standard' },
-            { label: '完整', value: 'text' },
-            { label: '含语音', value: 'voice' }
-          ]}
-          disabled={blocked || offline || legacy}
-          onChange={(value) => pinChat(chat.id, value === 'standard' ? null : value)}
-        />
-        {mode && (offline || legacy) && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={blocked}
-            onClick={() => pinChat(chat.id, null)}
-          >
-            取消离线保存
-          </Button>
-        )}
-        {download?.id === chat.id && (
-          <DownloadStatus task={download} controls={store.downloads} offline={offline || legacy} />
-        )}
-        {mode && !ready.has(chat.id) && !blocked && !offline && !legacy && (
-          <Button variant="outline" size="sm" onClick={() => pinChat(chat.id, mode)}>
-            补齐下载
-          </Button>
-        )}
-      </article>
+      <ChatSave
+        key={chat.id + ':' + mode}
+        chat={chat}
+        mode={mode}
+        ready={ready.has(chat.id)}
+        offline={offline || legacy}
+        blocked={blocked}
+        task={download?.id === chat.id ? download : null}
+        store={store}
+      />
     )
   }
   function confirm() {
@@ -297,7 +354,7 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
   if (chat) {
     const selected = copy.chats.find((c) => c.id === chat.id) ?? chat
     return (
-      <div className="storage-page cache-settings stage-storage">
+      <div className="storage-page stage-storage">
         <header>
           <Button size="icon" variant="ghost" aria-label="返回对话列表" onClick={onClose}>
             <ChevronLeft />
@@ -306,11 +363,12 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
         </header>
         <section>
           {chatOption(selected)}
-          <p>离线保存这段对话的全部内容，无网时也能回看；取消后仅清理手机缓存，不影响电脑数据。</p>
           {(offline || legacy) && <p>连接到支持离线保存的电脑后可下载。</p>}
           {(copy.error || problem) && <p role="alert">{copy.error || problem}</p>}
           {download && download.id !== chat.id && (
             <DownloadStatus
+              title={copy.chats.find((item) => item.id === download.id)?.title ?? '另一段对话'}
+              savedMode={copy.pins?.[download.id]}
               task={download}
               controls={store.downloads}
               offline={offline || legacy}

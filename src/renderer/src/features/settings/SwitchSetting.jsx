@@ -8,7 +8,7 @@ export function SwitchRow({ title, hint, badge, problem, ...props }) {
   const description = [hint && id + '-hint', problem && id + '-error'].filter(Boolean).join(' ')
   return (
     <>
-      <div className="settings-switch-row">
+      <div className="settings-switch-row settings-toggle-row">
         <div className="settings-switch-copy">
           <div className="settings-switch-heading">
             <label className="settings-switch-title" htmlFor={id}>

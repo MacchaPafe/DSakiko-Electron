@@ -99,6 +99,12 @@ export class Performance {
       }
     }
     events?.addEventListener?.('storage', this.storageListener)
+    this.offlineStore = optionalPlatform()?.offline
+    if (this.offlineStore)
+      this.stopConnection = client?.observeConnection?.(({ connected }) => {
+        this.disconnected = !connected
+        this.scheduleContinuation()
+      })
     this.stopSettings = client?.settings?.observe?.((settings) => this.setBgm(settings.bgm))
   }
   /** 静音只压低输出，保留原音量和演出时钟，解除时接着当前进度播放。 */
@@ -165,6 +171,8 @@ export class Performance {
    */
   follow(sequenceId, preserveReplay = false) {
     this.stopObserving?.()
+    clearTimeout(this.continuation)
+    const epoch = (this.followEpoch = (this.followEpoch ?? 0) + 1)
     this.sequenceId = sequenceId
     this.latest = null
     if (!preserveReplay) {
@@ -173,20 +181,81 @@ export class Performance {
     }
     if (!sequenceId) return
     this.stopObserving = this.client.performance.observe(sequenceId, (update) => {
-      if (this.closed || this.sequenceId !== sequenceId) return
+      if (this.closed || this.sequenceId !== sequenceId || epoch !== this.followEpoch) return
       let progress = update.snapshot ?? update
       if (
         this.suppressScript &&
         progress.scene?.slots?.some((slot) => slot.supportsInward !== undefined)
       )
         progress = { ...progress, current: null, transition: null, holdDialoguePose: false }
+      clearTimeout(this.continuation)
       this.latest = { progress, receivedAt: this.now() }
+      if (progress.upcoming?.length && this.offlineStore) {
+        const ids = progress.upcoming.map((entry) => entry.guide.audio?.asset?.id).filter(Boolean)
+        if (ids.length)
+          void this.offlineStore.prefetch([...new Set(ids)].map((id) => ({ id, voice: true })))
+      }
       if (this.mode === 'live') {
         this.adopt(this.latest)
         if (this.independent) this.captureStory()
       } else this.publish()
     })
   }
+  // 仅延伸本次订阅收到的连续片段。电脑发来新锚点后按 guideId 校时，不重启同一句音频。
+  scheduleContinuation() {
+    clearTimeout(this.continuation)
+    const source = this.latest
+    const current = source?.progress.current
+    if (
+      !this.disconnected ||
+      !current ||
+      !source.progress.upcoming?.length ||
+      this.closed ||
+      this.mode !== 'live' ||
+      this.independent ||
+      this.readingLog ||
+      !this.visible
+    )
+      return
+    const next = source.progress.upcoming[0]
+    const delay = next.startMs - current.elapsedMs - (this.now() - source.receivedAt)
+    this.continuation = setTimeout(
+      async () => {
+        if (source !== this.latest || this.closed || !this.disconnected) return
+        const audio = next.guide.audio?.asset
+        const required = [
+          audio,
+          ...(source.progress.scene?.slots ?? []).map((slot) => slot.presentation?.model)
+        ].filter(Boolean)
+        const ready = await Promise.all(
+          required.map((asset) => this.offlineStore.available(asset).catch(() => false))
+        )
+        if (ready.includes(false)) return
+        if (
+          source !== this.latest ||
+          this.closed ||
+          !this.disconnected ||
+          this.mode !== 'live' ||
+          this.independent ||
+          this.readingLog ||
+          !this.visible
+        )
+          return
+        const receivedAt = source.receivedAt + next.startMs - current.elapsedMs
+        const upcoming = source.progress.upcoming
+          .slice(1)
+          .map((item) => ({ ...item, startMs: item.startMs - next.startMs }))
+        this.latest = {
+          receivedAt,
+          progress: { ...source.progress, current: { ...next, elapsedMs: 0 }, upcoming }
+        }
+        this.adopt(this.latest)
+        this.scheduleContinuation()
+      },
+      Math.max(0, delay)
+    )
+  }
+
   /** @param {boolean} enabled 仅手机剧情使用独立阅读位置。
    * @param {object|null} snapshot 当前会话，聊天与演出订阅可能先后到达。
    * @returns {void} 已经开始的句子接管原有声音和时间，不重播。 */
@@ -718,6 +787,8 @@ export class Performance {
     clearTimeout(this.replayTimer)
     this.stopObserving?.()
     this.stopSettings?.()
+    clearTimeout(this.continuation)
+    this.stopConnection?.()
     this.output?.close?.()
     this.output?.stop?.()
     this.events?.removeEventListener?.('storage', this.storageListener)

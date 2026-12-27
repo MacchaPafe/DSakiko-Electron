@@ -27,7 +27,7 @@ function negotiate(protocol) {
 const secret = () => randomBytes(32).toString('base64url')
 const digest = (value) => createHash('sha256').update(value).digest('hex')
 const deny = () => failure('unauthorized', '设备身份无效，请重新连接。')
-const sessionTTL = 15 * 60 * 1000
+export const sessionTTL = 15 * 60 * 1000
 
 function checkDeviceName(name) {
   requireValue(
@@ -304,7 +304,13 @@ export class DeviceAuthority {
       requireValue(this.sessions.size < 1024, 'session_capacity')
       const accessToken = secret()
       const expiresAt = this.now() + sessionTTL
-      this.sessions.set(digest(accessToken), { endpoint, deviceId, expiresAt, isOpen })
+      this.sessions.set(digest(accessToken), {
+        endpoint,
+        deviceId,
+        expiresAt,
+        isOpen,
+        capabilities: protocol?.capabilities
+      })
       return {
         accessToken,
         expiresAt,

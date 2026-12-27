@@ -18,6 +18,15 @@ internal fun blocked() = WebResourceResponse("text/plain", "utf-8", 403, "Forbid
 // 仅传递业务命令和事件。资源走 WebView 的流式响应，模型文件不经过 JSON 消息桥。
 internal class Transport(private val connections: Connections, val emit: (JSONObject) -> Unit) {
     private val sockets = ConcurrentHashMap<String, WebSocket>()
+    private val opening = ConcurrentHashMap<String, WebSocket>()
+    private val tickets = ConcurrentHashMap.newKeySet<Call>()
+    private val timer = android.os.Handler(android.os.Looper.getMainLooper())
+
+    // 仅取消过时的取票和未完成的握手。健康的事件连接由原通道探测决定去留。
+    fun cancelOpening() {
+        tickets.forEach { it.cancel() }
+        opening.forEach { (id, socket) -> if (opening.remove(id, socket)) socket.cancel() }
+    }
     private val routePattern = Regex("/api/v1/(health|events-ticket|command-session|call/[a-z]+/[a-zA-Z]+)")
     private val mediaPattern = Regex("/api/v1/(assets|previews)/[A-Za-z0-9_-]{32}(/.*)?")
     private val nonce = UUID.randomUUID().toString()
@@ -42,13 +51,23 @@ internal class Transport(private val connections: Connections, val emit: (JSONOb
                     .addFormDataPart("file", "attachment", file.asRequestBody()).build())
             }
         }
-        peer.client.newCall(builder.build()).execute().use { response ->
-            val data = response.body!!.string()
-            if (response.code == 401 || (!response.isSuccessful &&
-                JSONObject(data).optJSONObject("problem")?.optString("code") == "unauthorized"))
-                peer.invalidate(key)
-            if (peer !== connections.gateway) throw Problem("changed", "连接已变化，请刷新后重试。")
-            return obj("ok" to response.isSuccessful, "data" to data, "origin" to peer.origin, "prefix" to prefix, "protocol" to peer.protocol)
+        val call = peer.client.newCall(builder.build())
+        if (route == "/api/v1/health") call.timeout().timeout(4, java.util.concurrent.TimeUnit.SECONDS)
+        if (route == "/api/v1/events-ticket") {
+            call.timeout().timeout(if (peer.direct) 4L else 6L, java.util.concurrent.TimeUnit.SECONDS)
+            tickets.add(call)
+        }
+        try {
+            call.execute().use { response ->
+                val data = response.body!!.string()
+                if (response.code == 401 || (!response.isSuccessful &&
+                    JSONObject(data).optJSONObject("problem")?.optString("code") == "unauthorized"))
+                    peer.invalidate(key)
+                if (peer !== connections.gateway) throw Problem("changed", "连接已变化，请刷新后重试。")
+                return obj("ok" to response.isSuccessful, "data" to data, "origin" to peer.origin, "prefix" to prefix, "protocol" to peer.protocol)
+            }
+        } finally {
+            tickets.remove(call)
         }
     }
 
@@ -91,28 +110,54 @@ internal class Transport(private val connections: Connections, val emit: (JSONOb
         val peer = active()
         val base = peer.origin.replaceFirst("https:", "wss:") + "/api/v1/events?ticket="
         require(url.startsWith(base) && Regex("[A-Za-z0-9_-]{32}").matches(url.removePrefix(base)))
+        val started = android.os.SystemClock.elapsedRealtime()
+        // 快速失败的回调可能先于 newWebSocket 返回。先完成登记，再让回调按实例移除。
+        val expire = Runnable { opening.remove(id)?.cancel() }
+        fun detach(socket: WebSocket) = synchronized(sockets) {
+            timer.removeCallbacks(expire)
+            opening.remove(id, socket)
+            sockets.remove(id, socket)
+        }
         val listener = object : WebSocketListener() {
             private fun event(type: String, data: String? = null) {
                 emit(obj("socket" to id, "type" to type, "data" to data))
             }
-            override fun onOpen(webSocket: WebSocket, response: Response) = event("open")
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                synchronized(sockets) {
+                    timer.removeCallbacks(expire)
+                    if (!opening.remove(id, webSocket) || peer !== connections.gateway) {
+                        webSocket.cancel()
+                        return
+                    }
+                    connections.routes.connected(peer)
+                }
+                ConnectionMetrics.record(peer.attempt, "订阅连接", "ok", started)
+                event("open")
+            }
             override fun onMessage(webSocket: WebSocket, text: String) = event("message", text)
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // 收到接管通知就交给页面，不依赖关闭握手能否完成。
+                if (code == 4009 && detach(webSocket))
+                    emit(obj("socket" to id, "type" to "close", "code" to code))
                 webSocket.close(1000, null)
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                sockets.remove(id)
-                event("close")
+                if (detach(webSocket)) event("close")
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                sockets.remove(id)
-                event("close")
+                ConnectionMetrics.record(peer.attempt, "订阅中断", connectionFailure(t).code, started)
+                if (detach(webSocket)) event("close")
             }
         }
-        sockets[id] = peer.client.newWebSocket(Request.Builder().url(url).build(), listener)
+        synchronized(sockets) {
+            val socket = peer.client.newWebSocket(Request.Builder().url(url).build(), listener)
+            sockets[id] = socket
+            opening[id] = socket
+            timer.postDelayed(expire, if (peer.direct) 4000L else 8000L)
+        }
     }
 
     fun send(id: String, data: String) = sockets[id]?.send(data) == true
-    fun closeSocket(id: String) { sockets.remove(id)?.cancel() }
+    fun closeSocket(id: String) { opening.remove(id); sockets.remove(id)?.cancel() }
     fun close() { sockets.keys.forEach(::closeSocket) }
 }

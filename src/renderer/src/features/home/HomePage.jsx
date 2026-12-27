@@ -1,3 +1,4 @@
+import { NetworkLabel, StageWait } from './StageFeedback.jsx'
 import {
   useCallback,
   useEffect,
@@ -115,22 +116,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const ComputerMenu = platformHost().computer?.Menu
   const offline = !!platformHost().offline && !setupState.connected
   const OfflineStatus = platformHost().offline?.Status
-  const [networkHint, setNetworkHint] = useState('')
-  async function reconnectPhone() {
-    if (!platformHost().computer.retained) setNetworkHint('正在连接…')
-    try {
-      await platformHost().computer.reconnect()
-    } catch (e) {
-      setNetworkHint(e.message)
-    }
+  const [hint, saveHint] = useState(null)
+  function setNetworkHint(message) {
+    saveHint({ target: state.target, draft: state.draft, message })
   }
-  useEffect(() => {
-    if (!platformHost().offline) return
-    return client.observeConnection(({ connected, problem }) => {
-      if (connected) setNetworkHint('')
-      else if (problem) setNetworkHint((old) => (old === '正在连接…' ? '暂时找不到电脑' : old))
-    })
-  }, [client])
+  const networkHint =
+    hint?.target === state.target && hint.draft === state.draft ? hint.message : ''
+  const PendingText = platformHost().offline?.PendingText
   const applicationUpdate = useApplicationUpdate()
   const [toolbarExpanded, setToolbarExpanded] = useState(false)
   const mobile = useMobileLayout()
@@ -731,6 +723,12 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   }
   function sendMessage(onAccepted) {
     if (offline || platformHost().computer?.offline) {
+      try {
+        if (flow.queueText()) return
+      } catch (error) {
+        setNetworkHint(error.message)
+        return
+      }
       const stored = platformHost().drafts.getItem(
         'dsakiko.home.draft.v1.' + inputKey(state.target)
       )
@@ -1881,17 +1879,22 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             </div>
           )}
           {!story && (mobile ? !drawer : sidebarHidden) && (
-            <Button
-              variant="ghost"
-              size="icon"
-              ref={restore}
-              className="sidebar-restore"
-              aria-label="展开侧栏"
-              title="展开侧栏"
-              onClick={toggleSidebar}
-            >
-              <PanelLeftOpen />
-            </Button>
+            <div className={ComputerMenu ? 'phone-tools' : 'sidebar-holder'}>
+              <Button
+                variant="ghost"
+                size="icon"
+                ref={restore}
+                className="sidebar-restore"
+                aria-label="展开侧栏"
+                title="展开侧栏"
+                onClick={toggleSidebar}
+              >
+                <PanelLeftOpen />
+              </Button>
+              {ComputerMenu && !clean && (
+                <NetworkLabel connected={setupState.connected} computer={platformHost().computer} />
+              )}
+            </div>
           )}
           {LocalLooks && (lookPanel || preview) && (
             <LocalLooks
@@ -1929,10 +1932,32 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             style={{ '--dim-opacity': lighting.dim }}
             className={stageState.text ? 'stage-scrim active' : 'stage-scrim'}
           />
-          {stageState.loading && !stageState.hasModel && (
-            <div className="home-stage-status" role="status">
-              正在加载…
-            </div>
+          {(stageState.actors ?? [stageState]).map(
+            (actor, i) =>
+              (actor.waitingFrame || (actor.missingModel && offline && !actor.hasModel)) &&
+              !actor.problem && (
+                <div className="actor-feedback" key={i} data-slot={isTheatre ? i : undefined}>
+                  {actor.missingModel && offline ? (
+                    <span className="stage-wait" role="status">
+                      模型未下载
+                    </span>
+                  ) : (
+                    <StageWait offline={offline} actor={actor} />
+                  )}
+                </div>
+              )
+          )}
+          {PendingText && !historyOpen && !clean && (
+            <PendingText
+              chatId={activeChatId}
+              collapsed
+              open={() => {
+                showHistory()
+                requestAnimationFrame(() =>
+                  document.querySelector('.pending-text')?.scrollIntoView({ block: 'end' })
+                )
+              }}
+            />
           )}
           {stageState.problem && (
             <div className="home-stage-status" role="alert">
@@ -1944,20 +1969,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               )}
             </div>
           )}
-          {offline && !clean && !historyOpen && (
-            <button type="button" className="phone-network" onClick={reconnectPhone}>
-              {networkHint ||
-                platformHost().computer.problem ||
-                (state.snapshot?.local &&
-                !platformHost()
-                  .offline.history.current()
-                  .chats.find((c) => c.id === activeChatId)?.rows
-                  ? '未离线缓存'
-                  : '离线')}{' '}
-              · {platformHost().computer.retained ? '管理电脑' : '重新连接'}
-            </button>
-          )}
-          {!offline && setupState.connectionProblem && (
+          {!ComputerMenu && !offline && setupState.connectionProblem && (
             <div className="home-connection" role="status">
               {setupState.connectionProblem}
             </div>
@@ -2119,7 +2131,6 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 <Composer
                   offline={offline}
                   offlineHint={networkHint}
-                  reconnect={reconnectPhone}
                   mobile={mobile}
                   keepKeyboard={sheet.full}
                   onRecordingChange={onRecordingChange}

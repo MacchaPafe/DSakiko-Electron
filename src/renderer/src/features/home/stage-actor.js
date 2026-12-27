@@ -35,6 +35,30 @@ export class StageActor {
     if (!this.closed) this.changed()
   }
 
+  // 连点时从第一次离开可见画面开始计算，迟到的目标不能延长旧模型的寿命。
+  waitForFrame() {
+    if (this.closed || this.deadline || this.state.waitingFrame) return
+    if (!this.surface?.model) {
+      this.update({ waitingFrame: true, loading: true })
+      return
+    }
+    this.deadline = setTimeout(() => {
+      this.deadline = null
+      if (this.closed) return
+      if (this.surface.model) this.surface.model.visible = false
+      this.surface.app?.render?.()
+      this.update({ waitingFrame: true, loading: true, hasModel: false })
+    }, 1000)
+  }
+  endWait(failed = false) {
+    clearTimeout(this.deadline)
+    this.deadline = null
+    if (this.surface?.model) {
+      this.surface.model.visible = !failed
+      this.surface.app?.render?.()
+    }
+    this.update({ waitingFrame: false, hasModel: !!this.surface?.model && !failed, loading: false })
+  }
   reset() {
     this.epoch++
     this.preview = null
@@ -43,12 +67,14 @@ export class StageActor {
     this.clearTimedMotion()
     this.cancelModelLoad()
     this.suspendModel()
+    this.waitForFrame()
     this.planKey = null
     this.desiredPlanKey = null
     this.direction = null
     this.failedModel = null
     this.update({
-      loading: false,
+      missingModel: false,
+      loading: !!this.state.waitingFrame,
       modelSettled: false,
       problem: null,
       failedOutfitKey: null,
@@ -87,6 +113,7 @@ export class StageActor {
     const asset = presentation?.model ?? null
     const key = stageModelKey(presentation)
     if (!key && !this.surface?.model && !this.pendingModel && !this.state.failedOutfitKey) {
+      if (this.state.waitingFrame || this.deadline) this.endWait()
       if (!this.state.modelSettled) this.update({ modelSettled: true })
       return false
     }
@@ -94,6 +121,7 @@ export class StageActor {
     if (key && this.state.failedOutfitKey === key) return false
     this.cancelModelLoad()
     if (!restored && key === this.state.shownOutfitKey && this.surface.model) {
+      if (this.deadline || this.state.waitingFrame || !this.state.hasModel) this.endWait()
       this.awaitingModel = false
       this.failedModel = null
       if (!this.state.modelSettled || this.state.loading || this.state.canRetryModel)
@@ -109,6 +137,7 @@ export class StageActor {
     this.failedModel = null
     if (!asset) {
       if (this.surface.model) this.surface.clear()
+      this.endWait()
       this.release(this.lease)
       this.lease = null
       this.modelKey = null
@@ -124,7 +153,9 @@ export class StageActor {
       return false
     }
     this.suspendModel()
+    this.waitForFrame()
     this.update({
+      loadingAsset: asset.id,
       loading: true,
       modelSettled: false,
       problem: null,
@@ -132,6 +163,7 @@ export class StageActor {
       failedOutfitKey: null
     })
     const layoutKey = this.layoutScope ? JSON.stringify([this.layoutScope, key]) : asset.id
+    const started = performance.now()
     const pending = { key, abort: new AbortController() }
     const current = () => !this.closed && this.pendingModel === pending
     this.pendingModel = pending
@@ -182,14 +214,19 @@ export class StageActor {
         lease = null
         this.modelKey = layoutKey
         this.awaitingModel = false
+        this.endWait()
+        optionalPlatform()?.offline?.firstFrame?.(asset.id, performance.now() - started)
         this.update({ hasModel: true, shownOutfitKey: key })
         return true
       } catch (error) {
         if (current()) {
+          this.endWait(true)
           this.failedModel = presentation
           this.awaitingModel = !this.surface.model
           this.update({
-            problem: '角色模型加载失败：' + error.message,
+            problem: optionalPlatform()?.computer?.offline
+              ? '模型未下载'
+              : '角色模型加载失败：' + error.message,
             canRetryModel: true,
             failedOutfitKey: key
           })
@@ -265,6 +302,8 @@ export class StageActor {
   }
 
   present(slot, plan, guideId, restartMotion, idle, localAction = null) {
+    const missingModel = !!slot?.missingModel && !this.preview
+    if (!!this.state.missingModel !== missingModel) this.update({ missingModel })
     const direction = slot?.layout?.direction ?? 'C'
     const directionChanged = this.direction != null && this.direction !== direction
     this.direction = direction
@@ -486,6 +525,7 @@ export class StageActor {
 
   dispose() {
     this.closed = true
+    clearTimeout(this.deadline)
     this.reset()
     this.surface?.destroy()
     this.release(this.lease)

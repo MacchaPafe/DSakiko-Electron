@@ -557,6 +557,7 @@ export function SettingsPanel({
   function checkUpdates() {
     void setup.refreshManagedCatalog({ force: true })
   }
+  const checkLabel = setupState?.managedCatalogChecking ? '正在检查…' : '检查更新'
   function showInstallation(kind) {
     setResourceTarget(kind)
     setSection('resources')
@@ -656,20 +657,34 @@ export function SettingsPanel({
           )}
           <h2>{title}</h2>
           {effectiveSection === 'resources' && onShowDownloads && (
-            <Button size="sm" variant="ghost" onClick={onShowDownloads}>
+            <Button
+              className="settings-topbar-action"
+              size="sm"
+              variant="ghost"
+              aria-label={
+                downloads.count > 0 ? '下载中心，' + downloads.count + ' 项任务' : '下载中心'
+              }
+              onClick={onShowDownloads}
+            >
               <Download size={14} />
-              下载中心{downloads.count > 0 && <span>{downloads.count}</span>}
+              <span className="settings-action-label">下载中心</span>
+              {downloads.count > 0 && (
+                <span className="settings-download-count">{downloads.count}</span>
+              )}
             </Button>
           )}
           {effectiveSection === 'resources' && (
             <Button
+              className="settings-topbar-action"
               variant="ghost"
               size="sm"
+              aria-label={checkLabel}
+              aria-busy={setupState.managedCatalogChecking}
               disabled={setupState.managedCatalogChecking}
               onClick={checkUpdates}
             >
               <RefreshCw size={14} />
-              {setupState.managedCatalogChecking ? '正在检查…' : '检查更新'}
+              <span className="settings-action-label">{checkLabel}</span>
             </Button>
           )}
           <Button

@@ -16,6 +16,7 @@ export function Choice({
     return (
       <div
         className="segmented-tabs settings-segment"
+        data-single={options.length === 1 || undefined}
         role="group"
         aria-label={label}
         aria-describedby={describedBy}

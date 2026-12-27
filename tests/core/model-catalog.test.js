@@ -517,7 +517,7 @@ test.each(['v2', 'v3'])(
   }
 )
 
-test('未配置 neutral 的模型轮换两个轻动作后保留一次自然停顿', () => {
+test('只有两种点头和待机时不连续点头', () => {
   const ids = ['mtn_nod01', 'mtn_nod02', 'mtn_idle01']
   const motions = Object.fromEntries(ids.map((id) => [id, { variants: { C: { member: id } } }]))
   let previousMotion
@@ -528,5 +528,81 @@ test('未配置 neutral 的模型轮换两个轻动作后保留一次自然停�
     previousMotion = result.motion.member
     return result.motion.id
   })
-  expect(sequence).toEqual([...ids, ids[0]])
+  expect(sequence).toEqual(['mtn_nod01', 'mtn_idle01', 'mtn_nod01', 'mtn_idle01'])
+})
+
+test('平静对白根据台词选择手势，接话避开同名动作，重复回放一致', async () => {
+  const ids = ['check01', 'serious01', 'question01', 'idle01', 'nod02', 'nod01']
+  const files = ids.flatMap((id) =>
+    ['C', 'L', 'R'].map((dir) => 'mtn_' + id + '_' + dir + '.motion3.json')
+  )
+  files.unshift('exp_idle01.motion3.json')
+  const catalog = await buildModelCatalog(
+    { FileReferences: { Motions: { Default: files.map((File) => ({ File })) } } },
+    {},
+    {},
+    async (file) => file
+  )
+  expect(catalog.groups.idle_motion_C).toEqual(['mtn_idle01'])
+  expect(catalog.groups.Default).toContain('exp_idle01')
+  const scene = {
+    slots: ['L', 'R'].map((direction) => ({
+      id: direction,
+      presentation: {},
+      supportsInward: true,
+      layout: { direction }
+    }))
+  }
+  const lines = [
+    ['L', '再来一次吗？'],
+    ['R', '从主歌开始？'],
+    ['L', '嗯，第二段。'],
+    ['R', '好。'],
+    ['R', '先听一下录音。'],
+    ['L', '我早进了。']
+  ].map(([slotId, text]) => ({
+    slotId,
+    text,
+    emotion: 'neutral',
+    performance: { motion: 'auto', expression: 'auto' }
+  }))
+  const planner = new Performance({ resolveModel: async () => catalog })
+  try {
+    const replay = async () =>
+      (await planner.resolveGuides(scene, lines)).map((g) => g.resolvedPerformance.motion.member)
+    const expected = [
+      'question01_L',
+      'check01_R',
+      'nod01_L',
+      'idle01_R',
+      'serious01_R',
+      'check01_L'
+    ].map((name) => 'mtn_' + name + '.motion3.json')
+    expect(await replay()).toEqual(expected)
+    expect(await replay()).toEqual(expected)
+  } finally {
+    await planner.close()
+  }
+})
+
+test('平静手势限定 V3 已知动作，避开状态副作用和缺少目标方向的动作', () => {
+  const ids = ['mtn_check01', 'mtn_check02', 'mtn_serious01', 'mtn_question01', 'mtn_idle01']
+  const motions = Object.fromEntries(
+    ids.map((id) => [id, { variants: { C: { member: id }, R: { member: id + '_R' } } }])
+  )
+  delete motions.mtn_question01.variants.R
+  const catalog = {
+    version: 'v3',
+    motions,
+    states: { mask: { on: { motion: 'mtn_check01' } } },
+    stateEffects: { motions: { mtn_serious01: [{ state: 'mask' }] } }
+  }
+  const options = { direction: 'R', theatre: true, text: 'はい？' }
+  expect(resolvePerformance(catalog, null, 'neutral', options).motion.member).toBe('mtn_idle01_R')
+  expect(
+    resolvePerformance({ version: 'v2', motions }, null, 'neutral', { text: '是吗？' }).motion.id
+  ).toBe('mtn_idle01')
+  expect(resolvePerformance(catalog, null, 'neutral', { text: '是吗？' }).motion.id).toBe(
+    'mtn_question01'
+  )
 })

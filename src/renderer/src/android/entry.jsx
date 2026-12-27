@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowLeft, Laptop, QrCode, Unplug } from 'lucide-react'
+import { ArrowLeft, Laptop, QrCode, Unplug, X } from 'lucide-react'
+import { connectionSamples } from './connectivity.js'
 import { AndroidUpdates } from './AndroidUpdates.jsx'
 import { formatBytes } from '../features/setup/presentation.js'
 import { installHomeCopy } from './home-copy.js'
 import './offline.css'
 import { StageStorage } from './StageStorage.jsx'
 import { LocalLooks } from './OfflineStage.jsx'
-import { OfflineStatus } from './OfflineHistory.jsx'
+import { OfflineStatus, PendingText } from './OfflineHistory.jsx'
 import { createStageLibrary } from './stage-library.js'
 import { createPhoneHistory } from './phone-history.js'
 import { Computers } from './Computers.jsx'
@@ -49,6 +50,9 @@ function disconnect(error) {
   window.Sakiko.postMessage(JSON.stringify({ op: 'disconnect' }))
 }
 
+function expired(invite) {
+  return invite.expiresAt <= Date.now()
+}
 function machineKey(info) {
   return 'dsakiko.' + info.serverId + '.' + info.fingerprint + '.nickname'
 }
@@ -91,8 +95,9 @@ async function prepare(info) {
   library.history = createPhoneHistory(info, host.drafts)
   library.Storage = StageStorage
   library.Status = OfflineStatus
+  library.PendingText = PendingText
   library.Looks = LocalLooks
-  await Promise.all([library.open(), library.history.open()])
+  await Promise.all([library.open(true), library.history.open()])
   host.offline = library
   return host
 }
@@ -106,6 +111,7 @@ async function offline(info, automatic = false) {
   )
     return false
   host.computer.offline = true
+  host.computer.disconnectedAt = performance.now()
   host.computer.automatic = automatic
   await mount(info, host)
   return true
@@ -161,15 +167,15 @@ function ComputerMenu({ connected }) {
     if (!start || !outsideSheet(event)) return
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) return
     // 复用「返回舞台」的忙碌保护，不能在交接或等待配对时抛下进行中的请求。
-    event.currentTarget.querySelector('.android-welcome > section > .pc-back')?.click()
+    event.currentTarget.querySelector('.pc-close')?.click()
   }
   function cancelSheet(event) {
     event.preventDefault()
     const sheet = dialog.current
     if (!sheet.hasAttribute('data-visible')) return
     const back =
-      sheet.querySelector('.android-status button,.android-pair .pc-back') ??
-      sheet.querySelector('.pc-back')
+      sheet.querySelector('.android-status button,.pc-back') ??
+      sheet.querySelector('.pc-back,.pc-close')
     back?.click()
   }
   return (
@@ -201,9 +207,31 @@ async function mount(info, existing) {
   const pc = host.computer
   host.resourceCache = host.offline.cache
   pc.onCompatibility = host.offline.setLegacy
+  pc.onCapabilities = (caps) => {
+    host.offline.setCapabilities(caps)
+    const key = 'offline-text-supported'
+    const supported =
+      caps.has('conditional-text') && caps.has('submission-receipt') && caps.has('offline-history')
+    try {
+      if (supported) host.drafts.setItem(key, '1')
+      else host.drafts.removeItem(key)
+    } catch {
+      /* 偏好存储不可写时，只使用当前协商结果。 */
+    }
+  }
+  if (existing && host.drafts.getItem('offline-text-supported') === '1')
+    host.offline.history.setCapabilities(new Set(['conditional-text', 'submission-receipt']))
   if (!existing) applyProtocol(pc, info.protocol)
   host.connection.connect = async () => {
+    // 一个业务客户端只持久化一次，重连使用该实例内的尝试序号。仅离线保留的记录不能接管连接。
+    const eventInstance = pc.retained
+      ? undefined
+      : await native('eventInstance', {
+          serverId: info.serverId,
+          deviceId: info.deviceId
+        })
     const client = createBackendClient({
+      eventInstance,
       transport: androidTransport(info.serverId, disconnect, host.computer),
       clientId: info.deviceId
     })
@@ -213,19 +241,38 @@ async function mount(info, existing) {
       if (first && !problem && !connected) return
       first = false
       pc.offline = !connected
-      if (connected) pc.problem = ''
+      if (problem?.code === 'connection_replaced') {
+        pc.automatic = false
+        pc.issue = problem.code
+        pc.problem = problem.message
+      }
+      if (connected) pc.disconnectedAt = undefined
+      else pc.disconnectedAt ??= performance.now()
+      if (connected) {
+        pc.problem = ''
+        pc.issue = ''
+      }
+      if (pc.retained || !pc.automatic) host.offline.history.suspend()
     })
     pc.reconnect = async () => {
       if (pc.retained) return window.dispatchEvent(new Event('android-switch'))
       await permission()
+      // 只有用户明确要求重新连接，才创建新的页面实例接管。系统唤醒不参与争抢。
+      if (pc.issue === 'connection_replaced') {
+        window.Sakiko.postMessage(JSON.stringify({ op: 'handoff' }))
+        return
+      }
       pc.automatic = true
+      pc.problem = pc.issue = ''
+      await native('routeReset')
       client.retryConnection()
     }
-    host.offline.attach(client)
+    host.offline.attach(client, pc)
     const stopWatching = watchReconnect(pc, client.retryConnection)
     const close = client.close.bind(client)
     client.close = () => {
       stopWatching()
+      host.offline.close()
       close()
     }
     return client
@@ -284,6 +331,19 @@ export function Welcome({ initial, dismiss }) {
   const stopped = useRef(false)
 
   const switching = !!initial.owner
+  const [adding, setAdding] = useState(false)
+  const menu = switching && !adding && !selected && !reuse
+  const owner = initial.owner
+  const currentMachine = machines.find((pc) => pc.current)
+  function back() {
+    if (selected) choose(null)
+    else {
+      setAdding(false)
+      setPanel('')
+      setValue('')
+      setProblem(null)
+    }
+  }
   const run = useCallback(
     async (task, label = '正在连接电脑…') => {
       const current = ++attempt.current
@@ -377,7 +437,7 @@ export function Welcome({ initial, dismiss }) {
       throw new Error('无法识别该链接，请使用电脑「连接设备」中的二维码或完整配对链接。')
     }
     if (invite.kind !== 'native') throw new Error('请在电脑上开启「手机客户端」，再扫描新二维码。')
-    if (invite.expiresAt <= Date.now()) throw new Error('配对邀请已过期，请重新扫码。')
+    if (expired(invite)) throw new Error('配对邀请已过期，请重新扫码。')
     setStatus('正在验证电脑身份…')
     await permission()
     setValue('')
@@ -530,10 +590,25 @@ export function Welcome({ initial, dismiss }) {
     <main ref={welcome} className="android-welcome">
       <section>
         {dismiss ? (
-          <button type="button" className="pc-back" disabled={busy} onClick={dismiss}>
-            <ArrowLeft />
-            返回舞台
-          </button>
+          <div className="pc-menu-title">
+            {menu ? (
+              <h2>电脑连接</h2>
+            ) : (
+              <button className="pc-back" disabled={busy} onClick={back}>
+                <ArrowLeft />
+                电脑连接
+              </button>
+            )}
+            <button
+              type="button"
+              className="pc-close"
+              aria-label="返回舞台"
+              disabled={busy}
+              onClick={dismiss}
+            >
+              <X />
+            </button>
+          </div>
         ) : (
           <header>
             <img width="56" src={logo} alt="" />
@@ -582,9 +657,49 @@ export function Welcome({ initial, dismiss }) {
             </button>
           </div>
         )}
-        {!reuse && (
+        {menu && !busy && (
+          <div className="android-pair">
+            <div className="pc-row">
+              <button onClick={() => choose(currentMachine)}>
+                <Laptop />
+                <bdi>{owner.name}</bdi>
+                <small>{owner.offline ? '离线' : '已连接'}</small>
+              </button>
+              <button aria-label="管理电脑" onClick={() => choose(currentMachine)}>
+                管理
+              </button>
+            </div>
+            {owner.problem && <p>{owner.problem}</p>}
+            {owner.offline && !owner.retained && (
+              <button
+                onClick={() => {
+                  void owner.reconnect().then(dismiss).catch(setProblem)
+                }}
+              >
+                重新连接
+              </button>
+            )}
+            {machines.some((pc) => !pc.current) && <h3>其他电脑</h3>}
+            {machines
+              .filter((pc) => !pc.current)
+              .map((pc) => (
+                <div className="pc-row" key={machineKey(pc)}>
+                  <button onClick={() => (pc.retained ? choose(pc) : connect(pc))}>
+                    {pc.nickname || pc.name}
+                  </button>
+                  <button onClick={() => choose(pc)}>管理</button>
+                </div>
+              ))}
+            <button onClick={() => setAdding(true)}>添加电脑</button>
+            <button className="pc-exit" onClick={() => disconnect()}>
+              <Unplug />
+              {owner.offline ? '返回配对页' : '断开连接'}
+            </button>
+          </div>
+        )}
+        {!reuse && !menu && !selected && (
           <Computers
-            machines={machines}
+            machines={switching ? [] : machines}
             permitted={initial.permitted}
             busy={busy}
             selected={selected}
@@ -594,14 +709,16 @@ export function Welcome({ initial, dismiss }) {
             allow={permission}
           />
         )}
-        {!busy && !reuse && (
+        {!busy && !reuse && !menu && (
           <div className="android-pair">
             {selected ? (
               <>
-                <button className="pc-back" onClick={() => choose(null)}>
-                  <ArrowLeft />
-                  返回
-                </button>
+                {!switching && (
+                  <button className="pc-back" onClick={() => choose(null)}>
+                    <ArrowLeft />
+                    返回
+                  </button>
+                )}
                 <h2>{selected.nickname || selected.name}</h2>
                 <button onClick={() => setPanel(panel === 'rename' ? '' : 'rename')}>
                   修改本机备注
@@ -627,6 +744,10 @@ export function Welcome({ initial, dismiss }) {
                   {selected.origin.split('://')[1]} · {selected.fingerprint.slice(0, 6)}
                   {size != null && ' · 本机资源与记录 ' + formatBytes(size)}
                 </p>
+                {selected.current &&
+                  localStorage.getItem('dsakiko.ui.android.developer') === 'true' && (
+                    <ConnectionDetails />
+                  )}
                 {selected.addresses?.length > 1 && (
                   <p>
                     备用地址 ·{' '}
@@ -636,9 +757,7 @@ export function Welcome({ initial, dismiss }) {
                       .join('、')}
                   </p>
                 )}
-                {selected.current ? (
-                  <button onClick={() => disconnect()}>断开连接</button>
-                ) : (
+                {!selected.current && (
                   <button
                     onClick={() => {
                       if (!dismiss) return run(() => offline(selected), '正在读取本机数据…')
@@ -652,7 +771,7 @@ export function Welcome({ initial, dismiss }) {
                     查看本机记录
                   </button>
                 )}
-                {!selected.retained && (
+                {!selected.retained && !selected.current && (
                   <button className="android-primary" onClick={() => connect(selected)}>
                     <Laptop />
                     重新连接
@@ -661,7 +780,7 @@ export function Welcome({ initial, dismiss }) {
               </>
             ) : (
               <>
-                <p>请扫描电脑端的二维码。</p>
+                {!switching && <p>请扫描电脑端的二维码。</p>}
                 <button className="android-primary" onClick={() => scan('scan')}>
                   <QrCode />
                   扫码连接
@@ -712,7 +831,7 @@ export function Welcome({ initial, dismiss }) {
             )}
             {selected && panel === 'forget' && (
               <>
-                {!selected.retained && (
+                {!selected.retained && !selected.current && (
                   <label>
                     <input
                       type="checkbox"
@@ -727,7 +846,7 @@ export function Welcome({ initial, dismiss }) {
                     ? '将永久删除这台电脑在本机的记录、草稿和下载。电脑上的原件不受影响。'
                     : '移除后需重新配对才能连接，本机离线内容会保留，下次重连这台电脑时可继续使用。'}
                 </p>
-                {!selected.retained && (
+                {!selected.retained && !selected.current && (
                   <p>电脑可能仍保留授权记录，可在电脑的「连接设备」中撤销。</p>
                 )}
                 <button onClick={forget}>确认移除</button>
@@ -739,7 +858,69 @@ export function Welcome({ initial, dismiss }) {
     </main>
   )
 }
+function RouteStatus({ route }) {
+  if (!route) return null
+  const duration = Math.max(0, Math.floor(route.duration / 1000))
+  return (
+    <div className="route-status">
+      <p>
+        {route.network} · {route.connected ? '已连接' : '未连接'} {duration} 秒
+      </p>
+      {route.rows.map((item) => (
+        <p key={item.address}>
+          <strong>{item.address}</strong>
+          <br />
+          {item.priority} · {item.state}
+          {item.delay > 0 && ' · ' + Math.ceil(item.delay / 1000) + ' 秒后重试'}
+        </p>
+      ))}
+      <p>局域网发现 · {route.discovery}</p>
+    </div>
+  )
+}
+
+function ConnectionDetails() {
+  const [expanded, setExpanded] = useState(false)
+  const [route, setRoute] = useState(null)
+  const [samples, setSamples] = useState([])
+  useEffect(() => {
+    if (!expanded) return
+    let active = true
+    let timer
+    async function refresh() {
+      if (!document.hidden && window.dsVisible !== false) {
+        const value = await native('routeStatus').catch(() => null)
+        if (active) setRoute(Array.isArray(value?.rows) ? value : null)
+      }
+      if (active) timer = setTimeout(refresh, 1000)
+    }
+    void refresh()
+    void native('traceRead')
+      .then((rows) => {
+        if (active) setSamples([...connectionSamples(), ...(Array.isArray(rows) ? rows : [])])
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [expanded])
+  return (
+    <details className="connection-details" onToggle={(e) => setExpanded(e.currentTarget.open)}>
+      <summary>连接诊断</summary>
+      <RouteStatus route={route} />
+      {!samples.length && !route && <p>本次运行暂无记录</p>}
+      {samples.map(({ phase, status, ms }, i) => (
+        <p key={i}>
+          {phase} · {status} · {ms} ms
+        </p>
+      ))}
+    </details>
+  )
+}
 native('init').then(async (initial) => {
+  if (localStorage.getItem('dsakiko.ui.android.developer') === 'true')
+    void native('traceMode', { enabled: true }).catch(() => {})
   webviewVersion = initial.version
   updateWindow(initial)
   watchPalette()

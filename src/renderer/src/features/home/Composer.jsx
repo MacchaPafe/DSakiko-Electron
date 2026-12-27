@@ -133,7 +133,6 @@ export function Composer({
   diagnosticsControl = null,
   offline = false,
   offlineHint,
-  reconnect,
   fakeScenarioControl = null,
   savingFakeScenario = false,
   fakeConnection = null
@@ -279,7 +278,7 @@ export function Composer({
     })
   }
   let placeholder = '和角色说点什么…'
-  if (offline) placeholder = '离线草稿 · 连接后可发送'
+  if (offline && !state.snapshot?.history?.hash) placeholder = '仅保存草稿'
   if (readonly) placeholder = '此对话仅供阅读'
   const snapshot = state.snapshot
   const saveFailed = snapshot?.persistence.state === 'failed'
@@ -345,9 +344,6 @@ export function Composer({
       {offline && offlineHint && (
         <div role="status" className="composer-problem">
           {offlineHint}{' '}
-          <Button size="sm" variant="ghost" onClick={reconnect}>
-            连接电脑
-          </Button>
         </div>
       )}
       {!offline && missingModel(state) && (

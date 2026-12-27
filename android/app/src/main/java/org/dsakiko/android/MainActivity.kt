@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.ConnectivityManager
-import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -25,9 +24,15 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.Executors
-import javax.net.ssl.SSLException
+
 
 class MainActivity : ComponentActivity() {
+    // 下载大文件不能占满文字、校验和恢复连接共用的工作线程。
+    private val downloads = Executors.newFixedThreadPool(3)
+    private val localStageOperations = setOf(
+        "stageOpen", "stageHold", "stageVerify", "stageRelease", "stageUsage",
+        "stageCommit", "historyRead", "historyWrite"
+    )
     private val workers = Executors.newFixedThreadPool(6)
     private lateinit var container: FrameLayout
     private lateinit var display: AppWindow
@@ -117,6 +122,7 @@ class MainActivity : ComponentActivity() {
             override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
                 display.setStory(false)
                 media.reset()
+                stages.releasePage()
                 transfers.reset()
                 ready = false
                 page = null
@@ -189,7 +195,7 @@ class MainActivity : ComponentActivity() {
             ready = true
             page = reply
             val info = connections.list().put("permitted", allowed()).put("pending", connections.resumePending())
-                .put("insets", display.state).put("visible", foreground).put("alerts", alerts.enabled())
+                .put("insets", display.state).put("visible", interactive()).put("alerts", alerts.enabled())
                 .put("connected", connections.gateway?.let { obj("protocol" to it.protocol, "serverId" to it.server, "fingerprint" to it.fingerprint, "deviceId" to connections.deviceId, "name" to it.computer) })
                 .put("version", WebViewCompat.getCurrentWebViewPackage(this)?.versionName)
             return respond(info)
@@ -208,6 +214,12 @@ class MainActivity : ComponentActivity() {
                 }.onFailure { return respond(error = Problem("update", "无法打开安装来源设置，请在系统设置中查看。")) }
                 return respond()
             }
+            "traceMode" -> { ConnectionMetrics.configure(input.optBoolean("enabled")); return respond() }
+            "routeStatus" -> return respond(if (ConnectionMetrics.enabled) connections.routes.snapshot() else null)
+            "routeLost" -> { connections.routes.disconnected(connections.gateway); return respond() }
+            "routeReset" -> { connections.routes.reset(); transport.cancelOpening(); return respond() }
+            "routeHealthy" -> { connections.routes.healthy(); return respond() }
+            "traceRead" -> return respond(ConnectionMetrics.snapshot())
             "cancelUpdate" -> { updates.cancel(); return respond() }
             "permitted" -> return respond(allowed())
             "permission" -> {
@@ -242,6 +254,7 @@ class MainActivity : ComponentActivity() {
             "disconnect", "handoff" -> {
                 // 先使旧页面失效。关闭订阅产生的事件不能再让它触发自动连接。
                 page = null
+                connections.routes.invalidate()
                 display.setStory(false)
                 workers.execute {
                     transport.close()
@@ -271,18 +284,30 @@ class MainActivity : ComponentActivity() {
             "send" -> return respond(transport.send(input.optString("socket"), input.optString("text")))
             "close" -> { transport.closeSocket(input.optString("socket")); return respond() }
         }
-        workers.execute {
+        val warmToken = if (op == "warm") connections.routes.warmToken() else 0L
+        val executor = when (op) {
+            "stageDownload" -> downloads
+            "eventInstance" -> EventInstances.executor
+            else -> workers
+        }
+        executor.execute {
             try {
-                if (op !in listOf("checkUpdate","downloadUpdate","installUpdate","cancel","forget","discardUpload","stageOpen","stageUsage","stageCommit","historyRead","historyWrite","stageDelete") && !allowed())
+                if (op !in localStageOperations &&
+                    op !in listOf("eventInstance","checkUpdate","downloadUpdate","installUpdate","cancel","forget","discardUpload","stageDelete") &&
+                    !allowed())
                     throw Problem("permission", "请允许访问局域网后重试。")
                 val value: Any = when (op) {
                     "checkUpdate","downloadUpdate","installUpdate" -> updates.run(op, input)
-                    "stageOpen","stageUsage", "stageCommit", "stageDownload","historyRead","historyWrite" -> stages.run(op, input)
+                    in localStageOperations, "stageDownload" -> stages.run(op, input)
                     "stageDelete" -> {
                         stages.run(op, input)
                         connections.discard(input.getString("serverId"), input.getString("fingerprint"))
                         true
                     }
+                    "eventInstance" -> EventInstances.allocate(
+                        getSharedPreferences("event-instances", MODE_PRIVATE),
+                        input.getString("serverId"), input.getString("deviceId")
+                    )
                     "nearby" -> {
                         connections.discover { device ->
                             val event = obj("found" to device, "search" to input.getString("search")).toString()
@@ -293,6 +318,7 @@ class MainActivity : ComponentActivity() {
                     "requestNearby" -> connections.requestNearby(input)
                     "pair" -> connections.pair(input)
                     "poll" -> connections.poll()
+                    "warm" -> { connections.warm(warmToken); true }
                     "resume" -> connections.resume(input.getString("serverId"), input.getString("fingerprint"))
                     "connect" -> connections.connect(input.getString("serverId"), input.optString("origin"))
                     "cancel" -> { connections.cancel(); true }
@@ -312,41 +338,58 @@ class MainActivity : ComponentActivity() {
                 if (BuildConfig.DEBUG) android.util.Log.d("DSakiko", "$op: " + (if (e is Problem) e.code else e.javaClass.simpleName))
                 respond(error = when (e) {
                     is Problem -> e
-                    is SSLException -> Problem("identity", "无法验证这台电脑的身份，请重新核对配对链接。")
-                    is IOException -> Problem("offline", "连接中断，请检查电脑和网络。")
+                    is IOException -> connectionFailure(e)
                     else -> Problem("invalid", "操作失败，请检查配对信息和设备环境。")
                 })
             }
         }
     }
 
-    // 只在前台监听系统默认网络。重连由页面按连接状态决定，不主动申请权限。
-    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
-    private val networkChanges = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            runOnUiThread {
-                if (foreground && allowed()) deliver(page, obj("networkAvailable" to true).toString())
+    private val networks by lazy {
+        NetworkWatch(getSystemService(ConnectivityManager::class.java)) { state ->
+            if (foreground) {
+                connections.routes.environment(state)
+                transport.cancelOpening()
+                if (allowed()) deliver(page, obj("networkAvailable" to state.online).toString())
             }
         }
     }
-    private var watchingNetwork = false
+
+    private fun visibility(visible: Boolean) {
+        connections.routes.foreground(visible)
+        if (!visible) transport.cancelOpening()
+        deliver(page, obj("visible" to visible, "alerts" to alerts.enabled()).toString())
+    }
+
+    private fun interactive() = foreground &&
+        getSystemService(android.os.PowerManager::class.java).isInteractive &&
+        !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+
+    private val screen = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            visibility(interactive() && intent.action != Intent.ACTION_SCREEN_OFF)
+        }
+    }
 
     override fun onStart() {
         super.onStart()
         foreground = true
-        watchingNetwork = runCatching {
-            connectivity.registerDefaultNetworkCallback(networkChanges)
-        }.isSuccess
+        val filter = android.content.IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        registerReceiver(screen, filter)
+        networks.start()
         alerts.clear()
         if (::web.isInitialized) web.onResume()
-        deliver(page, obj("visible" to true, "alerts" to alerts.enabled()).toString())
+        visibility(interactive())
     }
 
     override fun onStop() {
         foreground = false
-        if (watchingNetwork) connectivity.unregisterNetworkCallback(networkChanges)
-        watchingNetwork = false
-        deliver(page, obj("visible" to false).toString())
+        unregisterReceiver(screen)
+        networks.stop()
+        visibility(false)
         if (::web.isInitialized) web.onPause()
         super.onStop()
     }
@@ -358,6 +401,7 @@ class MainActivity : ComponentActivity() {
         scanner.close()
         transport.close()
         connections.close()
+        downloads.shutdownNow()
         workers.shutdownNow()
         updates.cancel()
         stages.close()

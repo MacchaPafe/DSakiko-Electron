@@ -12,6 +12,19 @@ export function historyAssets(index, chats, pins) {
         const known = index.roles
           .find((r) => r.id === slot.id)
           ?.outfits.find((o) => o.presentation.model.id === id)
+        if (index.directory && !known) {
+          const actor = index.directory.scenes
+            .find((scene) => scene.chatId === chat.id)
+            ?.actors.find((a) => a.id === slot.id)
+          const role = index.roles.find((r) => r.id === slot.id)
+          const current = role?.outfits.find(
+            (o) =>
+              o.formId === (actor?.formId ?? role.defaultFormId) &&
+              (actor?.modelId ? o.id === actor.modelId : o.primary)
+          )
+          if (current) assets.set('model:' + current.presentation.model.id, current)
+          continue
+        }
         assets.set(
           'model:' + id,
           known ?? {
@@ -123,7 +136,9 @@ export function createChatDownloads({
         await checkpoint(task)
       })
       await checkpoint(task)
-      const items = missingAssets(index, chat, mode)
+      const items = await library.missing([
+        ...historyAssets(index, [chat], { [id]: mode }).values()
+      ])
       publish(task, { phase: 'estimate', done: 0, total: items.length })
       // 逐项释放短租约。长会话不能在等待确认时持有数百个媒体票据。
       const required = new Map()
@@ -154,13 +169,15 @@ export function createChatDownloads({
   function start() {
     const task = active
     if (!task || task.view.phase !== 'confirm') return
-    const { mode, size } = task.view
+    const { id, mode, size } = task.view
     publish(task, { phase: 'download', done: 0, total: 0 })
     return execute(task, async () => {
       const index = await library.open()
       await checkpoint(task)
       if (size + 8388608 > free()) throw Error('空间不足，请清理后重试。')
-      const items = missingAssets(index, task.chat, mode)
+      const items = await library.missing([
+        ...historyAssets(index, [task.chat], { [id]: mode }).values()
+      ])
       publish(task, { total: items.length })
       const records = []
       for (const item of items) {

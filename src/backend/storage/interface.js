@@ -152,6 +152,11 @@ export class ChatStore {
       diagnostic: chat.meta.extensions?.diagnostic === true,
       turnCount: chat.turns.length,
       stageBackground: chat.meta.settings?.presentation?.background ?? null,
+      stageActors: chat.characterIds.map((id) => {
+        const selection = chat.meta.settings?.characters?.[id]
+        const formId = selection?.formId
+        return { id, formId, modelId: selection?.modelOverrides?.[formId] }
+      }),
       stageSubtitle: entry ? subtitleDetails(chat, entry) : null,
       reminderIds: chat.meta.reminders.map((item) => item.id)
     }
@@ -178,7 +183,8 @@ export class ChatStore {
         const needsReply =
           !Object.hasOwn(entry, 'lastReply') || !Object.hasOwn(entry, 'lastReplyTranslation')
         const needsDiagnostic = !Object.hasOwn(entry, 'diagnostic')
-        if (!needsReply && !needsDiagnostic) continue
+        const needsStage = includeBackground && !entry.stageActors
+        if (!needsReply && !needsDiagnostic && !needsStage) continue
         const loaded = await this.loadEntry(entry).catch((error) => {
           // 补写诊断标记时保留原有预览，让无法读取的存档仍能从侧栏进入恢复流程。
           if (needsReply) throw error
@@ -190,6 +196,10 @@ export class ChatStore {
           entry.lastReply = reply?.line.text ?? null
           entry.lastReplyTranslation = reply?.translation ?? null
         }
+        if (needsStage) {
+          entry.stageActors = this.summary(loaded.chat).stageActors
+          entry.stageBackground = loaded.chat.meta.settings?.presentation?.background ?? null
+        }
         entry.diagnostic = loaded.chat.meta.extensions?.diagnostic === true
         changed = true
       }
@@ -197,7 +207,10 @@ export class ChatStore {
       if (changed) await writeJson(this.manifest, index)
       return index.entries.map((entry) => {
         const result = copy(entry)
-        if (!includeBackground) delete result.stageBackground
+        if (!includeBackground) {
+          delete result.stageBackground
+          delete result.stageActors
+        }
         delete result.stageSubtitle
         delete result.reminderIds
         return result

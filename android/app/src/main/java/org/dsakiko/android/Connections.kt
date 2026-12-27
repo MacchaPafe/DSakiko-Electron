@@ -19,6 +19,7 @@ private fun JSONObject.savedAddresses(): List<String> {
 
 internal class Connections(context: Context) {
     private val prefs = context.getSharedPreferences("computers", Context.MODE_PRIVATE)
+    val routes = RouteScheduler(context)
     val discovery = Discovery(context)
     @Volatile var gateway: Gateway? = null
         private set
@@ -30,21 +31,21 @@ internal class Connections(context: Context) {
     fun list(): JSONObject {
         val machines = JSONArray()
         for ((key, data) in prefs.all) if (key.startsWith("pc:")) {
-            machines.put(JSONObject(data.toString()).apply { remove("alias") })
+            machines.put(JSONObject(data.toString()).apply { remove("alias"); remove("history") })
         } else if (key.startsWith("kept:")) {
             machines.put(JSONObject(data.toString()).put("retained", true))
         }
         return obj("computers" to machines, "active" to prefs.getString("active", ""))
     }
 
-    @Synchronized fun resume(server: String, fingerprint: String): JSONObject {
-        val current = gateway
-        if (current != null && (server != current.server || fingerprint != current.fingerprint))
-            throw Problem("changed", "已切换电脑。")
-        if (record(server)?.optString("fingerprint") != fingerprint || pending != null)
-            throw Problem("changed", "配对信息已变化。")
-        return connect(server)
+    fun warm(token: Long) {
+        val current = gateway ?: return
+        val data = record(current.server) ?: return
+        routes.warm(token, data, data.savedAddresses(), current)
     }
+
+    fun resume(server: String, fingerprint: String): JSONObject =
+        connect(server, expected = fingerprint)
 
     private fun record(server: String) = prefs.getString("pc:$server", null)?.let(::JSONObject)
 
@@ -53,7 +54,7 @@ internal class Connections(context: Context) {
         prefs.contains(retained(server, pin))
     fun discard(server: String, pin: String) { prefs.edit().remove(retained(server, pin)).commit() }
 
-    private fun activate(peer: Gateway, id: String, fallbackName: String): JSONObject {
+    private fun activate(peer: Gateway, id: String, fallbackName: String, hint: RouteHint? = null): JSONObject {
         check(!closed)
         val name = peer.computer.ifBlank { fallbackName }
         val saved = obj("serverId" to peer.server, "fingerprint" to peer.fingerprint,
@@ -61,6 +62,11 @@ internal class Connections(context: Context) {
         val old = record(peer.server)
         val previous = old?.takeIf { it.optString("fingerprint") == peer.fingerprint }
         saved.put("addresses", JSONArray(recentAddresses(peer.origin, previous?.savedAddresses().orEmpty())))
+        val history = JSONObject()
+        val known = previous?.optJSONObject("history")
+        for (origin in saved.savedAddresses()) known?.optJSONObject(origin)?.let { history.put(origin, it) }
+        if (hint != null) history.put(peer.origin, obj("type" to hint.environment, "time" to hint.success, "ms" to hint.latency))
+        saved.put("history", history)
         val reuse = prefs.contains(retained(peer.server, peer.fingerprint))
         val obsolete = pendingRecord()?.optString("alias")
         check(prefs.edit().putString("pc:${peer.server}", saved.toString())
@@ -84,6 +90,7 @@ internal class Connections(context: Context) {
 
     // 把待批准身份写在本机，丢失回包或进程重启可用同一密钥继续。邀请本身不落盘。
     @Synchronized fun pair(input: JSONObject): JSONObject {
+        routes.invalidate()
         val server = UUID.fromString(input.getString("serverId")).toString()
         val fingerprint = input.getString("fingerprint")
         val origin = checkedOrigin(input.getString("endpoint"))
@@ -140,6 +147,7 @@ internal class Connections(context: Context) {
     }
 
     @Synchronized fun requestNearby(input: JSONObject): JSONObject {
+        routes.invalidate()
         val origin = checkedOrigin(input.getString("origin"))
         val pin = candidates[origin]
         if (pin == null || pin != input.getString("pin"))
@@ -198,6 +206,7 @@ internal class Connections(context: Context) {
     }
 
     @Synchronized fun poll(): JSONObject {
+        routes.invalidate()
         val draft = pendingRecord() ?: throw Problem("empty", "请重新扫码。")
         if (draft.getLong("expiresAt") <= System.currentTimeMillis()) {
             cancel()
@@ -224,49 +233,47 @@ internal class Connections(context: Context) {
     private fun savedGateway(data: JSONObject, address: String) = Gateway(address, data.getString("serverId"),
         data.getString("fingerprint"), data.getString("alias"))
 
-    @Synchronized fun connect(server: String, override: String = ""): JSONObject {
+    fun connect(server: String, override: String = "", expected: String? = null): JSONObject {
         val data = record(server) ?: throw Problem("missing", "请先配对这台电脑。")
         val device = data.getString("deviceId")
-        val first = override.ifEmpty { data.getString("origin") }
-        var mismatch = false
-        fun tryAddress(address: String): JSONObject? {
-            val peer = savedGateway(data, address)
-            try {
-                peer.login(device)
-                val name = data.optString("name").let { if (it == data.getString("origin").substringAfter("://")) address.substringAfter("://") else it }
-                return activate(peer, device, name)
-            } catch (problem: Problem) {
-                // 仅已核验公钥的电脑明确拒绝已配对身份时移除登录凭据。
-                if (problem.code == "unauthorized") forget(server)
-                throw problem
-            } catch (error: IOException) {
-                if (address == first && error is SSLException) mismatch = true
-                return null
-            } finally { if (peer !== gateway) peer.close() }
+        val pin = data.getString("fingerprint")
+        fun verify() {
+            val current = gateway
+            val saved = record(server)
+            if (closed || saved?.optString("deviceId") != device || saved.optString("fingerprint") != pin ||
+                (expected != null && (pending != null || pin != expected ||
+                    (current != null && (current.server != server || current.fingerprint != pin)))))
+                throw Problem("changed", "配对信息已变化。")
         }
-        val known = if (override.isEmpty()) data.savedAddresses() else listOf(first)
-        for (address in known) tryAddress(address)?.let { return it }
-        if (override.isEmpty()) {
-            for (address in discovery.search().keys.filter { it !in known }.take(5)) {
-                tryAddress(address)?.let { return it }
+        verify()
+        val addresses = if (override.isEmpty()) data.savedAddresses() else listOf(checkedOrigin(override))
+        return routes.connect(data, addresses, expected != null, override.isNotEmpty(), { peer, hint ->
+            verify()
+            val name = data.optString("name").let {
+                if (it == data.getString("origin").substringAfter("://")) peer.origin.substringAfter("://") else it
             }
-        }
-        if (mismatch) throw Problem("identity", "无法验证这台电脑的身份，请检查地址或重新搜索。")
-        throw Problem("offline", "暂时找不到电脑。请检查局域网和手机客户端开关。")
+            activate(peer, device, name, hint)
+        }, {
+            verify()
+            forget(server)
+        })
     }
 
-    @Synchronized fun disconnect() {
+    fun disconnect() {
+        routes.forgetActive()
         prefs.edit().remove("active").commit()
         gateway?.close()
         gateway = null
         deviceId = ""
     }
 
-    @Synchronized fun forget(server: String) {
+    fun forget(server: String) {
+        routes.invalidate()
         val saved = record(server) ?: return
         if (prefs.getString("active", null) == server) disconnect()
         Identity.remove(saved.getString("alias"))
         val pin = saved.getString("fingerprint")
+        saved.remove("history")
         saved.remove("alias")
         saved.remove("deviceId")
         prefs.edit().remove("pc:$server").putString(retained(server, pin), saved.toString()).commit()
@@ -274,6 +281,7 @@ internal class Connections(context: Context) {
 
     fun close() {
         closed = true
+        routes.close()
         gateway?.close()
         pending?.close()
     }

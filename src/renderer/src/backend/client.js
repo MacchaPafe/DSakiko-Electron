@@ -133,19 +133,22 @@ function commandWindow() {
 /**
  * 构建 Electron/WebUI 共用的业务客户端；没有 React 或 Electron 依赖。
  * 普通方法直接 await client.conversations.createTurn(...)；取消等待不会撤销已受理命令。
- * @param {(BackendConnection | {transport:import('./transport.js').BackendTransport}) & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, clientId?: string, randomId?: () => string, onTransportError?: (error: unknown) => void }} options 可信 bootstrap 或 WebUI 登录结果。
+ * @param {(BackendConnection | {transport:import('./transport.js').BackendTransport}) & { fetch?: typeof fetch, WebSocket?: typeof WebSocket, clientId?: string, eventInstance?: number | 'page', randomId?: () => string, onTransportError?: (error: unknown) => void }} options 可信 bootstrap 或 WebUI 登录结果。
  * @returns {BackendClient} 分模块 Promise 方法、快照订阅及 close；call 可显式传入重试 requestId/signal。
  */
 export function createBackendClient(options) {
   const {
     transport = createHttpTransport(options),
     clientId = randomUuid(),
+    eventInstance,
     onTransportError,
     randomId = () => randomUuid()
   } = options
   /** @type {Map<string, ClientSubscription>} */
   const subscriptions = new Map()
   const sessionId = randomUuid()
+  let attempt = 0
+  let replaced = false
   let commands = commandWindow()
   const connectionListeners = new Set()
   let socket = null
@@ -244,11 +247,22 @@ export function createBackendClient(options) {
     if (entry.historyDeltas) message.updates = 'turns-v1'
     return message
   }
+  function stopReplaced() {
+    if (closed || replaced) return
+    replaced = true
+    clearTimeout(retryTimer)
+    retryTimer = null
+    connectionChanged({
+      connected: false,
+      problem: { code: 'connection_replaced', message: '连接已由新窗口接管。', retryable: false }
+    })
+  }
   /** 只重连快照订阅，不重放已经发送的业务命令。 */
   function retry(error) {
-    if (closed || !subscriptions.size || retryTimer) return
+    if (error?.code === 'connection_replaced') return stopReplaced()
+    if (closed || replaced || !subscriptions.size || retryTimer) return
     // 访问令牌失效可以重做握手。设备已从服务器移除时，继续请求挑战无法恢复连接。
-    if (error?.requiresPairing) {
+    if (error?.requiresPairing || error?.pauseRetry) {
       connectionChanged({ connected: false, problem: error.problem })
       return
     }
@@ -260,7 +274,10 @@ export function createBackendClient(options) {
         retryable: true
       }
     })
-    const delay = Math.min(10000, 250 * 2 ** reconnectAttempt)
+    if (transport.paused?.()) return
+    // Android 在原生端逐地址等待，前端只把恢复请求交回去，避免再加一轮指数退避。
+    const managed = transport.managesRetry && (!error || error.code === 'offline')
+    const delay = managed ? 0 : Math.min(10000, 250 * 2 ** reconnectAttempt)
     reconnectAttempt += 1
     retryTimer = setTimeout(() => {
       retryTimer = null
@@ -269,14 +286,28 @@ export function createBackendClient(options) {
   }
   /** 并发订阅共享握手；每次重连都重新申请一次性票据。 */
   async function connect() {
-    if (closed || !subscriptions.size || socket?.readyState === 1) return
+    if (
+      closed ||
+      replaced ||
+      !subscriptions.size ||
+      (socket && socket.readyState <= 1) ||
+      transport.paused?.()
+    )
+      return
     if (connecting) return connecting
     connecting = (async () => {
       const previous = commands
-      const ticket = await post('/api/v1/events-ticket', previous.id ? previous.envelope() : {})
+      const body = previous.id ? previous.envelope() : {}
+      // 在任何异步选址、登录及取票前编号。事件顺序和写命令的 ACK 窗口完全独立。
+      if (eventInstance !== undefined) {
+        const identity =
+          eventInstance === 'page' ? { page: sessionId } : { instance: eventInstance }
+        body.event = { ...identity, attempt: ++attempt }
+      }
+      const ticket = await post('/api/v1/events-ticket', body)
       // 仅为将来的操作换窗口。旧编号继续失效，未知结果的写入不能自动重发。
       if (ticket.commandSessionExpired && commands === previous) commands = commandWindow()
-      if (closed || !subscriptions.size) return
+      if (closed || !subscriptions.size || transport.paused?.()) return
       const current = transport.openEvents(ticket.url)
       socket = current
       current.addEventListener('open', () => {
@@ -354,10 +385,11 @@ export function createBackendClient(options) {
           /* 订阅者异常不得中断其他页面的更新。 */
         }
       })
-      current.addEventListener('close', () => {
+      current.addEventListener('close', (event) => {
         if (socket === current) {
           socket = null
-          retry()
+          if (event.code === 4009) stopReplaced()
+          else retry()
         }
       })
       current.addEventListener('error', () => current.close())
@@ -444,6 +476,7 @@ export function createBackendClient(options) {
       closed = true
       clearTimeout(retryTimer)
       subscriptions.clear()
+      transport.dispose?.()
       socket?.close()
       connectionListeners.clear()
     }

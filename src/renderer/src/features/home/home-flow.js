@@ -374,6 +374,11 @@ export class HomeFlow {
       target.chatId,
       (snapshot) => {
         if (epoch !== this.epoch) return
+        if (snapshot.local) {
+          if (!this.state.snapshot && snapshot.chat.id === target.chatId)
+            this.update({ snapshot, restoredStage: null })
+          return
+        }
         this.acceptSnapshot(snapshot, true)
       },
       {
@@ -527,10 +532,11 @@ export class HomeFlow {
 
   /** HTTP 可以先于推送返回。相同运行实例只前进，重连建立新基线。 */
   acceptSnapshot(snapshot, fromSubscription = false) {
-    if (!snapshot || snapshot.chat.id !== this.state.target.chatId) return
+    if (!snapshot || snapshot.local || snapshot.chat.id !== this.state.target.chatId) return
     const current = this.state.snapshot
     if (
       current &&
+      !current.local &&
       (snapshot.runtimeId === current.runtimeId
         ? snapshot.revision < current.revision
         : !fromSubscription)
@@ -851,8 +857,44 @@ export class HomeFlow {
     for (const [key, current] of this.inputs) if (current === input) this.saveText(key, input.text)
     if (input === this.input()) this.update({ draft: input.text })
   }
+  queueText() {
+    const host = optionalPlatform()
+    const { snapshot, target } = this.state
+    const input = this.input()
+    if (
+      !host?.computer?.automatic ||
+      host.computer.retained ||
+      input.pending ||
+      input.attachments.items.length ||
+      target.tab !== 'single-character' ||
+      snapshot?.chat.id !== target.chatId ||
+      snapshot?.activeTurnId ||
+      slashCommandQuery(input.text) !== null ||
+      !snapshot?.history?.hash ||
+      snapshot?.participantIssue
+    )
+      return false
+    if (
+      !host.offline.history.queueText(
+        target.chatId,
+        input.text,
+        unescapeSlashMessage(input.text),
+        snapshot.history.hash
+      )
+    )
+      return false
+    this.setDraft('')
+    input.intent = null
+    return true
+  }
+
   /** @param {(chatId: string) => void} [onAccepted] 确认受理后通知舞台。 @param {boolean} [diagnosticCommands] 当前是否使用美元命令。 @returns {Promise<void>} 失败重试复用业务身份，迟到响应仅修改原会话。 */
   send = async (onAccepted, diagnosticCommands = false) => {
+    if (
+      optionalPlatform()?.offline &&
+      (this.state.snapshot?.local || optionalPlatform().computer?.offline)
+    )
+      return
     const target = this.state.target
     const input = this.input(target)
     const draft = input.text

@@ -5,6 +5,7 @@ import { Button } from '../components/ui/button.jsx'
 import { SwitchSetting } from '../features/settings/SwitchSetting.jsx'
 import { formatBytes } from '../features/setup/presentation.js'
 import '../features/settings/settings.css'
+import { clearSamples } from './connectivity.js'
 import { native } from './bridge.js'
 
 const betaKey = 'dsakiko.ui.android.beta'
@@ -73,6 +74,7 @@ export function AndroidUpdates({ webviewVersion }) {
     taps.current = { count, last: now }
     if (count >= 5) {
       localStorage.setItem(developerKey, 'true')
+      void native('traceMode', { enabled: true }).catch(() => {})
       setDeveloper(true)
       show('已开启本机开发者模式。')
     } else if (count >= 3) show('再点 ' + (5 - count) + ' 次开启本机开发者模式。')
@@ -80,6 +82,8 @@ export function AndroidUpdates({ webviewVersion }) {
   }
   function leaveDeveloper() {
     setReport(null)
+    clearSamples()
+    void native('traceMode', { enabled: false }).catch(() => {})
     localStorage.removeItem(developerKey)
     setDeveloper(false)
     taps.current.count = 0

@@ -7,6 +7,78 @@ import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 import { startHttpServer } from '../../src/server/http-server.js'
 import { launchRenderer, root } from './electron.js'
 
+async function checkTouchRow(locator) {
+  const buttons = await locator.evaluateAll((nodes) =>
+    nodes.map((node) => [node.offsetTop, node.offsetWidth, node.offsetHeight])
+  )
+  expect(buttons).toHaveLength(4)
+  expect(new Set(buttons.map(([y]) => y)).size).toBe(1)
+  expect(buttons.every(([, w, h]) => w >= 44 && h >= 44)).toBe(true)
+}
+
+async function checkMobileSettings(page, btn, resize, touch, shot) {
+  async function settle() {
+    await page.evaluate(() =>
+      Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation.effect.getTiming().iterations !== Infinity)
+          .map((animation) => animation.finished)
+      )
+    )
+    if (process.env.DSAKIKO_MOBILE_REPORT) {
+      await page.locator('canvas.tap-stars').first().waitFor({ state: 'detached' })
+    }
+  }
+  await btn('资源管理').click()
+  await btn('下载中心').waitFor()
+  await settle()
+  const toolbar = page.locator('.settings-topbar')
+  for (const width of [320, 384, 430]) {
+    await resize(width, 760)
+    await checkTouchRow(toolbar.locator('button'))
+    expect(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+  await resize(320, 720)
+  await shot('resources-small')
+  await btn('下载中心').click()
+  const filters = page.getByRole('group', { name: '任务类别' })
+  await filters.waitFor()
+  await settle()
+  expect(await filters.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await shot('downloads-small')
+  await page.keyboard.press('Escape')
+  await btn('返回设置目录').click()
+  await btn('语音合成').click()
+  const steps = page.getByRole('group', { name: '语音采样步数' })
+  await steps.waitFor()
+  await settle()
+  await checkTouchRow(steps.getByRole('button'))
+  await shot('speech-small')
+  const speed = page.getByRole('slider', { name: '回复语速' })
+  const originalSpeed = await speed.getAttribute('aria-valuenow')
+  const track = page.locator('.settings-speech-slider-row .ui-slider').first()
+  const box = await track.boundingBox()
+  expect(box.height).toBeGreaterThanOrEqual(44)
+  const y = box.y + 22
+  await touch('touchStart', [box.x + box.width * 0.2, y])
+  await touch('touchMove', [box.x + box.width * 0.75, y])
+  await touch('touchEnd')
+  await expect.poll(() => speed.getAttribute('aria-valuenow')).toBe('1.2')
+  await btn('恢复默认语速').click()
+  await expect.poll(() => speed.getAttribute('aria-valuenow')).toBe(originalSpeed)
+  // 从轨道上纵向滚动时，浏览器接管触摸，语速预览应复原。
+  const x = box.x + box.width * 0.8
+  await touch('touchStart', [x, box.y + 22])
+  await touch('touchMove', [x, box.y - 15])
+  await touch('touchMove', [x, box.y - 66])
+  await touch('touchEnd')
+  await expect
+    .poll(() => page.locator('.settings-content').evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0)
+  await expect.poll(() => speed.getAttribute('aria-valuenow')).toBe(originalSpeed)
+}
+
 test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')))(
   '3B 网页配对、三档记录、草稿、设置及宽屏恢复',
   async () => {
@@ -55,6 +127,8 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       })
       const catalog = backend.setup.getCatalog.bind(backend.setup)
       backend.setup.getCatalog = (options) => catalog({ ...options, refresh: false })
+      const features = backend.setup.getFeatureState.bind(backend.setup)
+      backend.setup.getFeatureState = async () => ({ ...(await features()), gsvReady: true })
       await backend.onboarding.begin({ path: 'quick' })
       await backend.onboarding.finish()
       const role = await backend.characters.get('sakiko')
@@ -161,9 +235,12 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
       await resize(320, 640)
       await btn('节能').click()
       await expect.poll(() => btn('节能').getAttribute('aria-pressed')).toBe('true')
+      await checkTouchRow(page.getByRole('group', { name: '帧率上限' }).getByRole('button'))
       await shot('quality-small')
       await btn('均衡').click()
       await expect.poll(() => btn('均衡').getAttribute('aria-pressed')).toBe('true')
+      await btn('返回设置目录').click()
+      await checkMobileSettings(page, btn, resize, touch, shot)
       await resize(390, 844)
       await btn('返回设置目录').click()
       await btn('应用').click()
@@ -410,7 +487,16 @@ test.skipIf(!existsSync(join(root, 'resources/builtin-characters/manifest.json')
         content: '.mobile-story-body .story-words { font-size: 36px !important; }'
       })
       await resize(640, 320)
-      expect(await words.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+      // CDP 完成视口设置时，旋转后的布局和逐字台词可能还没绘制到页面。
+      await expect
+        .poll(() =>
+          words.evaluate((el) => ({
+            width: window.innerWidth,
+            height: window.innerHeight,
+            scrollable: el.scrollHeight > el.clientHeight
+          }))
+        )
+        .toEqual({ width: 640, height: 320, scrollable: true })
       await words.evaluate((el) => {
         el.scrollTop = el.scrollHeight
       })

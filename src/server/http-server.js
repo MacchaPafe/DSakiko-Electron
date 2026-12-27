@@ -1,11 +1,12 @@
 import { inspectModelFolder } from '../backend/live2d-import/interface.js'
 import { openDeviceService } from './device-service.js'
+import { EventConnections } from './event-connections.js'
 import { CommandSessions } from './command-sessions.js'
 import { DRAFT_TTL, ResourceImports } from '../backend/resources/imports.js'
 import { readUpload } from './upload.js'
 import { Buffer } from 'node:buffer'
 import { URL } from 'node:url'
-import { setInterval, clearInterval } from 'node:timers'
+import { setInterval, clearInterval, setTimeout, clearTimeout } from 'node:timers'
 import { loggedOperation } from '../backend/core/operation-log.js'
 import http from 'node:http'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -25,7 +26,7 @@ const previewContentTypes = {
   '.webp': 'image/webp'
 }
 
-/** @typedef {{session: {deviceId:string,expiresAt:number}|null, expiresAt: number, origin: string | null}} EventTicket 一次性 WebSocket 握手票据，绑定获取时的页面来源。 */
+/** @typedef {{session: {deviceId:string,expiresAt:number}|null, order?:import('./event-connections.js').EventOrder, expiresAt: number, origin: string | null}} EventTicket 一次性 WebSocket 握手票据，绑定获取时的页面来源。 */
 /** @typedef {{deviceId:string|null, serviceUrl:string, owner: string, asset: import('../shared/contracts/common.js').AssetRef, expiresAt: number}} AssetGrant 仅允许读取一个资源的短期凭证。 */
 /** @typedef {{dispose?: () => void}} ServerSubscription 先占位，再异步取得后端取消能力，防止订阅中途断线漏释放。 */
 
@@ -73,6 +74,7 @@ export async function startHttpServer(
     token = randomBytes(32).toString('base64url')
   } = {}
 ) {
+  const events = new EventConnections(now)
   const commands = new CommandSessions()
   const imports = backend.imports ?? new ResourceImports(backend.assets)
   /** @type {Map<string, EventTicket>} */
@@ -111,6 +113,7 @@ export async function startHttpServer(
     return !closing && (!session || devices.authority.valid(session))
   }
   function revoke(deviceId) {
+    events.revoke(deviceId)
     commands.revoke(deviceId)
     for (const client of ws.clients) if (client.session?.deviceId === deviceId) client.terminate()
     for (const [key, value] of tickets)
@@ -564,14 +567,17 @@ export async function startHttpServer(
       if (url.pathname === '/api/v1/events-ticket') {
         // 断线后借订阅握手核对写入窗口，避免页面已恢复却要等下一次用户操作才发现窗口失效。
         let commandSessionExpired = false
+        let order
         if (request.headers['content-type']?.startsWith('application/json')) {
           const { command } = await body(request, false, 4096)
           requireValue(active(session), 'unauthorized')
+          order = events.order(session, command?.event)
           if (command?.commandSession) commandSessionExpired = !commands.acknowledge(scope, command)
         }
         const ticket = randomBytes(24).toString('base64url')
         tickets.set(ticket, {
           session,
+          order,
           expiresAt: Date.now() + 15000,
           origin: eventOrigin(request)
         })
@@ -674,20 +680,49 @@ export async function startHttpServer(
         'unauthorized'
       )
       tickets.delete(ticket)
+      // 签发票据后可能已有更新连接完成握手，拒绝迟到升级，不影响当前连接。
+      events.check(entry.order)
       ws.handleUpgrade(request, socket, head, (client) => {
         client.session = entry.session
-        ws.emit('connection', client)
+        ws.emit('connection', client, entry.order)
       })
-    } catch {
+    } catch (error) {
+      if (error.problem?.code === 'connection_replaced')
+        return socket.end('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n')
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       socket.destroy()
     }
   }
-  ws.on('connection', (client) => {
+  ws.on('connection', (client, order) => {
     /** @type {Map<string, ServerSubscription>} */
     const subscriptions = new Map()
+    let retired = false
+    let forcedClose
+    client.lastReceivedAt = now()
+    client.lastSentAt = null
+    function retire() {
+      if (retired) return
+      retired = true
+      for (const item of subscriptions.values()) {
+        try {
+          item.dispose?.()
+        } catch (error) {
+          // 单个观察者异常不能阻塞其余退订或破坏新连接的安装。
+          problem(error)
+        }
+      }
+      subscriptions.clear()
+    }
+    function replace() {
+      // 失联的旧端可能收不到关闭帧。立即退订，只给关闭握手留短暂的发送时间。
+      retire()
+      client.close(4009, 'connection_replaced')
+      forcedClose = setTimeout(() => client.terminate(), 1000)
+      forcedClose.unref()
+    }
+    const release = events.accept(order, replace)
     function deliver(value) {
-      if (client.readyState !== 1) return
+      if (retired || client.readyState !== 1) return
       if (!active(client.session)) return client.terminate()
       // 慢客户端断开后重取完整快照；不无限积压事件，也不让客户端背压阻塞业务。
       if (client.bufferedAmount > 2 * 1024 * 1024) {
@@ -695,13 +730,20 @@ export async function startHttpServer(
         return
       }
       client.send(JSON.stringify(value))
+      client.lastSentAt = now()
     }
     client.on('message', async (raw) => {
+      if (retired) return
       if (!active(client.session)) return client.terminate()
       let id, registration
       try {
         const command = JSON.parse(raw.toString())
         requireValue(typeof command.id === 'string' && command.id.length <= 100)
+        client.lastReceivedAt = now()
+        if (command.kind === 'probe') {
+          deliver({ kind: 'probe-ack', id: command.id })
+          return
+        }
         if (command.kind === 'unsubscribe') {
           const previous = subscriptions.get(command.id)
           subscriptions.delete(command.id)
@@ -738,7 +780,11 @@ export async function startHttpServer(
         else if (command.topic === 'characters')
           dispose = backend.characters.observeChanges(listener)
         else if (command.topic === 'performance')
-          dispose = await backend.performance.observe(command.key, listener)
+          dispose = await backend.performance.observe(
+            command.key,
+            listener,
+            client.session?.capabilities?.includes('guide-window')
+          )
         else if (command.topic === 'connections')
           dispose = backend.settings.observeConnections(listener)
         else if (command.topic === 'settings') dispose = await backend.settings.observe(listener)
@@ -780,8 +826,9 @@ export async function startHttpServer(
     })
     client.on('error', () => {})
     client.on('close', () => {
-      for (const item of subscriptions.values()) item.dispose?.()
-      subscriptions.clear()
+      clearTimeout(forcedClose)
+      release?.()
+      retire()
     })
   })
   async function listen(listener, listenPort) {
@@ -822,6 +869,7 @@ export async function startHttpServer(
   }
   const cleanup = setInterval(() => {
     devices?.authority?.sweep()
+    events.sweep()
     for (const client of ws.clients) if (!active(client.session)) client.terminate()
     for (const [key, value] of drafts) if (value.expiresAt <= Date.now()) drafts.delete(key)
     commands.sweep()

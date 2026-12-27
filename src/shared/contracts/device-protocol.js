@@ -9,7 +9,12 @@ export const deviceProtocol = Object.freeze({
     'story-mode',
     'offline-stage',
     'offline-history',
-    'submission-receipt'
+    'submission-receipt',
+    'stage-directory',
+    'conditional-text',
+    'event-probe',
+    'guide-window',
+    'event-takeover'
   ])
 })
 

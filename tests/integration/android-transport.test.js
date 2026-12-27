@@ -105,3 +105,115 @@ test('离线冷启动与切回新版电脑均使用本轮认证能力，不沿�
   await expect(transport.request('/api/v1/events-ticket')).rejects.toThrow('连接电脑后可用')
   expect(messages.map((m) => m.op)).toEqual(['resume', 'request', 'resume', 'request'])
 })
+
+test('首个快照迟到只探测一次，锁屏时撤销所有计时，回前台合并检查', async () => {
+  vi.useFakeTimers()
+  try {
+    const { bridge, messages } = fixture(() => ({ value: true }))
+    const transport = androidTransport('pc', vi.fn(), {
+      capabilities: new Set(['event-probe']),
+      automatic: true
+    })
+    const socket = transport.openEvents('wss://local.test')
+    const push = (type, data) =>
+      bridge.onmessage({ data: JSON.stringify({ socket: socket.socket, type, data }) })
+    const probes = () =>
+      messages.filter((m) => m.op === 'send' && JSON.parse(m.text).kind === 'probe')
+    push('open')
+    for (const id of ['1', '2', '3']) socket.send(JSON.stringify({ kind: 'subscribe', id }))
+    push('message', JSON.stringify({ id: '1', kind: 'snapshot' }))
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(probes()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(probes()).toHaveLength(1)
+    window.dsVisible = false
+    window.dispatchEvent(new Event('android-visibility'))
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(probes()).toHaveLength(1)
+    expect(socket.readyState).toBe(1)
+    window.dsVisible = true
+    window.dispatchEvent(new Event('android-visibility'))
+    window.dispatchEvent(new Event('android-network'))
+    expect(probes()).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(socket.readyState).toBe(3)
+    transport.dispose()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('事件代数按本轮协商发送，旧电脑仅收到原命令回执，关闭码可传回页面', async () => {
+  const { bridge, messages } = fixture(({ op }) =>
+    op === 'request' ? { value: { ok: true, data: '{"value":{}}' } } : { value: true }
+  )
+  const computer = { automatic: true, capabilities: new Set() }
+  const transport = androidTransport('pc', vi.fn(), computer)
+  const body = { commandSession: 'receipt', event: { instance: 4, attempt: 7 } }
+  await transport.request('/api/v1/events-ticket', { body })
+  expect(JSON.parse(messages.at(-1).body)).toEqual({ commandSession: 'receipt' })
+  computer.capabilities.add('event-takeover')
+  await transport.request('/api/v1/events-ticket', { body })
+  expect(JSON.parse(messages.at(-1).body)).toEqual(body)
+  const socket = transport.openEvents('wss://local.test')
+  const closed = vi.fn()
+  socket.addEventListener('close', closed)
+  bridge.onmessage({ data: JSON.stringify({ socket: socket.socket, type: 'close', code: 4009 }) })
+  expect(closed.mock.calls[0][0].code).toBe(4009)
+  transport.dispose()
+})
+
+test('网络切换时原通道和预探测同时检查，收到原连接应答后撤回预探测', async () => {
+  const { bridge, messages } = fixture(() => ({ value: true }))
+  const transport = androidTransport('pc', vi.fn(), {
+    capabilities: new Set(['event-probe']),
+    automatic: true
+  })
+  expect(transport.managesRetry).toBe(true)
+  const socket = transport.openEvents('wss://local.test')
+  const push = (type, data) =>
+    bridge.onmessage({ data: JSON.stringify({ socket: socket.socket, type, data }) })
+  push('open')
+  window.dispatchEvent(new Event('android-network'))
+  const probe = JSON.parse(messages.find((m) => m.op === 'send').text)
+  expect(messages.filter((m) => m.op === 'warm')).toHaveLength(1)
+  push('message', JSON.stringify({ kind: 'probe-ack', id: probe.id }))
+  expect(messages.filter((m) => m.op === 'routeHealthy')).toHaveLength(1)
+  expect(messages.some((m) => ['resume', 'connect'].includes(m.op))).toBe(false)
+  expect(socket.readyState).toBe(1)
+  socket.close()
+  transport.dispose()
+})
+
+test.each(['静默', '有数据', '锁屏'])('换网瞬间应答，稳定后只复查一次 · %s', async (mode) => {
+  vi.useFakeTimers()
+  try {
+    const { bridge, messages } = fixture(() => ({ value: true }))
+    const transport = androidTransport('pc', vi.fn(), {
+      capabilities: new Set(['event-probe']),
+      automatic: true
+    })
+    const socket = transport.openEvents('wss://local.test')
+    const push = (type, data) =>
+      bridge.onmessage({ data: JSON.stringify({ socket: socket.socket, type, data }) })
+    const sent = () => messages.filter((item) => item.op === 'send')
+    push('open')
+    window.dispatchEvent(new Event('android-network'))
+    const first = JSON.parse(sent()[0].text)
+    push('message', JSON.stringify({ kind: 'probe-ack', id: first.id }))
+    await vi.advanceTimersByTimeAsync(1500)
+    if (mode === '有数据') push('message', JSON.stringify({ kind: 'snapshot', id: 'x' }))
+    if (mode === '锁屏') {
+      window.dsVisible = false
+      window.dispatchEvent(new Event('android-visibility'))
+    }
+    await vi.advanceTimersByTimeAsync(500)
+    expect(sent()).toHaveLength(mode === '静默' ? 2 : 1)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(socket.readyState).toBe(mode === '静默' ? 3 : 1)
+    socket.close()
+    transport.dispose()
+  } finally {
+    vi.useRealTimers()
+  }
+})

@@ -3,6 +3,7 @@ import { Choice } from '../../components/ui/Choice.jsx'
 import { useSettingDraft } from './use-setting-draft.js'
 import { useSaveAction } from '../../components/ui/use-save-action.js'
 import { RotateCcw } from 'lucide-react'
+import { useState } from 'react'
 import { Button } from '../../components/ui/button.jsx'
 import { Slider } from '../../components/ui/slider.jsx'
 import { SwitchSetting } from './SwitchSetting.jsx'
@@ -54,10 +55,17 @@ function SpeechSliderCard({
   resetting,
   problem,
   onChange,
+  onCancel,
   onCommit,
   onReset
 }) {
   const isDefault = Math.abs(value - defaultValue) < 0.001
+  const [dragId, setDragId] = useState(0)
+  function cancelDrag() {
+    // 纵向滚动由浏览器接管时没有 pointerup。丢弃预览，并清除 Radix 缓存的轨道位置。
+    onCancel()
+    setDragId((id) => id + 1)
+  }
   return (
     <article className="settings-card settings-speech-card">
       <div className="settings-speech-header">
@@ -83,6 +91,8 @@ function SpeechSliderCard({
       </div>
       <div className="settings-speech-slider-row">
         <Slider
+          key={dragId}
+          onPointerCancel={cancelDrag}
           min={min}
           max={max}
           step={step}
@@ -123,6 +133,7 @@ function SpeedSetting({ title, description, value, defaultValue, resetLabel, onS
       resetting={speed.resetting}
       problem={speed.problem}
       onChange={speed.change}
+      onCancel={speed.cancel}
       onCommit={(next) => void speed.commit(next)}
       onReset={() => void speed.commit(defaultValue, true)}
     />
@@ -134,7 +145,7 @@ function SpeechChoice({ title, hint, options, value, onSelect }) {
 
   return (
     <article className="settings-card settings-switch-card">
-      <div className="settings-switch-row">
+      <div className="settings-switch-row settings-speech-choice">
         <div className="settings-switch-copy">
           <h4>{title}</h4>
           <p>{hint}</p>
@@ -244,6 +255,7 @@ export function SpeechSettings({ settings, client, flow, appleSilicon }) {
             resetting={pause.resetting}
             problem={pause.problem}
             onChange={pause.change}
+            onCancel={pause.cancel}
             onCommit={(next) => void pause.commit(next)}
             onReset={() => void pause.commit(defaultPauseSeconds, true)}
           />

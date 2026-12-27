@@ -41,9 +41,12 @@
   }
 }
 
-/* 表单内分段选择均分可用空间，标题栏中的导航保持紧凑。 */
+/* 行内选择按文字宽度排布，通栏时各按钮平分剩余空间。窄容器仍允许折行。 */
+.segmented-tabs.settings-segment {
+  max-width: 100%;
+}
 .segmented-tabs.settings-segment > button {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: normal;

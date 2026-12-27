@@ -1,4 +1,5 @@
 import { createLifecycle } from '../host/lifecycle.js'
+import { traceConnection } from './connectivity.js'
 import { native } from './bridge.js'
 
 let visible = true
@@ -7,7 +8,11 @@ const observers = new Set()
 
 /** @param {object} event 原生宿主推送的窗口或生命周期状态。 @returns {void} */
 export function updateWindow(event) {
-  if (event.networkAvailable) window.dispatchEvent(new Event('android-network'))
+  if (typeof event.networkAvailable === 'boolean') {
+    traceConnection('系统网络', event.networkAvailable ? '可用' : '不可用', 0)
+    window.dsNetwork = event.networkAvailable
+    window.dispatchEvent(new Event('android-network'))
+  }
   if (event.found) window.dispatchEvent(new CustomEvent('android-found', { detail: event }))
   if (event.insets) {
     const root = document.documentElement
@@ -26,6 +31,8 @@ export function updateWindow(event) {
   }
   if (typeof event.visible === 'boolean' && visible !== event.visible) {
     visible = event.visible
+    window.dsVisible = visible
+    window.dispatchEvent(new Event('android-visibility'))
     for (const observe of observers) observe(visible)
   }
 }
@@ -93,11 +100,21 @@ export const replyAlerts = {
 /** @param {object} computer 已选择的电脑。 @param {Function} retry 只提前重建订阅。 @returns {Function} 连接销毁时取消监听。 */
 export function watchReconnect(computer, retry) {
   function wake() {
-    if (computer.offline && computer.automatic && !computer.retained && !document.hidden) retry()
+    if (
+      computer.offline &&
+      computer.automatic &&
+      !computer.retained &&
+      !document.hidden &&
+      window.dsVisible !== false &&
+      window.dsNetwork !== false
+    )
+      retry()
   }
+  window.addEventListener('android-visibility', wake)
   window.addEventListener('android-network', wake)
   document.addEventListener('visibilitychange', wake)
   return () => {
+    window.removeEventListener('android-visibility', wake)
     window.removeEventListener('android-network', wake)
     document.removeEventListener('visibilitychange', wake)
   }

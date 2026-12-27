@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, MoreHorizontal } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
+import { useMobileLayout } from '../../mobile/layout.js'
 import { formatBytes } from '../setup/presentation.js'
 
 import { VersionRemoval } from './VersionRemoval.jsx'
@@ -145,6 +146,13 @@ function ResourceCard({
   const versionMenu = option.id.startsWith('gsv.') && option.installed && menuContainer
   const voiceMenu = isVoice && option.installed && menuContainer && !confirm && !uninstall
   const showMoreMenu = voiceMenu || showRuntimeUninstallMenu || showVoiceCleanupMenu || versionMenu
+  const mobile = useMobileLayout()
+  const installed = option.ready && (
+    <span className="settings-installed-badge">
+      <Check size={12} aria-hidden="true" />
+      已安装
+    </span>
+  )
   return (
     <article
       className="settings-card"
@@ -157,6 +165,7 @@ function ResourceCard({
           {avatar && <img src={avatar} alt="" width="38" height="38" />}
           <div>
             <h4>{option.id === 'asr' ? '语音转文字' : option.name}</h4>
+            {mobile && installed}
             {details && <p>{details}</p>}
             {option.id === 'gsv' && (
               <SpeechRuntimeHint client={client} initialWaiting={option.waiting} />
@@ -169,10 +178,7 @@ function ResourceCard({
           )}
           {option.ready && (
             <>
-              <span className="settings-installed-badge">
-                <Check size={12} aria-hidden="true" />
-                已安装
-              </span>
+              {!mobile && installed}
               {canManageCharacterVoice && (
                 <Button
                   type="button"

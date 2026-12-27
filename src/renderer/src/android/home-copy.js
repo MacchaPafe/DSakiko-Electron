@@ -1,3 +1,4 @@
+import { API_METHODS } from '../../../shared/contracts/api.js'
 /** @typedef {import('./phone-history.js').ChatCopy} ChatCopy */
 /** @typedef {{offline:boolean, automatic:boolean, retained:boolean, reconnect:Function}} PhoneConnection 本机可读与远端已认证分开判断。 */
 
@@ -28,17 +29,32 @@ function fallback(index, id) {
 function localScene(index, chat, source = chat.stage) {
   const slots = chat.characterIds.map((id) => {
     const slot = source?.slots.find((s) => s.id === id)
-    const saved = slot ? model(index, slot.presentation?.model.id) : fallback(index, id)
+    const official = index.directory?.scenes?.find((s) => s.chatId === chat.id)
+    const actor = official?.actors.find((a) => a.id === id)
+    const role = index.roles.find((r) => r.id === id)
+    const historic = slot?.presentation?.model?.id
+    const current = role?.outfits.find(
+      (o) =>
+        o.formId === (actor?.formId ?? role.defaultFormId) &&
+        (actor?.modelId ? o.id === actor.modelId : o.primary)
+    )
+    const replay = source !== chat.stage && chat.mode === 'scripted-dialogue'
+    const retain = replay && role?.outfits.some((o) => o.presentation.model.id === historic)
+    const wanted = actor && !retain ? current?.presentation?.model?.id : historic
+    const saved = wanted && model(index, wanted)
     return {
       id,
       displayName: index.roles.find((r) => r.id === id)?.name ?? id,
       ...slot,
-      presentation: saved?.presentation ?? null
+      presentation: saved
+        ? ((actor && !retain ? current.presentation : slot?.presentation) ?? saved.presentation)
+        : null,
+      missingModel: !!wanted && !saved
     }
   })
-  const background = index.images.some((i) => i.id === source?.background?.id)
-    ? source.background
-    : null
+  const directory = index.directory?.scenes?.find((s) => s.chatId === chat.id)
+  const ref = source === chat.stage && directory ? { id: directory.background } : source?.background
+  const background = index.images.some((i) => i.id === ref?.id) ? ref : null
   return { slots, background }
 }
 
@@ -147,7 +163,7 @@ export function homeCopy(index, copy) {
     audioProblems: [],
     activeTurnId: null,
     persistence: { state: 'saved' },
-    history: { hash: copy.hash, turns: [] },
+    history: { hash: copy.active || !copy.rows ? undefined : copy.hash, turns: [] },
     admission: { canGenerate: false, canEditHistory: false, reasons: ['offline'] },
     presentation: { sequenceId: 'local:' + copy.id, lines: [] }
   }
@@ -162,17 +178,6 @@ export function installHomeCopy(client, store, connection) {
     const result = chats().find((c) => c.id === id)
     if (!result) throw Error('本机暂无这段记录。')
     return result
-  }
-  function access({ id }) {
-    const image = index().images.find((i) => i.id === id)
-    if (image) return { url: store.localUrl(image.file) }
-    const item = model(index(), id)
-    if (!item) throw Error('本机暂无副本，连接电脑后可加载。')
-    return {
-      url: store.localUrl(item.manifest.entry),
-      manifest: item.manifest,
-      bounds: item.presentation.bounds
-    }
   }
   const reads = {
     onboarding: { getState: () => ({ initialized: true }) },
@@ -197,17 +202,6 @@ export function installHomeCopy(client, store, connection) {
       getPresentation: (id) => ({ presentation: fallback(index(), id)?.presentation ?? null })
     },
     performance: { getLocalStageMotions: (p) => model(index(), p.model.id)?.motions },
-    assets: {
-      access,
-      accessBatch: (items) =>
-        items.map((item) => {
-          try {
-            return { value: access(item.asset ?? item) }
-          } catch (error) {
-            return { problem: { message: error.message } }
-          }
-        })
-    },
     conversations: {
       listChats: () =>
         chats().map(({ id, characterIds, title, mode, revision, rows }) => {
@@ -233,15 +227,65 @@ export function installHomeCopy(client, store, connection) {
   for (const [group, methods] of Object.entries(reads))
     for (const [key, local] of Object.entries(methods)) {
       const remote = client[group][key]
-      if (remote)
-        client[group][key] = async (...args) =>
-          connection.offline ? local(...args) : remote(...args)
+      if (!remote) continue
+      client[group][key] = async (...args) => {
+        if (connection.offline) return local(...args)
+        if (group === 'performance' && key === 'getLocalStageMotions') {
+          const cached = model(index(), args[0]?.model?.id)
+          if (cached?.motions && cached.presentation.mapping?.id === args[0]?.mapping?.id)
+            return cached.motions
+        }
+        if (
+          group === 'conversations' &&
+          key === 'getStagePresentation' &&
+          chats().some((c) => c.id === args[0])
+        ) {
+          const cached = local(...args)
+          if (cached) return cached
+        }
+        try {
+          return await remote(...args)
+        } catch (error) {
+          if (connection.offline || error.code === 'offline') return local(...args)
+          throw error
+        }
+      }
     }
+  // 本机预览可以先于正式订阅出现。此时即便通道已恢复，仍不可修改该会话。
+  const previews = new Map()
+  for (const [name, write] of Object.entries(API_METHODS.conversations)) {
+    const command = client.conversations[name]
+    if (!write || !command) continue
+    client.conversations[name] = async (...args) => {
+      if (previews.has(args[0])) throw Error('正在同步对话，请稍后再试。')
+      return command(...args)
+    }
+  }
   const observe = client.conversations.observe
   client.conversations.observe = (id, listener, options) => {
-    if (connection.offline && chats().some((c) => c.id === id))
-      listener(homeCopy(index(), copy(id)))
-    return observe(id, listener, options)
+    const token = {}
+    let authoritative = false
+    let stopped = false
+    const stop = observe(
+      id,
+      (snapshot) => {
+        if (stopped) return
+        if (previews.get(id) === token) previews.delete(id)
+        authoritative = true
+        listener(snapshot)
+      },
+      options
+    )
+    const cached = chats().find((c) => c.id === id)
+    if (!authoritative && cached && (connection.offline || cached.rows || cached.stage)) {
+      previews.set(id, token)
+      listener(homeCopy(index(), cached))
+    }
+    return () => {
+      if (previews.get(id) === token) previews.delete(id)
+      stopped = true
+      stop?.()
+    }
   }
   const follow = client.performance.observe
   client.performance.observe = (id, listener) => {

@@ -10,6 +10,16 @@ const longDialogueThresholdMs = 7000
 const followUpDelayMs = 3000
 
 /**
+ * 同一演员按动作文件去重，两人接话时还要比较不同模型共用的动作名。
+ * @typedef {object} MotionHistory
+ * @property {Map<string, string>} bySlot 各位置上次排定的动作文件。
+ * @property {string | undefined} lastId 上一句的逻辑动作名。
+ */
+function createMotionHistory() {
+  return { bySlot: new Map(), lastId: undefined }
+}
+
+/**
  * 后端演出计划项记录。
  * @typedef {object} ScheduledGuide
  * @property {string} id 计划项唯一 ID。
@@ -46,7 +56,7 @@ const followUpDelayMs = 3000
  * @property {boolean} closed 序列是否已关闭。
  * @property {ReturnType<typeof setTimeout> | null} timer 驱动下一个计划项结束结算的定时器句柄。
  * @property {Map<string, import('../../shared/contracts/presentation.js').ModelStateSnapshot>} modelStates 各演员位置的模型状态记录。
- * @property {Map<string, string>} lastMotions 各位置最后一次已排定的动作文件，避免自动动作连续重复。
+ * @property {MotionHistory} lastMotions 本序列的动作记录。
  * @property {Map<string, object>} mappings 各演员位置的模型动作与状态映射配置。
  * @property {import('../../shared/contracts/presentation.js').PerformanceSelection} defaultPresentation 空闲时的默认动作与表情选择。
  * @property {'idle' | 'thinking' | 'voice-input'} activity 当前宿主活动，用于动作组自动选择。
@@ -169,7 +179,7 @@ export class Performance {
       closed: false,
       timer: null,
       modelStates: new Map(),
-      lastMotions: new Map(),
+      lastMotions: createMotionHistory(),
       mappings,
       activity: 'idle',
       dialoguePhase: 'inactive',
@@ -585,7 +595,9 @@ export class Performance {
     const resolved = resolvePerformance(catalog, guide.performance, guide.emotion, {
       direction,
       replay,
-      previousMotion: lastMotions?.get(guide.slotId),
+      text: guide.text,
+      previousMotion: lastMotions?.bySlot.get(guide.slotId),
+      previousId: lastMotions?.lastId,
       theatre: slot?.supportsInward !== undefined
     })
     if (target) {
@@ -594,8 +606,11 @@ export class Performance {
       const motion = variants?.[direction] ?? variants?.[''] ?? variants?.C
       if (motion) resolved.motion = { id: guide.performance.motion, ...motion }
     }
-    if (resolved.motion) lastMotions?.set(guide.slotId, resolved.motion.member)
-    else lastMotions?.delete(guide.slotId)
+    if (lastMotions) {
+      lastMotions.lastId = resolved.motion?.id
+      if (resolved.motion) lastMotions.bySlot.set(guide.slotId, resolved.motion.member)
+      else lastMotions.bySlot.delete(guide.slotId)
+    }
     return { ...copy(guide), resolvedPerformance: resolved }
   }
 
@@ -669,7 +684,7 @@ export class Performance {
   /** 复用同一份场景目录解析整场台词和听者待机。 */
   async resolveReplay(scene, guides, timedDialogue) {
     const mappings = await this.mappings(scene, timedDialogue)
-    const lastMotions = new Map()
+    const lastMotions = createMotionHistory()
     const materials = {
       scene,
       guides: guides.map((guide) =>
@@ -713,12 +728,77 @@ export class Performance {
     }
     for (const resolve of record.waiters) resolve(copy(record.finish))
     record.waiters.clear()
+    record.reserved = null
     record.guide = null
     record.listenerPlans = null
     record.playbackScene = null
     if (record.resourceOwner) void this.assets.releaseWhenPossible(record.resourceOwner)
     if (record.playbackSceneOwner) void this.assets.releaseWhenPossible(record.playbackSceneOwner)
     this.publish(sequence, [record.finish])
+  }
+
+  // 在动作历史的副本上预排。场景或前序选择改变时丢弃旧决定，不提前写入演出状态。
+  planAhead(sequence, record, history) {
+    const slot = record.guide.slotId
+    const previous = history.bySlot.get(slot)
+    const lastId = history.lastId
+    const old = record.reserved
+    if (old && old.scene === sequence.scene && old.previous === previous && old.lastId === lastId) {
+      const motion = old.guide.resolvedPerformance?.motion
+      history.lastId = motion?.id
+      if (motion) history.bySlot.set(slot, motion.member)
+      else history.bySlot.delete(slot)
+      return old.guide
+    }
+    const guide = sequence.timedDialogue
+      ? this.planDialogue(sequence.scene, sequence.mappings, record.guide, false, history)
+      : this.resolvedGuide(sequence.scene, sequence.mappings, record.guide, null, false, history)
+    record.reserved = { scene: sequence.scene, previous, lastId, guide }
+    return guide
+  }
+
+  guideWindow(sequence, snapshot) {
+    const current = snapshot.current
+    const turnId = current?.guide.lineRef?.turnId
+    if (
+      !turnId ||
+      current.recurring ||
+      sequence.current !== current.guideId ||
+      this.guides.get(sequence.current)?.playbackScene !== sequence.scene
+    )
+      return []
+    const history = {
+      lastId: sequence.lastMotions.lastId,
+      bySlot: new Map(sequence.lastMotions.bySlot)
+    }
+    const result = []
+    let end = current.durationMs
+    for (const id of sequence.queue.slice(1, 65)) {
+      const next = this.guides.get(id)
+      if (
+        !next?.guide?.ready ||
+        next.guide.lineRef?.turnId !== turnId ||
+        next.finish ||
+        next.recurring ||
+        next.target ||
+        next.earliestStart > this.now() ||
+        next.guide.revealAt > Date.now()
+      )
+        break
+      const guide = this.planAhead(sequence, next, history)
+      const durationMs = this.duration(guide)
+      const startMs = end + (guide.pauseBeforeMs ?? 0)
+      result.push({
+        guideId: id,
+        slotId: guide.slotId,
+        guide: copy(guide),
+        durationMs,
+        startMs,
+        recurring: false
+      })
+      end = startMs + durationMs
+    }
+    return result
   }
 
   /**
@@ -757,24 +837,11 @@ export class Performance {
           sequence.mappings.get(next.guide.slotId)?.version === 'v3'
         )
           sequence.activity = 'idle'
-        next.guide = this.planDialogue(
-          sequence.scene,
-          sequence.mappings,
-          next.guide,
-          false,
-          sequence.lastMotions
-        )
+        next.guide = this.planAhead(sequence, next, sequence.lastMotions)
         next.durationMs = this.duration(next.guide)
         next.playbackScene = sequence.scene
       } else if (sequence.scene.slots.some((slot) => slot.supportsInward !== undefined)) {
-        next.guide = this.resolvedGuide(
-          sequence.scene,
-          sequence.mappings,
-          next.guide,
-          null,
-          false,
-          sequence.lastMotions
-        )
+        next.guide = this.planAhead(sequence, next, sequence.lastMotions)
         next.playbackScene = sequence.scene
         next.listenerPlans = this.defaultPlans(sequence.scene, sequence.mappings)
       }
@@ -892,10 +959,17 @@ export class Performance {
    * @param {(update: import('../../shared/contracts/presentation.js').PerformanceUpdate) => void} listener 接收演出更新的回调函数。
    * @returns {() => void} 取消订阅的函数。
    */
-  observe(sequenceId, listener) {
+  observe(sequenceId, listener, includeWindow = false) {
     const sequence = this.sequence(sequenceId)
     this.advance(sequence)
-    return this.bus.subscribe(sequenceId, listener, {
+    const deliver = includeWindow
+      ? (update) => {
+          const snapshot = update.snapshot
+          const upcoming = this.guideWindow(sequence, snapshot)
+          listener({ ...update, snapshot: { ...snapshot, upcoming } })
+        }
+      : listener
+    return this.bus.subscribe(sequenceId, deliver, {
       snapshot: this.snapshot(sequence),
       finished: [],
       problem: null

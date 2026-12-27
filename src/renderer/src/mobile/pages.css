@@ -82,11 +82,54 @@ html[data-mobile] .settings-sidebar nav button::after {
   margin-left: auto;
   color: var(--muted-foreground);
 }
-html[data-mobile] .settings-topbar,
-html[data-mobile] .role-manager > header {
+html[data-mobile] .settings-topbar {
   padding: 8px;
   gap: 6px;
-  flex-wrap: wrap;
+}
+html[data-mobile] .settings-topbar h2 {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+html[data-mobile] .settings-topbar button svg {
+  width: 19px;
+  height: 19px;
+}
+@media (max-width: 479px) {
+  html[data-mobile] .settings-topbar .settings-topbar-action {
+    position: relative;
+    width: 44px;
+    padding: 0;
+  }
+  html[data-mobile] .settings-action-label {
+    display: none;
+  }
+  html[data-mobile] .settings-download-count {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 17px;
+    padding-inline: 4px;
+    border-radius: 12px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 11px;
+    line-height: 17px;
+  }
+  html[data-mobile] .settings-topbar-action[aria-busy='true'] {
+    color: var(--primary);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    html[data-mobile] .settings-topbar-action[aria-busy='true'] svg {
+      animation: settings-check 1s linear infinite;
+    }
+  }
+}
+@keyframes settings-check {
+  to {
+    transform: rotate(360deg);
+  }
 }
 html[data-mobile] :is(.settings-topbar, .role-manager > header) h2 {
   font-size: 18px;
@@ -123,12 +166,10 @@ html[data-mobile]
     .settings-card-title,
     .settings-form-footer,
     .settings-group-title,
-    .settings-reply-language-row,
     .settings-inline-check,
     .model-reasoning-modes,
     .settings-confirm,
-    .settings-form,
-    .settings-switch-row:has(.settings-segment)
+    .settings-form
   ) {
   flex-wrap: wrap;
   gap: 8px;
@@ -146,17 +187,159 @@ html[data-mobile]
   min-width: 0;
   max-width: 100%;
 }
+html[data-mobile] .settings-content :is(.settings-segment, .settings-mirror-mode-tabs) {
+  --tab-height: 44px;
+  --tab-padding: 6px;
+  --tab-font-size: 14px;
+}
+html[data-mobile] .settings-mirror-mode-tabs > button {
+  min-width: 44px;
+}
+/* 说明和选择控件各占一行，避免短数字只剩文字宽度。单一可用值保留行内展示。 */
+html[data-mobile]
+  .settings-content
+  :is(
+    .settings-reply-language-row,
+    .settings-speech-choice,
+    .quality-choice,
+    .settings-mirror-row
+  ) {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+html[data-mobile]
+  .settings-content
+  :is(.settings-switch-row, .settings-mirror-row)
+  > .settings-segment:not([data-single]) {
+  width: 100%;
+}
+html[data-mobile] .settings-speech-choice .settings-segment > button {
+  flex: 1 1 0;
+  min-width: 44px;
+  padding-inline: 2px;
+}
 html[data-mobile] .settings-content .settings-segment {
   flex-wrap: wrap;
-  --tab-height: 44px;
-  --tab-padding: 7px;
 }
-html[data-mobile] .settings-content .quality-choice {
-  flex-wrap: nowrap;
+html[data-mobile] .settings-speech-choice [data-single] {
+  background: none;
+  padding: 0;
 }
 html[data-mobile] .settings-content .quality-choice .settings-segment {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   --tab-padding: 2px;
   --tab-font-size: 12px;
+}
+/* 让整行指向同一个开关，开关本体仍接收原生指针和键盘事件。 */
+html[data-mobile] .settings-toggle-row {
+  position: relative;
+  min-height: 44px;
+}
+html[data-mobile] .settings-toggle-row .settings-switch-title::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+html[data-mobile] .settings-toggle-row [data-slot='switch'] {
+  position: relative;
+}
+html[data-mobile] .settings-toggle-row:active .settings-switch-title {
+  color: var(--primary);
+}
+html[data-mobile] .search-select-option {
+  min-height: 44px;
+  font-size: 15px;
+}
+html[data-mobile]
+  :is(.settings-layout, .download-center-layout)
+  :is(
+    [data-slot='button'],
+    .field-input,
+    .search-select > input,
+    .settings-drag-handle,
+    .settings-resource-menu [role='menuitem']
+  ) {
+  min-height: 44px;
+}
+html[data-mobile]
+  :is(.settings-layout, .download-center-layout)
+  :is([data-size^='icon'], .settings-drag-handle) {
+  min-width: 44px;
+}
+html[data-mobile] .settings-resource-menu [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  padding-inline: 14px;
+  font-size: 15px;
+}
+html[data-mobile] .resource-identity .settings-installed-badge {
+  display: flex;
+  height: auto;
+  padding: 0;
+  border: none;
+  background: none;
+}
+html[data-mobile] .settings-resource-manage-action {
+  min-width: 0;
+  color: var(--primary);
+}
+html[data-mobile] .resource-group-list .settings-row-actions {
+  margin-left: auto;
+  max-width: 100%;
+}
+html[data-mobile] .settings-speech-card {
+  gap: 4px;
+}
+html[data-mobile] .settings-speech-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 8px;
+}
+html[data-mobile] .settings-speech-header > div:first-child {
+  display: contents;
+}
+html[data-mobile] .settings-speech-header p {
+  grid-area: 2 / 1 / 3 / -1;
+}
+html[data-mobile] .settings-speech-controls {
+  gap: 2px;
+}
+html[data-mobile] .settings-speech-reset svg {
+  width: 16px;
+  height: 16px;
+}
+html[data-mobile] .settings-speech-slider-row {
+  gap: 0;
+}
+html[data-mobile] .settings-speech-slider-row .ui-slider {
+  height: 44px;
+  touch-action: pan-y;
+}
+html[data-mobile] .settings-speech-slider-row .ui-slider-thumb {
+  width: 22px;
+  height: 22px;
+}
+html[data-mobile] .settings-speech-bounds {
+  font-size: 12px;
+}
+html[data-mobile] .download-center-actions {
+  flex-wrap: wrap;
+}
+html[data-mobile] .download-center-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+html[data-mobile] .download-center-filters button {
+  padding-inline: 4px;
+  white-space: normal;
+}
+@media (max-width: 439px) {
+  html[data-mobile] .download-center-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 html[data-mobile] .role-manager > header {
   display: grid;
