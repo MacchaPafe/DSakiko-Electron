@@ -24,6 +24,7 @@ export function LocalLooks({ actors, target, panel, onClose, preview, change }) 
   function role(id) {
     return index.roles.find((r) => r.id === id)
   }
+  const showForm = new Set(role(active)?.outfits.map((item) => item.formId)).size > 1
   function outfit(item) {
     const ready = index.models.find((m) => m.key === item.key)
     function tryOn() {
@@ -31,7 +32,8 @@ export function LocalLooks({ actors, target, panel, onClose, preview, change }) 
     }
     return (
       <button key={item.key} disabled={!ready} onClick={tryOn}>
-        {item.formName} · {item.name}
+        {showForm && item.formName + ' · '}
+        {item.name}
         {!ready && ' · 未下载'}
       </button>
     )
@@ -44,7 +46,7 @@ export function LocalLooks({ actors, target, panel, onClose, preview, change }) 
     )
   }
   return (
-    <dialog className="computer-sheet" ref={dialog} onCancel={onClose}>
+    <dialog className="computer-sheet" data-back-view="sheet" ref={dialog} onCancel={onClose}>
       <div className="local-look">
         <h3>本机预览</h3>
         <p>仅在当前舞台显示，电脑上的设置保持不变。</p>

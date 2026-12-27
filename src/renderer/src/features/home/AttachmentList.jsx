@@ -1,5 +1,5 @@
 import { useRef, useSyncExternalStore } from 'react'
-import { Plus, X, FileText, RotateCw } from 'lucide-react'
+import { Plus, Paperclip, X, FileText, RotateCw } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 
 /** @param {object} props 当前草稿及原生选择器文案。 @returns {import('react').ReactElement} 附件多选入口。 */
@@ -27,7 +27,7 @@ export function AddAttachments({
         disabled={disabled}
         onClick={() => picker.current.click()}
       >
-        <Plus />
+        {showLabel ? <Paperclip /> : <Plus />}
         {showLabel && label}
       </Button>
     </>

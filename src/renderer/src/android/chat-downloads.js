@@ -73,6 +73,7 @@ export function createChatDownloads({
   inventory,
   release,
   available,
+  verify,
   free,
   install
 }) {
@@ -123,9 +124,9 @@ export function createChatDownloads({
       }
     }, true)
   }
-  function estimate(id, mode) {
+  function estimate(id, mode, both = false) {
     if (active && active.view.phase !== 'error') return
-    const task = { view: { id, mode, phase: 'history', done: 0, total: 0 } }
+    const task = { view: { id, mode, both, phase: 'history', done: 0, total: 0 } }
     active = task
     publish(task, {})
     return execute(task, async () => {
@@ -136,19 +137,42 @@ export function createChatDownloads({
         await checkpoint(task)
       })
       await checkpoint(task)
-      const items = await library.missing([
-        ...historyAssets(index, [chat], { [id]: mode }).values()
-      ])
+      const { downloadInfo } = chat
+      delete chat.downloadInfo
+      const base = historyAssets(index, [chat], { [id]: 'text' })
+      const all = both || mode === 'voice' ? historyAssets(index, [chat], { [id]: 'voice' }) : base
+      const items = await library.missing([...all.values()])
+      if (downloadInfo?.sizes) await verify(downloadInfo.sizes)
       publish(task, { phase: 'estimate', done: 0, total: items.length })
       // 逐项释放短租约。长会话不能在等待确认时持有数百个媒体票据。
       const required = new Map()
+      const text = new Map()
       for (const item of items) {
         await checkpoint(task)
         const leases = []
         try {
-          const { record } = await prepare(item, leases)
-          for (const [key, size] of Object.entries(inventory([record])))
-            if (available()[key] !== size) required.set(key, size)
+          const name = item.presentation ? 'model:' + item.presentation.model.id : 'file:' + item.id
+          const digests = downloadInfo?.objects?.[name]
+          let files
+          if (
+            digests?.length &&
+            digests.every(
+              (key) =>
+                /^[a-f0-9]{64}$/.test(key) &&
+                Number.isSafeInteger(downloadInfo.sizes[key]) &&
+                downloadInfo.sizes[key] > 0
+            )
+          ) {
+            files = digests.map((key) => [key, downloadInfo.sizes[key]])
+          } else {
+            const { record } = await prepare(item, leases)
+            files = Object.entries(inventory([record]))
+          }
+          for (const [key, size] of files) {
+            if (available()[key] === size) continue
+            required.set(key, size)
+            if (base.has(name)) text.set(key, size)
+          }
         } finally {
           await Promise.all(leases.map((key) => release(key).catch(() => {})))
         }
@@ -162,8 +186,16 @@ export function createChatDownloads({
         new Blob([JSON.stringify(chat)]).size - new Blob([JSON.stringify(old)]).size
       )
       task.chat = chat
-      task.required = required
-      publish(task, { phase: 'confirm', size: size + historyBytes, historyBytes })
+      task.scopes = { voice: required, text }
+      task.required = task.scopes[mode]
+      const textSize = [...text.values()].reduce((sum, n) => sum + n, 0)
+      publish(task, {
+        phase: 'confirm',
+        size: (mode === 'voice' ? size : textSize) + historyBytes,
+        historyBytes,
+        textSize,
+        voiceSize: size
+      })
     })
   }
   function start() {
@@ -206,6 +238,16 @@ export function createChatDownloads({
   }
   return {
     estimate,
+    select(mode) {
+      if (!active?.view.both || active.view.phase !== 'confirm') return
+      active.required = active.scopes[mode]
+      const { voiceSize, textSize, historyBytes } = active.view
+      publish(active, { mode, size: (mode === 'voice' ? voiceSize : textSize) + historyBytes })
+    },
+    dismissEstimate(id) {
+      if (active?.view.id === id && ['history', 'estimate', 'confirm'].includes(active.view.phase))
+        clear()
+    },
     start,
     interrupt,
     pause() {

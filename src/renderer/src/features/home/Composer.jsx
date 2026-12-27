@@ -1,3 +1,4 @@
+import { MobileInputTools, MobileModels } from './MobileInputTools.jsx'
 import { useThinkingOptions } from './use-thinking-options.js'
 import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { ArrowUp, AudioLines, Square, Plus, X } from 'lucide-react'
@@ -13,7 +14,7 @@ import { useComposerCommands } from './use-composer-commands.js'
 import { VoiceInput } from './VoiceInput.jsx'
 import { modelOptions } from './model-labels.js'
 /* global __ENABLE_FAKE_DIAGNOSTICS__ */
-function ModelPicker({ state, flow, onConfigure, onReturn, fakeConnection = null }) {
+function ModelPicker({ mobilePanel, state, flow, onConfigure, onReturn, fakeConnection = null }) {
   const thinking = useThinkingOptions(flow)
   const hasRealModels = state.connections.some((item) => item.models.length)
   if (!hasRealModels && !fakeConnection && !thinking) return null
@@ -28,7 +29,7 @@ function ModelPicker({ state, flow, onConfigure, onReturn, fakeConnection = null
     const model = JSON.parse(value)
     const isFake =
       model.connectionId === fakeConnection?.connectionId && fakeModels.includes(model.modelId)
-    void flow.chooseModel(model, isFake ? model : null)
+    return flow.chooseModel(model, isFake ? model : null)
   }
   const connections = [...state.connections]
   if (fakeModels.length)
@@ -51,6 +52,19 @@ function ModelPicker({ state, flow, onConfigure, onReturn, fakeConnection = null
     return option.display + ' · ' + thinking.label
   }
 
+  if (mobilePanel)
+    return (
+      <MobileModels
+        {...mobilePanel}
+        options={options}
+        current={current}
+        display={display}
+        thinking={thinking}
+        change={change}
+        onConfigure={onConfigure}
+        disabled={Boolean(flow.input().savingModel || state.sending)}
+      />
+    )
   return (
     <div className="home-model-picker">
       <SelectField
@@ -79,12 +93,20 @@ function ModelPicker({ state, flow, onConfigure, onReturn, fakeConnection = null
 }
 
 /** @param {object} props 连接和选择回调。 @returns {import('react').ReactElement|null} 共用的模型选择入口。 */
-export function ModelControl({ state, flow, onConfigure, onReturn, fakeConnection = null }) {
+export function ModelControl({
+  mobilePanel,
+  state,
+  flow,
+  onConfigure,
+  onReturn,
+  fakeConnection = null
+}) {
   const hasAvailableModels =
     state.connections.some((item) => item.models.length > 0) || Boolean(fakeConnection)
   if (hasAvailableModels || hasConnection(state))
     return (
       <ModelPicker
+        mobilePanel={mobilePanel}
         state={state}
         flow={flow}
         onConfigure={onConfigure}
@@ -98,7 +120,10 @@ export function ModelControl({ state, flow, onConfigure, onReturn, fakeConnectio
       size="sm"
       variant="ghost"
       className="home-model-configure"
-      onClick={onConfigure}
+      onClick={() => {
+        mobilePanel?.close()
+        onConfigure()
+      }}
     >
       前往配置模型
     </Button>
@@ -174,28 +199,21 @@ export function Composer({
 
   const [toolsFor, setToolsFor] = useState(null)
   const tools = mobile && !compact && toolsFor === input
-  useEffect(() => {
-    if (!tools) return
-    function outside(event) {
-      if (
-        !composer.current?.contains(event.target) &&
-        !event.target.closest('[role="listbox"],[role="menu"],[popover],dialog')
-      )
-        setToolsFor(null)
-    }
-    document.addEventListener('pointerdown', outside, true)
-    return () => document.removeEventListener('pointerdown', outside, true)
-  }, [tools])
-  function changeTools(names, intent) {
-    const result = flow.setTools(names, intent)
-    if (mobile) {
-      composer.current?.querySelector('.tools-popover:popover-open')?.hidePopover()
-      restoreFocus()
-    }
-    return result
+  function closeTools() {
+    setToolsFor(null)
+  }
+  async function changeTools(names, intent) {
+    const current = flow.input()
+    await flow.setTools(names, intent)
+    if (current.toolConflict || flow.reasoningState().conflict) closeTools()
   }
   function toggleMobileTools() {
+    if (!tools) textarea.current?.blur()
     setToolsFor(tools ? null : input)
+  }
+  function recordFromTools() {
+    closeTools()
+    composer.current?.querySelector('.home-voice-input button')?.click()
   }
   const expanded = mobile
     ? tools
@@ -295,15 +313,17 @@ export function Composer({
   const replyStatus = execution?.state === 'running' ? replyPhaseLabels[execution.phase] : null
   let status = state.sending ? '正在发送…' : replyStatus
   if (input.savingModel) status = '正在切换模型…'
-  const modelControl = readonly ? null : (
-    <ModelControl
-      state={state}
-      flow={flow}
-      onConfigure={onConfigure}
-      fakeConnection={fakeConnection}
-      onReturn={restoreFocus}
-    />
-  )
+  const renderModel = (mobilePanel) =>
+    readonly ? null : (
+      <ModelControl
+        mobilePanel={mobilePanel}
+        state={state}
+        flow={flow}
+        onConfigure={onConfigure}
+        fakeConnection={fakeConnection}
+        onReturn={restoreFocus}
+      />
+    )
   const canSelectCommand =
     !commands.intent &&
     !commands.pending &&
@@ -387,7 +407,7 @@ export function Composer({
       <AttachmentList draft={files} disabled={state.sending} />
       <div
         className="home-composer"
-        data-mobile-tools={(!offline && tools) || undefined}
+        data-input-open={tools || undefined}
         data-resting={!expanded || undefined}
         ref={composer}
       >
@@ -439,7 +459,24 @@ export function Composer({
           onDismiss={commands.dismissConfirmation}
         />
         <div className="home-composer-toolbar">
-          {!offline && (
+          {!offline && tools && (
+            <MobileInputTools
+              close={closeTools}
+              model={renderModel}
+              identity={identityControl?.(closeTools)}
+              diagnostics={diagnosticsControl}
+              files={files}
+              disabled={readonly || state.sending}
+              record={platformHost().media ? recordFromTools : null}
+              replyVoice={replyVoice}
+              toggleReplyVoice={toggleReplyVoice}
+              enabled={flow.enabledTools()}
+              onChange={changeTools}
+              active={active}
+              problem={state.problem}
+            />
+          )}
+          {!offline && !mobile && (
             <div className="home-composer-leading">
               <AddAttachments
                 draft={files}
@@ -453,7 +490,7 @@ export function Composer({
                 disabled={readonly || state.sending}
               />
               {diagnosticsControl}
-              {identityControl}
+              {identityControl?.()}
               {status && (
                 <span className="composer-status" role="status">
                   {status}
@@ -462,8 +499,8 @@ export function Composer({
             </div>
           )}
           <div className="home-composer-actions">
-            {!offline && modelControl}
-            {!offline && !readonly && (
+            {!offline && !mobile && renderModel(null)}
+            {!offline && !mobile && !readonly && (
               <Button
                 type="button"
                 variant="ghost"

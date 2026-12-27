@@ -354,53 +354,6 @@ html[data-mobile]
   height: 44px;
   flex: none;
 }
-/* 两行共用网格。工具行的前两列随附件、工具和身份按钮数量自适应。 */
-html[data-mobile] .home-page .home-bottom .home-composer[data-mobile-tools] {
-  grid-template-columns: 44px max-content minmax(0, 1fr) auto 44px;
-}
-html[data-mobile] .home-page .home-composer[data-mobile-tools] textarea {
-  grid-column: 2/4;
-  min-width: 0;
-}
-html[data-mobile] .home-composer[data-mobile-tools] .home-voice-input {
-  grid-column: 4;
-}
-html[data-mobile] .home-composer[data-mobile-tools] .home-composer-send {
-  grid-column: 5;
-}
-html[data-mobile] .home-composer[data-mobile-tools] .home-composer-leading {
-  grid-column: 1/3;
-  grid-row: 2;
-  gap: 2px;
-}
-html[data-mobile] .home-composer[data-mobile-tools] :is(.home-model-picker, .home-model-configure) {
-  grid-column: 3/5;
-  grid-row: 2;
-  min-width: 0;
-  max-width: 210px;
-  width: 100%;
-  justify-self: end;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-html[data-mobile] .home-composer[data-mobile-tools] .home-model-picker .search-select {
-  width: 100%;
-  max-width: none;
-  min-width: 0;
-}
-html[data-mobile] .home-composer[data-mobile-tools] .home-model-picker .field-input {
-  min-height: 44px;
-  width: 100%;
-  max-width: 100%;
-  text-overflow: ellipsis;
-}
-html[data-mobile] .home-composer[data-mobile-tools] .home-reply-voice {
-  grid-column: 5;
-  grid-row: 2;
-}
-html[data-mobile] .home-composer .home-reply-voice span {
-  display: none;
-}
 html[data-mobile] .home-composer .composer-status {
   position: absolute;
   width: 1px;
@@ -801,23 +754,6 @@ html[data-mobile] .mobile-stage-tools[aria-expanded='true'] {
   color: var(--primary-foreground);
   background: var(--primary);
 }
-html[data-mobile]
-  .home-page:not([data-story])
-  .home-composer[data-mobile-tools]
-  :is(.home-model-picker, .home-model-configure) {
-  max-width: min(37vw, 150px);
-  align-self: center;
-  height: 44px;
-  display: flex;
-  align-items: center;
-}
-html[data-mobile] .home-page:not([data-story]) .home-model-picker .field-input {
-  border-radius: 11px;
-  font-size: 14px;
-  min-height: 34px;
-  height: 34px;
-  padding-block: 0;
-}
 @media (prefers-reduced-motion: no-preference) {
   html[data-mobile] .home-sidebar .role-frame {
     animation: portrait-ready 180ms ease-out;
@@ -827,4 +763,86 @@ html[data-mobile] .home-page:not([data-story]) .home-model-picker .field-input {
   from {
     opacity: 0.3;
   }
+}
+
+html[data-mobile] .mobile-stage-tools {
+  touch-action: none;
+  user-select: none;
+}
+html[data-mobile] .stage-toolbar button[data-highlight] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+html[data-mobile] .home-stage .stage-toolbar > button:has(span) {
+  flex-direction: column;
+  gap: 1px;
+  font-size: 11px;
+  padding: 1px;
+}
+html[data-mobile] .story-rail > .stage-mute {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  min-height: 44px;
+  color: #fff;
+  background: #171c2dbc;
+  border-radius: 50%;
+  margin-top: 6px;
+}
+html[data-mobile] .story-rail > .stage-mute span {
+  display: none;
+}
+html[data-mobile] .story-rail > .stage-mute svg {
+  width: 20px;
+}
+html[data-mobile]
+  .home-page
+  :is(.attachment-chip button, .history-play-audio, .history-message-header button) {
+  min-width: 44px;
+  min-height: 44px;
+}
+html[data-mobile] .history-message-header .history-signal {
+  order: 1;
+}
+html[data-mobile] .history-message-header .history-play-audio ~ :not(.history-signal) {
+  order: 2;
+}
+html[data-mobile] .stage-wardrobe-heading {
+  touch-action: pan-x;
+}
+html[data-mobile] .stage-wardrobe-heading button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.mobile-look-undo {
+  position: absolute;
+  bottom: calc(var(--sheet-footer, 85px) + 14px);
+  left: var(--edge-l);
+  right: var(--edge-r);
+  margin: auto;
+  width: min(90%, 410px);
+  background: var(--popover, var(--background));
+  color: var(--foreground);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 15px;
+  box-shadow: 0 3px 20px #10112240;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  z-index: 9;
+}
+.mobile-look-undo button {
+  min-height: 44px;
+  color: var(--primary);
+  min-width: 54px;
+}
+
+/* 跟手预览已完成退出过渡，禁止收起时再从头播放一次。 */
+html[data-mobile] .home-sidebar[data-back-finishing],
+html[data-mobile] .home-page:has(.home-sidebar[data-back-finishing]) .mobile-shade {
+  transition: none;
+}
+html[data-mobile] dialog[data-back-finishing] .settings-sidebar {
+  animation: none;
 }

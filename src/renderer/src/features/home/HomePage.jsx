@@ -1,3 +1,4 @@
+import { useLookUndo } from './use-look-undo.js'
 import { NetworkLabel, StageWait } from './StageFeedback.jsx'
 import {
   useCallback,
@@ -43,6 +44,7 @@ import { useMobileBack } from '../../mobile/use-mobile-back.js'
 import { useMobileSheet } from '../../mobile/use-mobile-sheet.js'
 import { useMobileCamera } from '../../mobile/camera.js'
 import { StageMuteButton } from './StageMuteButton.jsx'
+import { useStageShortcuts } from './use-stage-shortcuts.js'
 import { StageToolbar } from './StageToolbar.jsx'
 import { ThinkingConflict } from './ToolControls.jsx'
 import { InteractionCards } from './InteractionCards.jsx'
@@ -129,6 +131,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const [drawer, setDrawer] = useState(false)
   const [clean, setClean] = useState(false)
   const [mobileTools, setMobileTools] = useState(false)
+  const shortcuts = useStageShortcuts(setMobileTools)
+  const pickerDismiss = useRef(null)
   const storyDisplay = useRef(null)
   useEffect(() => () => storyDisplay.current?.restore(), [])
   const [sidebarHidden, setSidebarHidden] = useState(false)
@@ -376,10 +380,13 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     [flow, messageInput, state.target]
   )
   const [pickerPreview, setPickerPreview] = useState(null)
+  const [readyPreview, setReadyPreview] = useState(undefined)
+  const { undoLook, undoOutfit, undoBackground, restoreLook } = useLookUndo(flow, state, offline)
   const [galleryPreview, setGalleryPreview] = useState(null)
   const closeBackground = useCallback(() => {
     setBackgroundTarget(null)
     setPickerPreview(null)
+    setReadyPreview(undefined)
   }, [])
   const closeWardrobe = useCallback(() => setWardrobeTarget(null), [])
   const [localLook, setLocalLook] = useState(null)
@@ -966,6 +973,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     if (drawer) return toggleSidebar()
     if (clean) return setClean(false)
     if (pickerOpen) {
+      if (pickerDismiss.current) {
+        pickerDismiss.current()
+        return
+      }
       closeWardrobe()
       closeBackground()
       setStageEditor(null)
@@ -1252,7 +1263,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           toolsOpen &&
           !backgroundSuspended &&
           commandPickerTarget.current === state.target &&
-          (backgroundTarget === state.target || (wardrobe && wardrobeTarget === state.target))
+          (backgroundTarget === state.target || wardrobeTarget === state.target)
         if (commandPickerOpen || event.target.closest?.('[data-chat-command-escape]')) return
         event.preventDefault()
         event.stopImmediatePropagation()
@@ -1322,6 +1333,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           ? stage.current?.actors[isTheatre ? theatreRoles.indexOf(role) : 0]
           : null,
         onChoose: chooseStageOutfit,
+        onApplied: undoOutfit,
         onManage: openOutfits,
         onRetryModel: retryStageModel
       }
@@ -1650,6 +1662,22 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
         data-clean={(mobile && clean) || undefined}
         data-picker={(mobile && pickerOpen) || undefined}
         data-full={sheet.full || undefined}
+        data-back-step={
+          mobile
+            ? [
+                state.target.chatId,
+                state.target.characterId,
+                drawer,
+                clean,
+                pickerOpen,
+                story,
+                railOpen,
+                mobileTools,
+                sheet.snap
+              ].join('/')
+            : undefined
+        }
+        data-back-records={mobileNormal && !mobileTools && historyOpen ? sheet.snap : undefined}
         data-writing={(mobile && story && editorVisible) || undefined}
         aria-label="数字小祥主页"
         inert={startupPending}
@@ -1845,7 +1873,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           {mobileNormal && (
             <>
               <div className="mobile-actions">
-                {sheet.full && <StageMuteButton sound={sound} />}
+                <StageMuteButton sound={sound} />
                 <button className="mobile-story" onClick={enterStory}>
                   <Clapperboard size={17} />
                   剧情
@@ -1853,10 +1881,15 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 {!sheet.full && (
                   <button
                     className="mobile-stage-tools"
+                    {...shortcuts}
                     aria-label="舞台工具"
                     aria-expanded={mobileTools || pickerOpen}
                     onClick={() => {
                       if (pickerOpen) {
+                        if (pickerDismiss.current) {
+                          pickerDismiss.current()
+                          return
+                        }
                         closeWardrobe()
                         closeBackground()
                         setStageEditor(null)
@@ -1907,6 +1940,12 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             />
           )}
           <LaboratoryOverlays stage={stage} />
+          {mobile && !offline && !pickerOpen && undoLook?.target === state.target && (
+            <div role="status" className="mobile-look-undo">
+              {undoLook.label}
+              <button onClick={restoreLook}>撤销</button>
+            </div>
+          )}
           <StageBackdrop
             onLight={lighting.setScene}
             story={story}
@@ -1921,6 +1960,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               story={story}
               client={client}
               candidate={stagePreview}
+              onReady={stagePreview === pickerPreview ? setReadyPreview : undefined}
             />
           )}
           <div
@@ -2002,6 +2042,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           )}
           {story && (
             <StoryRail
+              mobile={mobile}
               sound={sound}
               key={state.target.chatId}
               reminders={reminders}
@@ -2027,8 +2068,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               }
             />
           )}
-          {(story ? toolsOpen : !mobile || pickerOpen || (mobileTools && !sheet.full)) && (
+          {(story
+            ? toolsOpen || (mobile && railOpen)
+            : !mobile || pickerOpen || (mobileTools && !sheet.full)) && (
             <StageToolbar
+              pickerDismiss={mobile ? pickerDismiss : null}
               sound={sound}
               key={story ? 'story' : 'normal'}
               story={story}
@@ -2058,6 +2102,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 suspended: backgroundSuspended,
                 toggle: toggleBackgroundPicker,
                 onPreview: setPickerPreview,
+                readyId: readyPreview,
+                onApplied: undoBackground,
                 onApply: flow.chooseBackground,
                 onManage: () => showBackgrounds()
               }}
@@ -2137,9 +2183,17 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                   story={story}
                   compact={story && !editorVisible}
                   onFocus={story ? () => setWriting(true) : undefined}
-                  identityControl={
-                    <IdentityButton state={state} flow={flow} onOpen={openIdentity} />
-                  }
+                  identityControl={(dismiss) => (
+                    <IdentityButton
+                      mobile={mobile}
+                      state={state}
+                      flow={flow}
+                      onOpen={() => {
+                        dismiss?.()
+                        openIdentity()
+                      }}
+                    />
+                  )}
                   diagnosticsControl={
                     diagState?.enabled && activeChatId ? (
                       <ComposerDiagnosticsMenu

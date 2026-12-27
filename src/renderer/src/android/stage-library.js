@@ -848,6 +848,7 @@ export function createStageLibrary(info, auxiliary, bridge = native) {
     }
   }
   library.downloads = createChatDownloads({
+    verify,
     library,
     run,
     update,

@@ -34,6 +34,7 @@ import {
   abortable
 } from '../core/support.js'
 import { chatSettings } from '../core/defaults.js'
+import { offlineDownloadInfo } from './offline-download-info.js'
 import { randomInt } from 'node:crypto'
 import { mergeTheatre, resolveTools } from './setting-conditions.js'
 import { historyBasis, checkHistory, matchesRange } from './history-conditions.js'
@@ -545,7 +546,7 @@ export class Conversations {
     return { complete: true, chats }
   }
 
-  /** @param {string} chatId 会话标识。 @param {{replay?:boolean,before?:string,rowsVersion?:string}} options 手机按轮次分页。 @returns {Promise<object>} 只投影已结束轮次的可展示内容，禁止下发工具参数、提示词或供应商协议。 */
+  /** @param {string} chatId 会话标识。 @param {{replay?:boolean,before?:string,rowsVersion?:string,includeDownloadInfo?:boolean}} options 手机按轮次分页。 @returns {Promise<object>} 只投影已结束轮次的可展示内容，禁止下发工具参数、提示词或供应商协议。 */
   async getOfflineHistory(chatId, options = {}) {
     const state = this.states.get(chatId)
     const chat = state?.chat ?? (await this.store.load(chatId)).chat
@@ -563,11 +564,16 @@ export class Conversations {
       ? completed.findIndex((t) => t.id === options.before)
       : completed.length
     requireValue(end >= 0, 'history_changed')
-    const batch = completed.slice(Math.max(0, end - 50), end)
+    const stage = options?.replay ? await this.scene(chat, false) : null
+    const estimate = options?.includeDownloadInfo === true && stage && !options.before
+    const start = Math.max(0, end - 50)
+    const batch = completed.slice(start, end)
+    const scenes = estimate ? [stage] : null
+    let offset = 0
     const replays = []
     const outfits = new Map()
-    const stage = options?.replay ? await this.scene(chat, false) : null
-    for (const turn of batch) {
+    for (const [index, turn] of (estimate ? completed : batch).entries()) {
+      if (estimate && index === start) offset = rows.length
       const guides = []
       if (
         chat.meta.lotteries?.some((l) => l.deliveredTurnId === turn.id && l.revealAt > Date.now())
@@ -612,6 +618,8 @@ export class Conversations {
       }
       if (guides.length) {
         const scene = await this.replayStage(chat, turn, stage, outfits)
+        scenes?.push(scene)
+        if (estimate && index < start) continue
         const materials = await this.performance.resolveReplay(
           scene,
           guides,
@@ -620,6 +628,10 @@ export class Conversations {
         replays.push({ turnId: turn.id, ...materials })
       }
     }
+    const downloadInfo = scenes
+      ? await this.assets.using(scenes, () => offlineDownloadInfo(this.assets, rows, scenes))
+      : null
+    if (offset) rows.splice(0, offset)
     // 服装变化时只更新演出。摘要覆盖音频及附件，绝不按纯文本摘要复用旧媒体。
     const rowsVersion = fingerprint([
       basis.turns,
@@ -640,6 +652,7 @@ export class Conversations {
     const presentation = chat.meta.settings.presentation
     return {
       replayVersion,
+      ...(downloadInfo && { downloadInfo }),
       ...(stage && {
         stage,
         replays,

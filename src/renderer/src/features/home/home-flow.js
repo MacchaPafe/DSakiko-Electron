@@ -728,12 +728,13 @@ export class HomeFlow {
         draft.model = model
         if (this.state.target === target) this.update({ draftModel: model })
       }
-      if (isFake) return
+      if (isFake) return true
       try {
         this.storage?.setItem(RECENT_MODEL_KEY, JSON.stringify(model))
       } catch {
         /* 临时选择仍然可用。 */
       }
+      return true
     } catch (error) {
       if (this.state.target === target) this.update({ problem: error.message })
     } finally {

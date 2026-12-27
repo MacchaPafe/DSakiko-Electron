@@ -128,6 +128,7 @@ function ToolGroup({ label, items, term, expanded, onToggleExpand, enabled, onCh
  * @returns {import('react').ReactElement} 工具设置触发按钮与弹出菜单。
  */
 export function ToolMenu({
+  inline = false,
   enabled,
   onChange,
   active = false,
@@ -183,7 +184,7 @@ export function ToolMenu({
   )
 
   function keydown(event) {
-    if (event.key === 'Escape') {
+    if (!inline && event.key === 'Escape') {
       event.stopPropagation()
       pop.current.hidePopover()
       trigger.current.focus()
@@ -201,28 +202,30 @@ export function ToolMenu({
 
   return (
     <>
-      <Button
-        type="button"
-        ref={trigger}
-        aria-label="工具"
-        title={showLabel ? undefined : '工具'}
-        aria-expanded={opened}
-        aria-controls={id}
-        size={showLabel ? 'sm' : 'icon-sm'}
-        variant="ghost"
-        className="tools-trigger"
-        disabled={disabled}
-        onClick={toggle}
-      >
-        <ToolsToggleIcon />
-        {showLabel && '工具'}
-      </Button>
+      {!inline && (
+        <Button
+          type="button"
+          ref={trigger}
+          aria-label="工具"
+          title={showLabel ? undefined : '工具'}
+          aria-expanded={opened}
+          aria-controls={id}
+          size={showLabel ? 'sm' : 'icon-sm'}
+          variant="ghost"
+          className="tools-trigger"
+          disabled={disabled}
+          onClick={toggle}
+        >
+          <ToolsToggleIcon />
+          {showLabel && '工具'}
+        </Button>
+      )}
       <div
-        popover="auto"
+        popover={inline ? undefined : 'auto'}
         id={id}
         ref={pop}
-        className="tools-popover"
-        role="dialog"
+        className={inline ? 'inline-tools' : 'tools-popover'}
+        role={inline ? 'group' : 'dialog'}
         aria-label="工具设置"
         onKeyDown={keydown}
         onToggle={(e) => setOpened(e.newState === 'open')}
@@ -284,6 +287,24 @@ export function ThinkingConflict({ flow }) {
       <button type="button" onClick={() => flow.setReasoning({ ...value, enabled: true })}>
         开启思考
       </button>
+    </div>
+  )
+}
+
+/** @param {object} props 常用工具使用原分组的联动与冲突校验。 */
+export function QuickTools({ enabled, onChange }) {
+  return (
+    <div className="inline-tools">
+      <h4>常用工具</h4>
+      {toolGroups.slice(0, 2).map(([label, items]) => (
+        <ToolRow
+          key={label}
+          label={label}
+          names={items.map(([name]) => name)}
+          enabled={enabled}
+          onChange={onChange}
+        />
+      ))}
     </div>
   )
 }

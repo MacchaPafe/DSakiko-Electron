@@ -103,6 +103,7 @@ export function StageToolbar({
   onExpand,
   onRestorePickerFocus,
   mobile = false,
+  pickerDismiss,
   adjusted = false,
   onHide,
   initialAnchor,
@@ -360,6 +361,10 @@ export function StageToolbar({
       // 打开上层对话框时保留背景面板，返回后可继续使用原来的搜索和滚动位置。
       if (backgroundOpen && event.target.closest('button[aria-haspopup="dialog"]')) return
       if (!dialog.contains(event.target) && !toolbar.current.contains(event.target)) {
+        if (pickerDismiss?.current) {
+          if (!event.target.closest('button,dialog,[popover]')) pickerDismiss.current()
+          return
+        }
         closeWardrobe?.()
         closeBackground()
       }
@@ -367,19 +372,29 @@ export function StageToolbar({
     function dismissOnEscape(event) {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       event.preventDefault()
+      if (pickerDismiss?.current) return pickerDismiss.current()
       closeWardrobe?.()
       closeBackground()
       if (onRestorePickerFocus?.()) return
       const button = backgroundOpen ? backgroundTrigger : trigger
       button.current?.focus()
     }
-    document.addEventListener('pointerdown', dismissOutside)
+    const outsideEvent = pickerDismiss ? 'click' : 'pointerdown'
+    document.addEventListener(outsideEvent, dismissOutside)
     document.addEventListener('keydown', dismissOnEscape)
     return () => {
-      document.removeEventListener('pointerdown', dismissOutside)
+      document.removeEventListener(outsideEvent, dismissOutside)
       document.removeEventListener('keydown', dismissOnEscape)
     }
-  }, [open, backgroundOpen, suspended, closeBackground, closeWardrobe, onRestorePickerFocus])
+  }, [
+    open,
+    backgroundOpen,
+    suspended,
+    closeBackground,
+    closeWardrobe,
+    onRestorePickerFocus,
+    pickerDismiss
+  ])
 
   const activeTheatrePanel = Boolean(theatre?.panel)
   const closeTheatrePanel = theatre?.setPanel
@@ -578,6 +593,7 @@ export function StageToolbar({
           onClick={localPicker ? () => localPicker('outfits') : toggle}
         >
           <Shirt />
+          {mobile && <span>换装</span>}
         </Button>
         <Button
           variant="ghost"
@@ -591,6 +607,7 @@ export function StageToolbar({
           onClick={localPicker ? () => localPicker('background') : toggleBackground}
         >
           <Picture />
+          {mobile && <span>背景</span>}
         </Button>
         {mobile && theatre?.canFace && (
           <Button
@@ -604,10 +621,11 @@ export function StageToolbar({
             <FacingIcon inward={theatre.inward} />
           </Button>
         )}
-        {!story && <StageMuteButton sound={sound} />}
+        {!mobile && !story && <StageMuteButton sound={sound} />}
         {!story && mobile && (
           <Button variant="ghost" size="icon" aria-label="隐藏界面" onClick={onHide}>
             <EyeOff />
+            <span>隐藏</span>
           </Button>
         )}
         {mobile && adjusted && (
@@ -643,6 +661,7 @@ export function StageToolbar({
       </div>
       {backgroundOpen && (
         <BackgroundPicker
+          pickerDismiss={pickerDismiss}
           mobile={mobile}
           {...background}
           panelRef={panel}
@@ -761,7 +780,8 @@ export function StageToolbar({
       )}
       {wardrobe && (
         <StageWardrobe
-          key={JSON.stringify([target.characterId, target.chatId])}
+          pickerDismiss={pickerDismiss}
+          key={JSON.stringify([target.characterId, target.chatId, Boolean(pickerDismiss && open)])}
           {...wardrobe}
           open={open}
           panelRef={panel}

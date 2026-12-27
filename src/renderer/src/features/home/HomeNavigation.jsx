@@ -1,5 +1,16 @@
-import { useId, useLayoutEffect, useRef } from 'react'
-import { ChevronRight, CloudDownload, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useMobileLayout } from '../../mobile/layout.js'
+import { optionalPlatform } from '../../host/platform.js'
+import { useSyncExternalStore, useId, useLayoutEffect, useRef } from 'react'
+import {
+  Ellipsis,
+  CloudCheck,
+  CircleAlert,
+  ChevronRight,
+  CloudDownload,
+  Pencil,
+  Plus,
+  Trash2
+} from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { RolePortrait } from './RolePortrait.jsx'
 import { CharacterAvatar } from './CharacterAvatar.jsx'
@@ -30,7 +41,16 @@ export function ChatItem({
   replyPhase = null,
   preferChinese = true
 }) {
+  const mobile = useMobileLayout()
+  const menu = useRef(null)
+  const menuId = useId()
+  function hold(event) {
+    if (!mobile) return
+    event.preventDefault()
+    menu.current?.showPopover()
+  }
   function select() {
+    if (menu.current?.matches(':popover-open')) return
     flow.selectChat(chat)
   }
   function remove() {
@@ -58,6 +78,7 @@ export function ChatItem({
     <div className={rowClass} data-replying={replyLabel ? 'true' : undefined}>
       <button
         onClick={select}
+        onContextMenu={hold}
         aria-current={selected ? 'page' : undefined}
         aria-description={replyLabel ?? undefined}
         title={replyLabel ?? undefined}
@@ -90,28 +111,78 @@ export function ChatItem({
           </span>
         )}
       </button>
-      {onDownload && (
+      {mobile ? (
+        <>
+          {onDownload && (
+            <ChatSaveBadge store={optionalPlatform().offline} chat={chat} open={onDownload} />
+          )}
+          <Button
+            variant="ghost"
+            className="chat-more"
+            size="icon"
+            aria-label={'更多：' + chat.title}
+            popoverTarget={menuId}
+          >
+            <Ellipsis />
+          </Button>
+          <div ref={menu} id={menuId} popover="auto" className="mobile-chat-menu">
+            {onDownload && (
+              <button
+                onClick={() => {
+                  menu.current.hidePopover()
+                  onDownload(chat)
+                }}
+              >
+                <CloudDownload />
+                离线保存
+              </button>
+            )}
+            <button
+              onClick={() => {
+                menu.current.hidePopover()
+                remove()
+              }}
+            >
+              <Trash2 />
+              删除对话
+            </button>
+          </div>
+        </>
+      ) : (
         <Button
-          className="home-chat-download"
-          variant="ghost"
+          className="home-chat-delete"
           size="icon-sm"
-          onClick={() => onDownload(chat)}
-          aria-label={'离线保存：' + chat.title}
+          variant="ghost"
+          onClick={remove}
+          aria-label={'删除对话：' + chat.title}
         >
-          <CloudDownload size={17} />
+          <Trash2 size={14} />
         </Button>
       )}
-      <Button
-        className="home-chat-delete"
-        size="icon-sm"
-        variant="ghost"
-        onClick={remove}
-        aria-label={'删除对话：' + chat.title}
-      >
-        <Trash2 size={14} />
-      </Button>
     </div>
   )
+}
+function ChatSaveBadge({ chat, store, open }) {
+  const saved = useSyncExternalStore(store.history.subscribe, () =>
+    Boolean(store.history.current().pins?.[chat.id])
+  )
+  const task = useSyncExternalStore(store.subscribe, () => {
+    const current = store.getSnapshot().download
+    return current?.id === chat.id ? current : null
+  })
+  if (task && ['error', 'download', 'saving'].includes(task.phase)) {
+    const error = task.phase === 'error'
+    return (
+      <button
+        className="home-chat-download"
+        aria-label={error ? '下载失败' : '查看下载进度'}
+        onClick={() => open(chat)}
+      >
+        {error ? <CircleAlert size={18} /> : <CloudDownload size={18} />}
+      </button>
+    )
+  }
+  return saved ? <CloudCheck aria-label="已离线保存" size={16} /> : null
 }
 function CharacterGroup({
   role,

@@ -19,6 +19,7 @@ import { installPlatformHost, platformHost } from '../host/platform.js'
 import { createBrowserPlatform } from '../host/browser.js'
 import { createBackendClient } from '@/backend/client.js'
 import { applyProtocol, androidTransport, installBridge, native } from './bridge.js'
+import { installPredictiveBack } from './predictive-back.js'
 import { installCompatibility } from './compat.js'
 import logo from '../assets/welcome/logo.svg'
 import wordmark from '../assets/welcome/wordmark.svg'
@@ -919,6 +920,7 @@ function ConnectionDetails() {
   )
 }
 native('init').then(async (initial) => {
+  installPredictiveBack((enabled) => native('backState', { enabled }))
   if (localStorage.getItem('dsakiko.ui.android.developer') === 'true')
     void native('traceMode', { enabled: true }).catch(() => {})
   webviewVersion = initial.version

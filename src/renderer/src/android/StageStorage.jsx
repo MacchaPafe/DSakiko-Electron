@@ -11,7 +11,8 @@ import '../features/settings/storage.css'
 import './offline.css'
 
 function DownloadStatus({ task, controls, offline, title, savedMode }) {
-  const { phase, done, total, paused, error, mode, id, size } = task
+  const { phase, done, total, paused, error, mode, id } = task
+  const size = mode === 'voice' ? task.voiceSize : task.textSize
   const hasProgress = total > 0 && (phase === 'download' || phase === 'estimate')
   let message
   if (phase === 'history') message = '正在读取对话记录…'
@@ -50,7 +51,7 @@ function DownloadStatus({ task, controls, offline, title, savedMode }) {
             <Button onClick={controls.pause}>{paused ? '继续' : '暂停'}</Button>
           )}
           {phase === 'error' && !offline && (
-            <Button onClick={() => controls.estimate(id, mode)}>重试</Button>
+            <Button onClick={() => controls.estimate(id, mode, task.both)}>重试</Button>
           )}
         </div>
       )}
@@ -58,10 +59,26 @@ function DownloadStatus({ task, controls, offline, title, savedMode }) {
   )
 }
 
-function ChatSave({ chat, mode, ready, offline, blocked, task, store }) {
+function ChatSave({ direct, chat, mode, ready, offline, blocked, task, store }) {
   const [voice, setVoice] = useState(task?.mode === 'voice')
   const [removing, setRemoving] = useState(false)
   const [saving, setSaving] = useState(false)
+  const automatic = direct && !mode && !offline
+  const shouldEstimate = automatic && !blocked && !task
+  useEffect(() => {
+    if (shouldEstimate) void store.downloads.estimate(chat.id, 'text', true)
+  }, [shouldEstimate, store, chat.id])
+  useEffect(() => {
+    if (automatic) return () => store.downloads.dismissEstimate(chat.id)
+  }, [automatic, store, chat.id])
+  const choosing = automatic && (!task || ['history', 'estimate', 'confirm'].includes(task.phase))
+  const estimateReady = task?.phase === 'confirm'
+  const bytes = voice ? task?.voiceSize : task?.textSize
+  function saveScope() {
+    if (!estimateReady) return
+    store.downloads.select(voice ? 'voice' : 'text')
+    store.downloads.start()
+  }
   const count = chat.rows ? chat.rows.length + ' 条本机记录' : '本机暂无记录'
   const disabled = blocked || saving
   function estimate(scope) {
@@ -94,7 +111,7 @@ function ChatSave({ chat, mode, ready, offline, blocked, task, store }) {
           {ready ? '已离线保存' : '待补齐'} · {mode === 'voice' ? '含语音' : '不含语音'}
         </p>
       )}
-      {task && (
+      {task && !choosing && (
         <DownloadStatus task={task} controls={store.downloads} offline={offline} savedMode={mode} />
       )}
       {!task && removing && (
@@ -110,15 +127,25 @@ function ChatSave({ chat, mode, ready, offline, blocked, task, store }) {
           </div>
         </div>
       )}
-      {!task && !mode && !offline && (
+      {choosing && (
         <div className="chat-save-scope">
-          <p>保存全部对话记录、图片和舞台，离线时也能回看。</p>
+          <div className="chat-size">
+            <span>对话记录、图片和舞台</span>
+            {estimateReady && <span>{formatBytes(task.textSize)}</span>}
+          </div>
           <label>
-            <Checkbox checked={voice} disabled={disabled} onCheckedChange={setVoice} />
-            同时保存语音
+            <Checkbox checked={voice} onCheckedChange={setVoice} />
+            同时下载语音
+            {estimateReady && <span>+{formatBytes(task.voiceSize - task.textSize)}</span>}
           </label>
-          <Button disabled={disabled} onClick={() => estimate(voice ? 'voice' : 'text')}>
-            查看下载大小
+          <Button disabled={!estimateReady} onClick={saveScope}>
+            {!task && blocked
+              ? '请等待当前任务结束'
+              : !estimateReady
+                ? '正在计算大小…'
+                : bytes
+                  ? '下载约 ' + formatBytes(bytes)
+                  : '保存到本机'}
           </Button>
         </div>
       )}
@@ -253,6 +280,7 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
     const mode = copy.pins?.[chat.id]
     return (
       <ChatSave
+        direct={!overview}
         key={chat.id + ':' + mode}
         chat={chat}
         mode={mode}
@@ -359,7 +387,7 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
           <Button size="icon" variant="ghost" aria-label="返回对话列表" onClick={onClose}>
             <ChevronLeft />
           </Button>
-          <h2>会话离线保存</h2>
+          <h2>保存到这台手机</h2>
         </header>
         <section>
           {chatOption(selected)}
@@ -490,7 +518,7 @@ export function StageStorage({ offline = false, chat, roleId, onClose }) {
               {savedChats.length ? (
                 savedChats.map(chatOption)
               ) : (
-                <p>点击侧栏中对话旁的下载图标，可离线保存完整内容。</p>
+                <p>点击侧栏中对话旁的更多按钮，可离线保存完整内容。</p>
               )}
             </div>
           </details>

@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { readThumbnail } from '../../src/renderer/src/features/home/background-thumbnail.js'
 import { generateKeyPairSync } from 'node:crypto'
 import {
   createStageLibrary,
@@ -309,7 +310,7 @@ test('旧电脑暂停历史与回执，不会放过未确认的发送，仍允�
   stop()
 })
 
-async function downloadFixture() {
+async function downloadFixture(batch = false) {
   vi.useFakeTimers()
   const { ledger, client, observe } = historyFixture()
   const files = {}
@@ -340,6 +341,15 @@ async function downloadFixture() {
     replays: [],
     truncated: false
   }
+  if (batch)
+    copy.downloadInfo = {
+      objects: {
+        'file:image': [file('a').digest],
+        'file:sound': [file('b').digest],
+        'file:other': [file('b').digest]
+      },
+      sizes: { [file('a').digest]: 16, [file('b').digest]: 16 }
+    }
   client.getOfflineHistory = vi.fn(async () => structuredClone(copy))
   const assets = {
     access: vi.fn(async ({ id }) => ({
@@ -355,7 +365,7 @@ async function downloadFixture() {
   const stop = observe()
   const controls = library.downloads
   const current = () => library.getSnapshot().download
-  await controls.estimate('1', 'voice')
+  await controls.estimate('1', 'voice', batch)
   return {
     controls,
     current,
@@ -467,5 +477,50 @@ test('换装只刷新演出并补回原文译文，从完整切回标准时重�
     expect(ledger.current().chats[0].rows).toHaveLength(1)
   } finally {
     stop()
+  }
+})
+
+test('手机用同一批清单切换语音范围，共享文件只计一次，计算阶段不申请票据', async () => {
+  const { controls, current, assets, transfers, commits, stop } = await downloadFixture(true)
+  expect(current()).toMatchObject({ phase: 'confirm', textSize: 16, voiceSize: 32 })
+  controls.select('text')
+  expect(current().size - current().historyBytes).toBe(16)
+  controls.select('voice')
+  expect(current().size - current().historyBytes).toBe(32)
+  expect(assets.access).not.toHaveBeenCalled()
+  controls.select('text')
+  await controls.start()
+  expect(transfers).toEqual(['a'])
+  expect(commits[0].projection.chats[0]).not.toHaveProperty('downloadInfo')
+  stop()
+})
+
+test('手机图库重挂载命中小图时不重复读取原图或申请租约', async () => {
+  const local = new Map()
+  const { cache } = createStageLibrary(
+    identity,
+    {
+      async read(file, load, signal) {
+        if (!local.has(file.digest)) local.set(file.digest, await load(signal))
+        return local.get(file.digest)
+      }
+    },
+    async () => {}
+  )
+  const assets = {
+    access: vi.fn(async () => ({ leaseId: 'first', url: 'data:image/png;base64,AQID' })),
+    releaseAccess: vi.fn(async () => {})
+  }
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 100, height: 100, close() {} }))
+  try {
+    for (let n = 0; n < 4; n++) {
+      const blob = await readThumbnail({ assets }, cache, 'sample', new AbortController().signal)
+      expect(blob.size).toBe(3)
+    }
+    expect(assets.access).toHaveBeenCalledTimes(1)
+    expect(assets.releaseAccess).toHaveBeenCalledTimes(1)
+    expect(assets.releaseAccess).toHaveBeenCalledWith('first')
+  } finally {
+    vi.unstubAllGlobals()
   }
 })

@@ -12,7 +12,15 @@ function usePageClose(pages, dismiss, activeId, count) {
   const exiting = useRef(null)
   return function close(id) {
     const pane = pages.current.get(id)
-    if (!pane || !mobileMotion() || count > 1 || activeId !== id) return dismiss(id)
+    if (
+      !pane ||
+      pane.closest('.offline-chat-page') ||
+      pane.closest('[data-back-finishing]') ||
+      !mobileMotion() ||
+      count > 1 ||
+      activeId !== id
+    )
+      return dismiss(id)
     if (exiting.current === pane) return
     exiting.current = pane
     const dialog = pane.closest('dialog')

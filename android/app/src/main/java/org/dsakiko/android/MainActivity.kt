@@ -15,6 +15,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -120,6 +121,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
+                pageBack = false
+                tracking = false
+                updateBack()
                 display.setStory(false)
                 media.reset()
                 stages.releasePage()
@@ -137,15 +141,44 @@ class MainActivity : ComponentActivity() {
             }
         }
         container.addView(web)
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (scanner.back() || display.hideKeyboard()) return
-                web.evaluateJavascript("window.androidBack?.()") {
-                    if (it != "true") moveTaskToBack(true)
-                }
-            }
-        })
+        onBackPressedDispatcher.addCallback(this, back)
         web.loadUrl("$APP_ORIGIN/index.html")
+    }
+
+    private var pageBack = false
+    private var scanning = false
+    private var gesture = 0
+    private var tracking = false
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            tracking = true
+            gesture++
+            web.evaluateJavascript("window.androidGesture?.('start',$gesture,${backEvent.swipeEdge})", null)
+        }
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+            if (!tracking) return
+            web.evaluateJavascript("window.androidGesture?.('move',$gesture,${backEvent.progress})", null)
+        }
+        override fun handleOnBackCancelled() {
+            if (tracking) web.evaluateJavascript("window.androidGesture?.('cancel',$gesture)", null)
+            tracking = false
+            updateBack()
+        }
+        override fun handleOnBackPressed() {
+            if (scanner.back() || display.hideKeyboard()) {
+                handleOnBackCancelled()
+                return
+            }
+            val action = if (tracking) "window.androidGesture?.('commit',$gesture)" else "window.androidBack?.()"
+            tracking = false
+            web.evaluateJavascript(action, null)
+            updateBack()
+        }
+    }
+
+    // 根页面不截获系统返回。手势中页面发生变化时仍由本次回调收尾。
+    private fun updateBack() {
+        back.isEnabled = pageBack || scanning || tracking
     }
 
     private fun route(request: WebResourceRequest): WebResourceResponse {
@@ -202,6 +235,11 @@ class MainActivity : ComponentActivity() {
         }
         if (page !== reply) return
         when (op) {
+            "backState" -> {
+                pageBack = input.optBoolean("enabled")
+                updateBack()
+                return respond()
+            }
             "appVersion" -> return respond(obj("version" to BuildConfig.VERSION_NAME, "code" to BuildConfig.VERSION_CODE,
                 "updates" to (!BuildConfig.DEBUG && BuildConfig.INDEX_KEY.isNotBlank())))
             "exportUpdate" -> {
@@ -234,13 +272,19 @@ class MainActivity : ComponentActivity() {
                 return respond()
             }
             "scan", "photo" -> {
+                scanning = true
+                updateBack()
                 display.scanning(true)
                 runCatching {
                     scanner.scan(op == "photo", input.optBoolean("candidate")) {
+                        scanning = false
+                        updateBack()
                         display.scanning(false)
                         respond(it)
                     }
                 }.onFailure {
+                    scanning = false
+                    updateBack()
                     display.scanning(false)
                     respond("")
                 }

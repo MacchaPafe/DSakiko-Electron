@@ -157,6 +157,20 @@ export function useMobileSheet({
         return stops
       }
     }
+    // 返回预览共用拖动用的三个停靠点，未完成前不写入档位或历史记录。
+    function preview(event) {
+      if (!target || tracking || suspended || !panel) return
+      const original = target
+      const initial = stops[original]
+      const destination = stops[original - 1]
+      event.detail.render = (progress) => {
+        if (motion.current !== currentMotion) return
+        cancelAnimationFrame(frame)
+        render(initial + (destination - initial) * progress)
+      }
+    }
+    const currentMotion = motion.current
+    root.addEventListener('preview-records', preview)
     const composer = root.querySelector('.home-composer-group')
     measure()
     const observer = new ResizeObserver(measure)
@@ -164,6 +178,7 @@ export function useMobileSheet({
     observer.observe(bottom)
     if (composer) observer.observe(composer)
     return () => {
+      root.removeEventListener('preview-records', preview)
       observer.disconnect()
       cancelAnimationFrame(frame)
       flight?.clear()

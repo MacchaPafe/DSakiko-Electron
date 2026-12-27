@@ -69,6 +69,7 @@ function Glyph({ kind }) {
 
 /** @param {object} props 剧情舞台的播放状态与现有舞台操作。 @returns {import('react').ReactElement} 右侧收放工具栏。 */
 export function StoryRail({
+  mobile,
   sound,
   reminders,
   chatId,
@@ -105,6 +106,7 @@ export function StoryRail({
       >
         {expanded ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
       </button>
+      {mobile && !expanded && <StageMuteButton story sound={sound} />}
       <div className="story-strip" id={stripId} hidden={!expanded}>
         <button onClick={onReplay} disabled={!canReplay && !replaying}>
           {replaying ? <Square /> : <Glyph kind="replay" />}
@@ -122,10 +124,12 @@ export function StoryRail({
           <span>自动</span>
         </button>
         <StageMuteButton story sound={sound} />
-        <button onClick={onTools} aria-expanded={toolsOpen}>
-          <Settings2 />
-          <span>舞台</span>
-        </button>
+        {!mobile && (
+          <button onClick={onTools} aria-expanded={toolsOpen}>
+            <Settings2 />
+            <span>舞台</span>
+          </button>
+        )}
         {onSetup && (
           <button onClick={onSetup}>
             <Drama />

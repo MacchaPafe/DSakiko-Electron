@@ -1,3 +1,5 @@
+import { readThumbnail, thumbnailKey } from './background-thumbnail.js'
+import { useLookDismiss } from './use-look-dismiss.js'
 import { sampleBackdrop } from './scene-light.js'
 import { describeDownload } from './download-presentation.js'
 import { withTemporaryDraft } from '@/backend/temporary-draft.js'
@@ -52,7 +54,7 @@ async function previewBlob(client, onlineKey, signal) {
   return new Blob([bytes], { type: 'image/png' })
 }
 
-function usePicture(client, id, online) {
+function usePicture(client, id, online, thumbnail = false) {
   const [result, setResult] = useState(null)
   const onlineKey = online?.key
   const digest = id ? 'background:' + id : online && previewIdentity(online)
@@ -98,6 +100,20 @@ function usePicture(client, id, online) {
       void direct().catch(failed)
     }
     async function load() {
+      if (thumbnail && id && cache && typeof createImageBitmap === 'function') {
+        const blob = await readThumbnail(client, cache, id, signal)
+        if (signal.aborted) return
+        objectUrl = URL.createObjectURL(blob)
+        setResult({
+          key,
+          url: objectUrl,
+          retry: () => {
+            void cache.remove(thumbnailKey(id)).catch(() => {})
+            failed()
+          }
+        })
+        return
+      }
       if (id) {
         const access = await client.assets.access(
           { id },
@@ -123,7 +139,7 @@ function usePicture(client, id, online) {
       if (!downloading) release()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [client, id, onlineKey, digest, key])
+  }, [client, id, onlineKey, digest, key, thumbnail])
   return result?.key === key ? result : null
 }
 
@@ -198,8 +214,9 @@ export function StageBackdrop({ client, asset, story, preview = false, onStartup
   const layers = shownId === undefined ? [] : [shownId]
   if (assetId !== undefined && assetId !== shownId) layers.push(assetId)
   useEffect(() => {
-    if (!story && shownId !== undefined && assetId === shownId) onStartupReady?.(shownId)
-  }, [assetId, shownId, story, onStartupReady])
+    if ((!story || preview) && shownId !== undefined && assetId === shownId)
+      onStartupReady?.(shownId)
+  }, [assetId, shownId, story, onStartupReady, preview])
 
   // 同一资源沿用图层和访问租约。候选图解码完成后才移除上一层。
   function layer(id) {
@@ -259,11 +276,12 @@ function StoryBackdrop({ url, onError }) {
  * @param {{client: import('../../backend/client.js').BackendClient, candidate?: BackgroundOption, story: boolean}} props 待预览的背景。经过缩略图间隙时不传候选，保留已显示的图。
  * @returns {import('react').ReactElement} 覆盖在对话背景上的临时预览。
  */
-export function StageBackgroundPreview({ client, candidate, story, onLight }) {
+export function StageBackgroundPreview({ client, candidate, story, onLight, onReady }) {
   return (
     <StageBackdrop
       client={client}
       onLight={onLight}
+      onStartupReady={onReady}
       asset={candidate?.asset}
       story={story}
       preview
@@ -272,7 +290,7 @@ export function StageBackgroundPreview({ client, candidate, story, onLight }) {
 }
 
 function GalleryPicture({ client, item }) {
-  const picture = usePicture(client, item.asset?.id, item.asset ? null : item)
+  const picture = usePicture(client, item.asset?.id, item.asset ? null : item, true)
   if (picture?.url) return <img src={picture.url} alt="" loading="lazy" onError={picture.retry} />
   return <Picture size={20} aria-hidden="true" />
 }
@@ -281,15 +299,16 @@ function Thumbnail({ client, item }) {
   const host = useRef(null)
   const [visible, setVisible] = useState(false)
   useEffect(() => {
+    const root = host.current.closest('.stage-wardrobe-list,.background-gallery-scroll')
+    const distance = Math.min(640, root?.clientHeight || 300)
+    // 首次只预取半屏，滚过的卡片多保留一屏，防止边缘反复卸载。
     const observer = new IntersectionObserver(
-      (entries) => {
-        setVisible(entries.some((entry) => entry.isIntersecting))
-      },
-      { rootMargin: '80px' }
+      (entries) => setVisible(entries.at(-1).isIntersecting),
+      { root, rootMargin: Math.round(distance * (visible ? 1.5 : 0.5)) + 'px 0px' }
     )
     observer.observe(host.current)
     return () => observer.disconnect()
-  }, [])
+  }, [visible])
   return (
     <span ref={host} className="background-thumb">
       {item.builtin && <img src={defaultBackgroundUrl} alt="" />}
@@ -389,6 +408,9 @@ function navigateGrid(event) {
 
 /** @param {object} props 当前舞台、图库和浮窗操作。 @returns {import('react').ReactElement} 已下载背景的快捷面板。 */
 export function BackgroundPicker({
+  pickerDismiss,
+  readyId,
+  onApplied,
   mobile,
   client,
   current,
@@ -436,6 +458,18 @@ export function BackgroundPicker({
       target.scrollIntoView({ block: 'nearest' })
     }
   }, [suspended, items, currentId, panelRef, query])
+  function dismiss() {
+    if (saving) return
+    if (
+      candidate &&
+      readyId === (candidate.asset?.id ?? null) &&
+      items &&
+      (candidate.builtin || items.includes(candidate))
+    )
+      void apply(candidate.asset, false)
+    else onClose()
+  }
+  const swipe = useLookDismiss(!suspended ? pickerDismiss : null, dismiss)
   async function apply(asset, keyboardApply) {
     const panel = panelRef.current
     preview.cancel()
@@ -443,7 +477,10 @@ export function BackgroundPicker({
     setError('')
     try {
       await onApply(asset)
-      if (panelRef.current === panel) onClose(keyboardApply)
+      if (panelRef.current === panel) {
+        if (mobile) onApplied?.(current, asset)
+        onClose(keyboardApply)
+      }
     } catch (failure) {
       setError(failure.message)
     } finally {
@@ -468,7 +505,11 @@ export function BackgroundPicker({
         onPointerLeave={() => preview.leave(item, 'pointer')}
         onFocus={() => preview.start(item, 'focus')}
         onBlur={() => preview.leave(item, 'focus')}
-        onClick={(event) => (mobile ? setChoice(item) : void apply(item.asset, event.detail === 0))}
+        onClick={(event) => {
+          if (!mobile) void apply(item.asset, event.detail === 0)
+          else if (candidate === item) dismiss()
+          else setChoice(item)
+        }}
       >
         <Thumbnail client={client} item={item} />
         <span className="background-caption">
@@ -488,9 +529,9 @@ export function BackgroundPicker({
       inert={suspended}
       onKeyDown={navigateGrid}
     >
-      <header className="stage-wardrobe-heading">
+      <header {...swipe} className="stage-wardrobe-heading">
         <h2>背景</h2>
-        <Button size="icon" variant="ghost" aria-label="收起背景" onClick={() => onClose()}>
+        <Button size="icon" variant="ghost" aria-label="收起背景" onClick={dismiss}>
           <X size={17} />
         </Button>
       </header>
@@ -523,16 +564,6 @@ export function BackgroundPicker({
           管理背景
           <ChevronRight size={14} />
         </Button>
-        {candidate && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={saving}
-            onClick={() => void apply(candidate.asset, false)}
-          >
-            应用背景
-          </Button>
-        )}
       </footer>
     </section>
   )

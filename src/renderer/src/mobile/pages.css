@@ -640,3 +640,110 @@ html[data-mobile] .setup-footer-actions button {
     animation: mobile-page-back 0.21s cubic-bezier(0.2, 0.78, 0.24, 1);
   }
 }
+
+html[data-mobile] .theatre-form-body .theatre-cast-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  position: relative;
+  align-items: stretch;
+}
+html[data-mobile] .theatre-cast-grid .theatre-actor-card {
+  min-width: 0;
+  padding: 10px;
+  gap: 8px;
+  align-content: start;
+}
+html[data-mobile] .theatre-cast-grid .theatre-actor-identity {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-block: 4px;
+  gap: 5px;
+}
+html[data-mobile] .theatre-actor-card .theatre-side-badge,
+html[data-mobile] .theatre-actor-card .theatre-field-label {
+  display: none;
+}
+html[data-mobile] .theatre-cast-grid .theatre-swap {
+  position: absolute;
+  left: 50%;
+  top: 24px;
+  transform: translateX(-50%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  box-shadow: 0 1px 8px var(--shadow-ink);
+}
+html[data-mobile] .theatre-actor-card :is(.theatre-field, .search-select, .field-input) {
+  min-width: 0;
+  max-width: 100%;
+}
+html[data-mobile] .home-sidebar .chat-more {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+html[data-mobile] .mobile-chat-menu {
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0 auto;
+  padding: 12px 18px calc(12px + var(--safe-b));
+  background: var(--background);
+  color: var(--foreground);
+  width: 100%;
+  max-width: 500px;
+  border-radius: 20px 20px 0 0;
+  border: 0;
+}
+.mobile-chat-menu::backdrop,
+html[data-mobile] dialog.floating-dialog.offline-chat-page::backdrop {
+  background: #11142070;
+}
+.mobile-chat-menu button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 52px;
+  gap: 12px;
+}
+.mobile-chat-menu svg {
+  width: 20px;
+}
+.mobile-chat-menu button:last-child {
+  color: var(--destructive);
+}
+html[data-mobile] dialog.floating-dialog.offline-chat-page {
+  inset: auto 0 max(0px, calc(100dvh - var(--mobile-height)));
+  height: auto;
+  max-height: calc(var(--mobile-height) - var(--bar-t));
+  padding-top: 0;
+  border-radius: 22px 22px 0 0;
+}
+html[data-mobile] .offline-chat-page :is(.stage-storage, .floating-dialog-page) {
+  height: auto;
+  min-height: 0;
+}
+.offline-chat-page .chat-size {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.chat-size span:last-child,
+.chat-save-scope label > span:last-child {
+  margin-left: auto;
+  color: var(--muted-foreground);
+}
+
+html[data-mobile] .theatre-actor-card :is(.field-input, .search-select) {
+  min-height: 44px;
+  width: 100%;
+  text-align: center;
+  text-align-last: center;
+  text-overflow: ellipsis;
+}
+html[data-mobile] .theatre-actor-identity select {
+  font-weight: 600;
+  background-color: transparent;
+  border-color: transparent;
+}

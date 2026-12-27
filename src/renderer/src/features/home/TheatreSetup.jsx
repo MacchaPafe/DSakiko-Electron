@@ -3,7 +3,8 @@ import { ToolMenu } from './ToolControls.jsx'
 import { AttachmentDraft } from './attachments.js'
 import { AttachmentList, AddAttachments } from './AttachmentList.jsx'
 import { useEffect, useId, useState, useSyncExternalStore } from 'react'
-import { ChevronRight, Play, SlidersHorizontal, Square, X } from 'lucide-react'
+import { useMobileLayout } from '../../mobile/layout.js'
+import { ArrowLeftRight, ChevronRight, Play, SlidersHorizontal, Square, X } from 'lucide-react'
 import { SelectField } from '../../components/ui/SelectField.jsx'
 import { Choice } from '../../components/ui/Choice.jsx'
 import { Button } from '../../components/ui/button.jsx'
@@ -84,6 +85,7 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
     }
   }, [ids, client])
 
+  const mobile = useMobileLayout()
   function choose(index, id) {
     setIds((old) =>
       old.map((value, position) => {
@@ -164,6 +166,8 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
     const role = roles.find((item) => item.id === id)
     const definition = definitions[id]
     const actorName = definition?.name ?? role?.displayName ?? id
+    const RoleChoice = mobile ? SelectField : Choice
+    const Identity = mobile && !chat && roles.length <= 10 ? 'label' : 'div'
     const sideBadge = index === 0 ? '左侧' : '右侧'
     const sideLabel = index === 0 ? '左侧演员' : '右侧演员'
     const formOptions = (definition?.forms ?? []).map((form) => ({
@@ -173,14 +177,25 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
 
     return (
       <article className="theatre-actor-card" key={index}>
-        <div className="theatre-actor-identity">
-          <CharacterAvatar role={role ?? definition} client={client} size={36} />
-          <div className="theatre-actor-title">
-            <span className="theatre-side-badge">{sideBadge}</span>
-            <strong className="theatre-actor-name">{actorName}</strong>
-          </div>
-        </div>
-        {!chat && (
+        <Identity className="theatre-actor-identity">
+          <CharacterAvatar role={role ?? definition} client={client} size={mobile ? 64 : 36} />
+          {(!mobile || chat) && (
+            <div className="theatre-actor-title">
+              <span className="theatre-side-badge">{sideBadge}</span>
+              <strong className="theatre-actor-name">{actorName}</strong>
+            </div>
+          )}
+          {mobile && !chat && (
+            <SelectField
+              label={sideLabel}
+              options={roleOptions}
+              value={id}
+              disabled={busy}
+              onChange={(value) => choose(index, value)}
+            />
+          )}
+        </Identity>
+        {!mobile && !chat && (
           <div className="theatre-field">
             <span className="theatre-field-label">选择角色</span>
             <Choice
@@ -195,7 +210,7 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
         {formOptions.length > 1 && (
           <div className="theatre-field">
             <span className="theatre-field-label">角色人格</span>
-            <Choice
+            <RoleChoice
               label={sideLabel + '人格'}
               options={formOptions}
               value={characters[id]?.formId ?? definition.defaultFormId}
@@ -266,6 +281,19 @@ export function TheatreSetup({ client, flow, roles, chat, personalityBusy, close
       <div className="theatre-form-body">
         <section className="theatre-cast-grid" aria-label="参演角色">
           {ids.map(renderActorCard)}
+          {mobile && !chat && ids.length === 2 && (
+            <Button
+              aria-label="交换两位角色"
+              variant="secondary"
+              className="theatre-swap"
+              size="icon"
+              disabled={busy}
+              onClick={() => setIds((old) => [...old].reverse())}
+              type="button"
+            >
+              <ArrowLeftRight />
+            </Button>
+          )}
         </section>
         {chat && ids.some((id) => definitions[id]?.forms.length > 1) && (
           <small>切换人格可能影响后续剧本的角色表现和提示词缓存命中率。</small>

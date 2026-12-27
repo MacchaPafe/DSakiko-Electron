@@ -1,3 +1,4 @@
+import { useLookDismiss } from './use-look-dismiss.js'
 import { characterFormName } from './character-form.js'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, X } from 'lucide-react'
@@ -73,6 +74,8 @@ export function StageWardrobe({
   onActor,
   onChoose,
   previewActor,
+  pickerDismiss,
+  onApplied,
   onManage,
   onRetryModel,
   onClose
@@ -152,27 +155,12 @@ export function StageWardrobe({
     previewActor.previewOutfit(candidate.presentation)
     return () => previewActor.previewOutfit(null)
   }, [previewActor, candidate])
-  if (!open) return null
   const chosen = candidate ?? selected
   const shown = stageState.shownOutfitKey
   const current = shown
     ? (models.find((item) => item === chosen && stageModelKey(item.presentation) === shown) ??
       models.find((item) => stageModelKey(item.presentation) === shown))
     : null
-
-  async function handleChooseForm(nextFormId) {
-    if (!onChooseForm || switchingForm || personaBusy || nextFormId === formId) return
-    setFormError(null)
-    setSwitchingForm(true)
-    try {
-      await onChooseForm(nextFormId)
-      if (hasChat) setSwitchHintSeq((value) => value + 1)
-    } catch (error) {
-      setFormError(error.message)
-    } finally {
-      setSwitchingForm(false)
-    }
-  }
 
   async function choose(model) {
     if (savingDraft || savingId !== null) return
@@ -184,7 +172,10 @@ export function StageWardrobe({
     setSavingId(model.id)
     try {
       await onChoose(form.id, model)
-      if (previewActor) onClose()
+      if (previewActor) {
+        if (selected) onApplied?.(role.id, form.id, selected, model.id)
+        onClose()
+      }
     } catch (error) {
       setSaveError({
         id: model.id,
@@ -193,6 +184,34 @@ export function StageWardrobe({
       })
     } finally {
       setSavingId(null)
+    }
+  }
+
+  function dismiss() {
+    if (savingId !== null) return
+    if (
+      candidate &&
+      candidate === current &&
+      !savingDraft &&
+      !switchingForm &&
+      stageState.failedOutfitKey !== shown
+    )
+      void choose(candidate)
+    else onClose()
+  }
+  const swipe = useLookDismiss(open ? pickerDismiss : null, dismiss)
+  if (!open) return null
+  async function handleChooseForm(nextFormId) {
+    if (!onChooseForm || switchingForm || personaBusy || nextFormId === formId) return
+    setFormError(null)
+    setSwitchingForm(true)
+    try {
+      await onChooseForm(nextFormId)
+      if (hasChat) setSwitchHintSeq((value) => value + 1)
+    } catch (error) {
+      setFormError(error.message)
+    } finally {
+      setSwitchingForm(false)
     }
   }
 
@@ -220,6 +239,7 @@ export function StageWardrobe({
     if (savingDraft || savingId !== null) return
     if (!previewActor) return void choose(model)
     if (failed) return onRetryModel()
+    if (candidate === model && current === model) return dismiss()
     setPreview(model)
   }
 
@@ -237,7 +257,9 @@ export function StageWardrobe({
           data-outfit-option
           data-selected={model === chosen || undefined}
           aria-pressed={active}
-          aria-disabled={savingDraft || savingId !== null || (!failed && model === chosen)}
+          aria-disabled={
+            savingDraft || savingId !== null || (!failed && model === chosen && model !== candidate)
+          }
           onClick={() => selectOutfit(model, failed)}
         >
           <span className="stage-outfit-name">
@@ -249,7 +271,7 @@ export function StageWardrobe({
           {active && (
             <span className="stage-outfit-current">
               <Check size={14} />
-              {model === candidate ? '预览' : '当前'}
+              {!pickerDismiss && '当前'}
             </span>
           )}
           {changing && (
@@ -284,12 +306,12 @@ export function StageWardrobe({
       aria-labelledby={id + '-title'}
       onKeyDown={navigateOutfits}
     >
-      <header className="stage-wardrobe-heading">
+      <header {...swipe} className="stage-wardrobe-heading">
         <div>
           <h2 id={id + '-title'}>{hasMultipleForms ? '人格与服装' : '服装'}</h2>
           {subtitle && <p>{subtitle}</p>}
         </div>
-        <Button variant="ghost" size="icon" aria-label="收起服装" onClick={onClose}>
+        <Button variant="ghost" size="icon" aria-label="收起服装" onClick={dismiss}>
           <X size={17} />
         </Button>
       </header>
@@ -363,16 +385,6 @@ export function StageWardrobe({
           管理服装
           <ChevronRight size={14} aria-hidden="true" />
         </Button>
-        {candidate && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={savingDraft || !!savingId || current !== candidate}
-            onClick={() => void choose(candidate)}
-          >
-            确认换装
-          </Button>
-        )}
       </footer>
     </section>
   )

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
+import { offlineDownloadInfo } from '../../src/backend/conversation/offline-download-info.js'
 import { Performance } from '../../src/backend/performance/interface.js'
 import { startHttpServer } from '../../src/server/http-server.js'
 import { createBackendClient } from '../../src/renderer/src/backend/client.js'
@@ -1669,6 +1670,10 @@ test('删除已成功创建的首轮后，迟到的同一业务请求不能重�
   expect(history).not.toHaveProperty('meta')
   const offline = await api.getOfflineHistory(chatId, { replay: true })
   expect(offline.stage.slots[0].id).toBe('sakiko')
+  expect(offline).not.toHaveProperty('downloadInfo')
+  const estimate = await api.getOfflineHistory(chatId, { replay: true, includeDownloadInfo: true })
+  expect(estimate.downloadInfo).toMatchObject({ objects: {}, sizes: {} })
+  expect(estimate.rows).toEqual(offline.rows)
   const refresh = await api.getOfflineHistory(chatId, {
     replay: true,
     rowsVersion: offline.rowsVersion
@@ -1922,4 +1927,23 @@ test('旧单人存档逐轮迁移，保留姓名，解除模型引用且再次�
   expect((await assets.state()).assets[old.id]).toBeUndefined()
   await store.migrateReplayScenes(characters)
   expect((await store.load(chatId)).chat.revision).toBe(chat.revision)
+})
+
+test('离线预估只读取一次重复媒体并按文件摘要共享模型内容', async () => {
+  const file = { digest: 'a'.repeat(64), size: 10 }
+  const assets = {
+    inspect: async ({ id }) => ({ purpose: id === 'model' ? 'live2d' : 'audio' }),
+    read: vi.fn(async () => Buffer.from('audio')),
+    modelMetadata: async () => ({ manifest: { version: 1, entry: file, files: { same: file } } })
+  }
+  const scene = { slots: [{ presentation: { model: { id: 'model' } } }] }
+  const { objects, sizes } = await offlineDownloadInfo(
+    assets,
+    [{ audio: 'test' }, { audio: 'test' }],
+    [scene, scene]
+  )
+  expect(assets.read).toHaveBeenCalledTimes(1)
+  expect(objects['model:model']).toEqual([file.digest])
+  expect(sizes[objects['file:test'][0]]).toBe(5)
+  expect(sizes[file.digest]).toBe(10)
 })

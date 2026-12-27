@@ -324,6 +324,7 @@ export function createPhoneHistory(info, storage, bridge = native) {
     const fetchPage = (before) =>
       client.conversations.getOfflineHistory(id, {
         replay: true,
+        ...(checkpoint && !before && { includeDownloadInfo: true }),
         before,
         ...(rowsVersion && { rowsVersion })
       })

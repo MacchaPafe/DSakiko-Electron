@@ -34,6 +34,8 @@ export function useMobileBack(enabled, dismiss, sheet) {
 
   useEffect(() => {
     if (!enabled) return
+    const root = document.documentElement
+    if (root.hasAttribute('data-android')) root.dataset.backActive = ''
     let watcher
     function arm() {
       watcher = new window.CloseWatcher()
@@ -57,6 +59,7 @@ export function useMobileBack(enabled, dismiss, sheet) {
       arm()
     else window.addEventListener('keydown', key)
     return () => {
+      delete root.dataset.backActive
       watcher?.destroy()
       window.removeEventListener('keydown', key)
     }

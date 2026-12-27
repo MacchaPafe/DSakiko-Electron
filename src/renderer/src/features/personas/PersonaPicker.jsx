@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { UserRound } from 'lucide-react'
+import { UserRound, LockKeyhole, ChevronRight } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Choice } from '../../components/ui/Choice.jsx'
 import { CharacterAvatar } from '../home/CharacterAvatar.jsx'
@@ -7,7 +7,7 @@ import { personaOptions } from './source.js'
 import './personas.css'
 
 /** @param {object} props 当前草稿、会话和打开查看器的回调。 @returns {import('react').ReactElement|null} 输入区工具栏的纯图标身份入口。 */
-export function IdentityButton({ state, flow, onOpen }) {
+export function IdentityButton({ mobile, state, flow, onOpen }) {
   const { chatId, characterId } = state.target
   if (!chatId && !characterId) return null
   if (chatId && !state.snapshot?.chat.userPersona) return null
@@ -19,6 +19,19 @@ export function IdentityButton({ state, flow, onOpen }) {
   const name = problem ? '来源不可用' : persona?.displayName || '无身份'
   const label = '我的身份 · ' + name
   const title = chatId ? '当前对话身份：' + name + '（已锁定）' : '我的身份：' + name
+  if (mobile)
+    return (
+      <button
+        className="input-info"
+        onClick={onOpen}
+        aria-label={title}
+        disabled={!chatId && state.sending}
+      >
+        <span>我的身份</span>
+        <span>{name}</span>
+        {chatId ? <LockKeyhole /> : <ChevronRight />}
+      </button>
+    )
   return (
     <Button
       className="persona-trigger"
@@ -128,7 +141,12 @@ export function PersonaPicker({ flow, state, onManage, onClose }) {
         </Button>
       )}
       {frozen && (
-        <div className="persona-picker-snapshot" role="region" aria-label="对话身份详情" tabIndex={0}>
+        <div
+          className="persona-picker-snapshot"
+          role="region"
+          aria-label="对话身份详情"
+          tabIndex={0}
+        >
           <PersonaPreview client={client} persona={preview} />
         </div>
       )}
