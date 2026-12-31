@@ -427,6 +427,7 @@ export async function createCoreBackend({
   }
   conversations.interactions = interactions
   const outfits = new Outfits({
+    previewCache: backgrounds.source.previewCache,
     appDataRoot,
     cacheRoot,
     assets,

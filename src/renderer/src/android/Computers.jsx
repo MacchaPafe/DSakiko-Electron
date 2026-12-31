@@ -2,6 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronRight, Laptop, RefreshCw, Smartphone } from 'lucide-react'
 import { native } from './bridge.js'
 
+/** @param {object} props 同名电脑在列表里用上次成功连接的主机地址区分。 @returns {import('react').ReactElement} */
+export function ComputerName({ pc, machines, label = pc.name }) {
+  const name = pc.nickname || label
+  const duplicate = machines.some((item) => item !== pc && (item.nickname || item.name) === name)
+  return (
+    <bdi>
+      {name}
+      {duplicate && <span>{new URL(pc.origin).hostname}</span>}
+    </bdi>
+  )
+}
+
 /** @param {object} props 欢迎页当前可见的电脑与连接操作。 @returns {import('react').ReactElement} */
 export function Computers({
   machines,
@@ -97,12 +109,7 @@ export function Computers({
           }
         >
           <Laptop />
-          <bdi>
-            {pc.nickname || label}
-            {machines.filter((m) => (m.nickname || m.name) === (pc.nickname || pc.name)).length > 1
-              ? ' · ' + pc.fingerprint.slice(0, 5)
-              : ''}
-          </bdi>
+          <ComputerName pc={pc} label={label} machines={machines} />
           <small data-online={!!seen && !pc.revoked && !pc.retained}>{status}</small>
         </button>
         <button

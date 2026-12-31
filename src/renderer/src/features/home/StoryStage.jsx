@@ -75,6 +75,8 @@ export function StoryRail({
   chatId,
   client,
   expanded,
+  stageSlot,
+  picking,
   onExpand,
   onHide,
   onExit,
@@ -95,7 +97,12 @@ export function StoryRail({
   let replayLabel = '回放'
   if (replaying) replayLabel = '停止'
   return (
-    <nav className="story-rail" aria-label="剧情舞台工具栏">
+    <nav
+      className="story-rail"
+      aria-label="剧情舞台工具栏"
+      hidden={picking}
+      data-open={expanded || undefined}
+    >
       <button
         className="story-rail-toggle"
         onClick={onExpand}
@@ -124,6 +131,7 @@ export function StoryRail({
           <span>自动</span>
         </button>
         <StageMuteButton story sound={sound} />
+        {mobile && <div className="story-looks" ref={stageSlot} />}
         {!mobile && (
           <button onClick={onTools} aria-expanded={toolsOpen}>
             <Settings2 />

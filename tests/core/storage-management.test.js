@@ -215,6 +215,11 @@ test('在线图库缩略图单独统计和清理，清理前的请求不会重�
   const { source } = backend.backgrounds
   const previewName = 'a'.repeat(64) + '.png'
   const cached = await put(directories.cacheRoot, 'background-previews/' + previewName, '缓存')
+  const outfit = await put(
+    directories.cacheRoot,
+    'background-previews/' + 'b'.repeat(64) + '.thumb',
+    '服装'
+  )
   const temporary = await put(
     directories.cacheRoot,
     'background-previews/' + previewName + '.' + randomUUID() + '.tmp',
@@ -228,7 +233,7 @@ test('在线图库缩略图单独统计和清理，清理前的请求不会重�
     const cache = (await storage.overview()).find(({ id }) => id === 'cacheRoot')
     return cache.entries.find(({ name }) => name === '在线图库缩略图')
   }
-  const bytes = Buffer.byteLength('缓存暂存')
+  const bytes = Buffer.byteLength('缓存暂存服装')
   expect(await usage()).toMatchObject({ bytes })
   expect((await storage.preview()).find(({ id }) => id === 'background-previews').bytes).toBe(bytes)
 
@@ -255,7 +260,7 @@ test('在线图库缩略图单独统计和清理，清理前的请求不会重�
     download.resolve(png)
     await pending
   }
-  for (const file of [cached, temporary])
+  for (const file of [cached, outfit, temporary])
     await expect(access(file)).rejects.toMatchObject({ code: 'ENOENT' })
   for (const file of [unknown, builtin]) await expect(access(file)).resolves.toBeUndefined()
   expect(await usage()).toBeUndefined()

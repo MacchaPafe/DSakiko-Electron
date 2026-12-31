@@ -644,31 +644,89 @@ html[data-mobile] .home-page[data-story] .story-rail {
   background: none;
   max-height: calc(100% - var(--story-rail-top) - var(--base-b));
 }
-/* 小剧场多一项剧场设定。先收紧按钮内边距，极矮视口仍可滚动。 */
-html[data-mobile] .story-rail .story-strip button {
-  flex: 0 1 44px;
-  min-height: 38px;
-  padding: 1px;
-  line-height: 1.2;
-  gap: 1px;
+/* 展开后只有一块工具面板。播放、外观和其他命令各占一行。 */
+html[data-mobile] .home-page[data-story] .story-rail[data-open] {
+  width: min(214px, calc(100% - var(--story-rail-right) - var(--edge-l)));
+  padding: 6px;
+  border-radius: 22px;
+  background: var(--glass-composer);
+  color: var(--foreground);
+  box-shadow: 0 8px 28px var(--shadow-ink);
+  backdrop-filter: blur(16px);
 }
-html[data-mobile]
-  .story-rail
-  .story-strip
-  button:is([aria-pressed='true'], [aria-expanded='true']) {
-  background: #384766;
-  color: #e3faff;
-  text-shadow: 0 0 5px #6fedff;
+html[data-mobile] .story-rail[data-open] .story-rail-toggle {
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  color: var(--foreground);
+  background: transparent;
+  box-shadow: none;
+  border: none;
 }
-html[data-mobile] .story-rail .story-rail-toggle {
-  position: relative;
-  z-index: 1;
+html[data-mobile] .story-rail[data-open]::before {
+  content: '剧情工具';
+  position: absolute;
+  left: 18px;
+  top: 17px;
+  font-size: 15px;
+  font-weight: 600;
 }
 html[data-mobile] .story-rail .story-strip {
-  margin-top: calc(-1 * var(--story-rail-radius));
-  padding-top: var(--story-rail-radius);
-  background: rgb(195 200 225 / 82%);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 2px;
+  gap: 4px;
+  border-radius: 14px;
   scrollbar-width: none;
+}
+html[data-mobile] .story-rail .story-strip:not([hidden]) {
+  display: grid;
+}
+html[data-mobile] .story-looks {
+  grid-column: 1 / -1;
+  border-block: 1px solid var(--border);
+  padding-block: 5px;
+}
+html[data-mobile] .home-page[data-story] .story-looks .stage-toolbar {
+  position: static;
+  color: inherit;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  gap: 2px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(44px, 1fr));
+}
+html[data-mobile] .story-rail .story-strip :is(button, .stage-toolbar > button) {
+  display: grid;
+  width: 100%;
+  height: auto;
+  min-height: 54px;
+  padding: 4px 1px;
+  place-content: center;
+  justify-items: center;
+  border-radius: 12px;
+  gap: 4px;
+  line-height: 1.25;
+  color: inherit;
+  font-size: 12px;
+  text-shadow: none;
+}
+html[data-mobile] .story-rail .story-strip .stage-toolbar :is(.toolbar-grip, .toolbar-toggle),
+html[data-mobile] .story-strip button + button::before {
+  display: none;
+}
+html[data-mobile] .story-rail .story-strip button:is([aria-pressed='true'], :active) {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+html[data-mobile] .story-strip .story-lock {
+  color: currentColor;
 }
 @media (prefers-reduced-motion: no-preference) {
   html[data-mobile] .story-rail .story-strip {
@@ -722,11 +780,6 @@ html[data-mobile] .mobile-rotate {
     padding-inline: 12px;
     color: #b6e3ff;
   }
-}
-html[data-mobile] .home-page[data-story] .home-stage .stage-toolbar {
-  top: var(--bar-t);
-  right: calc(var(--story-rail-right) + var(--story-rail-width) + 8px);
-  max-width: calc(100% - var(--story-rail-right) - var(--story-rail-width) - var(--edge-l) - 12px);
 }
 @media (max-height: 465px) {
   html[data-mobile] .home-brand img:first-child {
@@ -843,6 +896,96 @@ html[data-mobile] .home-sidebar[data-back-finishing],
 html[data-mobile] .home-page:has(.home-sidebar[data-back-finishing]) .mobile-shade {
   transition: none;
 }
-html[data-mobile] dialog[data-back-finishing] .settings-sidebar {
-  animation: none;
+/* 顶栏两侧分别避让中央的记录把手。窄屏保留图标及完整可访问名称。 */
+html[data-mobile] .home-page[data-full] .mobile-grip {
+  width: clamp(44px, calc(100% - 288px), 144px);
+}
+@media (max-width: 370px) {
+  html[data-mobile] .home-page[data-full] .mobile-story {
+    width: 44px;
+    padding: 0;
+  }
+  html[data-mobile] .home-page[data-full] .mobile-story span {
+    display: none;
+  }
+}
+html[data-mobile] .home-subtitle .muted-preview-notice {
+  margin: 0;
+  color: inherit;
+  align-items: center;
+}
+html[data-mobile] .home-subtitle .muted-preview-notice button {
+  min-height: 44px;
+}
+html[data-mobile] .home-subtitle .subtitle-replay {
+  width: 44px;
+  height: 44px;
+  margin-block: -6px;
+}
+
+html[data-mobile] .home-page[data-story] .home-stage {
+  --muted: var(--secondary);
+}
+html[data-mobile] .home-page[data-story]:has(.story-rail[data-open]) .local-end {
+  display: none;
+}
+html[data-mobile] [data-story] .theatre-actor-tabs {
+  background: var(--secondary);
+}
+html[data-mobile] [data-story] .theatre-actor-tabs button:not([aria-pressed='true']) {
+  color: var(--foreground);
+}
+/* 侧边预览给角色和系统手势留出空间，横向收起方向与所在边一致。 */
+@media (orientation: landscape) {
+  html[data-android] dialog.local-look-panel[data-story][open] {
+    animation-name: look-enter-side;
+  }
+  @keyframes look-enter-side {
+    from {
+      transform: translateX(24px);
+      opacity: 0.4;
+    }
+  }
+  html[data-mobile] .home-page[data-story] .home-stage .stage-wardrobe,
+  html[data-android] dialog.local-look-panel[data-story] {
+    --look-exit: 1;
+    --look-gap: max(12px, var(--edge-r), var(--edge-l));
+    inset: var(--bar-t) var(--look-gap) auto auto;
+    margin: 0;
+    width: min(clamp(236px, 36vw, 380px), 100% - 2 * var(--look-gap));
+    height: auto;
+    max-height: calc(var(--mobile-height) - var(--bar-t) - var(--base-b));
+    padding: 8px 12px;
+    border-radius: 20px;
+    background: var(--glass-composer);
+    box-shadow: 0 8px 30px var(--shadow-ink);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  html[data-mobile] .home-page[data-story] .home-stage .stage-wardrobe[data-look-left],
+  html[data-android] dialog.local-look-panel[data-story][data-look-left] {
+    --look-exit: -1;
+    left: var(--look-gap);
+    right: auto;
+  }
+  html[data-mobile] [data-story] .stage-wardrobe-heading {
+    touch-action: pan-y;
+    align-items: center;
+  }
+  html[data-mobile] [data-story] .stage-wardrobe-list {
+    min-height: 58px;
+  }
+  html[data-mobile] [data-story] .stage-outfit-option {
+    min-height: 44px;
+  }
+  html[data-android] dialog.local-look-panel[data-story] .local-look {
+    max-height: none;
+    padding: 4px;
+    overflow: visible;
+    background: transparent;
+  }
+  html[data-android] dialog.local-look-panel[data-story]::backdrop {
+    backdrop-filter: none;
+    background: #10142222;
+  }
 }

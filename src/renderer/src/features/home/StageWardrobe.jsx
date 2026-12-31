@@ -300,6 +300,7 @@ export function StageWardrobe({
   return (
     <section
       className="stage-wardrobe"
+      data-look-left={participants?.[1]?.id === role.id || undefined}
       ref={panelRef}
       id={id}
       role="dialog"

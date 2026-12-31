@@ -3,7 +3,7 @@ import { platformHost } from '../host/platform.js'
 
 /** @param {object} props 本机临时预览只修改舞台展示，不传给输入会话或共享设置。
  * @returns {import('react').ReactElement} 复用主页的工具按钮打开本机资源。 */
-export function LocalLooks({ actors, target, panel, onClose, preview, change }) {
+export function LocalLooks({ story, actors, target, panel, onClose, preview, change }) {
   const store = platformHost().offline
   const { index } = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const [active, select] = useState(actors[0])
@@ -46,7 +46,15 @@ export function LocalLooks({ actors, target, panel, onClose, preview, change }) 
     )
   }
   return (
-    <dialog className="computer-sheet" data-back-view="sheet" ref={dialog} onCancel={onClose}>
+    <dialog
+      className="computer-sheet local-look-panel"
+      data-story={story || undefined}
+      data-look-left={(panel === 'outfits' && actors[1] === active) || undefined}
+      data-back-view="sheet"
+      ref={dialog}
+      onCancel={onClose}
+      aria-label="本机预览"
+    >
       <div className="local-look">
         <h3>本机预览</h3>
         <p>仅在当前舞台显示，电脑上的设置保持不变。</p>
@@ -66,8 +74,10 @@ export function LocalLooks({ actors, target, panel, onClose, preview, change }) 
           </>
         ) : (
           <>
-            <button onClick={() => apply({ background: null })}>默认背景</button>
-            {index.images.filter((i) => !i.avatar && !i.media).map(picture)}
+            <div className="local-look-pictures">
+              <button onClick={() => apply({ background: null })}>默认背景</button>
+              {index.images.filter((i) => !i.avatar && !i.media).map(picture)}
+            </div>
           </>
         )}
         <button onClick={onClose}>返回</button>

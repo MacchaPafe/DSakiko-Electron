@@ -634,7 +634,7 @@ html[data-mobile] .setup-footer-actions button {
   }
   html[data-mobile]
     :is(
-      .settings-sidebar,
+      .settings-sidebar[data-enter],
       .role-manager:not([data-role-detail]) .role-columns:not(.persona-columns) > aside
     ) {
     animation: mobile-page-back 0.21s cubic-bezier(0.2, 0.78, 0.24, 1);

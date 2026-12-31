@@ -1,3 +1,4 @@
+import { onlineThumbnail, useGalleryThumbnail } from './use-gallery-thumbnail.js'
 import { pendingDownloads } from './download-jobs.js'
 import { describeDownload } from './download-presentation.js'
 import { characterFormName } from './character-form.js'
@@ -189,39 +190,10 @@ export function CharacterAffiliationForm({ client, role, onClose, onSaved }) {
 }
 
 function Thumbnail({ load, className }) {
-  const image = useRef(null)
-  const [url, setUrl] = useState(null)
-  useEffect(() => {
-    if (!load) return
-    let current = true
-    let release
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return
-        observer.disconnect()
-        void load((next) => {
-          if (current) setUrl(next)
-        })
-          .then((result) => {
-            if (!result) return
-            release = result.release
-            if (current) setUrl(result.url)
-            else release?.()
-          })
-          .catch(() => {})
-      },
-      { rootMargin: '180px' }
-    )
-    observer.observe(image.current)
-    return () => {
-      current = false
-      observer.disconnect()
-      release?.()
-    }
-  }, [load])
+  const { ref, url, failed } = useGalleryThumbnail(load)
   return (
-    <div ref={image} className={'outfit-thumbnail ' + className}>
-      {url ? <img src={url} alt="" /> : <Shirt aria-hidden="true" />}
+    <div ref={ref} className={'outfit-thumbnail ' + className}>
+      {url ? <img src={url} alt="" onError={failed} /> : <Shirt aria-hidden="true" />}
     </div>
   )
 }
@@ -348,14 +320,16 @@ function OutfitFormPicker({ options, value, onChange }) {
 }
 
 function DownloadOutfit({ client, target, item, status, tryModel, onDownload, onTry }) {
-  const [load] = useState(() =>
-    item.thumbnail
-      ? async () => {
-          const url = await client.outfits.getThumbnail(target, item.source, item.id)
-          return url && { url }
-        }
-      : null
-  )
+  const { source, id, thumbnailKey } = item
+  const read = useCallback(() => {
+    // 有些来源会原地更新同名图片，设备缓存最多复用一周。旧电脑未返回版本时直接读取。
+    const week = Math.floor(Date.now() / (7 * 86400000))
+    const digest = thumbnailKey ? 'outfit:' + week + ':' + thumbnailKey : null
+    return onlineThumbnail(digest, () =>
+      client.outfits.getThumbnail(target, source, id, thumbnailKey)
+    )
+  }, [client, target, source, id, thumbnailKey])
+  const load = item.thumbnail ? read : null
   function download() {
     if (tryModel) onTry('try', tryModel)
     else onDownload(item)

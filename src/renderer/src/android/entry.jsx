@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowLeft, Laptop, QrCode, Unplug, X } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Laptop, Pencil, QrCode, Unplug, X } from 'lucide-react'
 import { connectionSamples } from './connectivity.js'
 import { AndroidUpdates } from './AndroidUpdates.jsx'
 import { formatBytes } from '../features/setup/presentation.js'
@@ -11,7 +11,7 @@ import { LocalLooks } from './OfflineStage.jsx'
 import { OfflineStatus, PendingText } from './OfflineHistory.jsx'
 import { createStageLibrary } from './stage-library.js'
 import { createPhoneHistory } from './phone-history.js'
-import { Computers } from './Computers.jsx'
+import { ComputerName, Computers } from './Computers.jsx'
 import { parseDeviceLink } from '../../../shared/contracts/device-auth.js'
 import { useMobileBack } from '../mobile/use-mobile-back.js'
 import { installMobileLayout } from '../mobile/layout.js'
@@ -319,7 +319,6 @@ export function Welcome({ initial, dismiss }) {
       current: !!initial.owner && machineKey(pc) === machineKey(initial.owner)
     }))
   )
-  const [size, setSize] = useState(null)
   const [nickname, rename] = useState('')
   const [reuse, offer] = useState(null)
   const [waiting, setWaiting] = useState(false)
@@ -551,16 +550,7 @@ export function Welcome({ initial, dismiss }) {
   function choose(pc) {
     setKeep(true)
     select(pc)
-    setSize(null)
     rename(pc?.nickname ?? '')
-    if (pc) {
-      const current = ++attempt.current
-      native('stageUsage', pc)
-        .then((bytes) => {
-          if (attempt.current === current) setSize(bytes)
-        })
-        .catch(() => {})
-    }
     setPanel('')
     setValue('')
     setProblem(null)
@@ -663,7 +653,11 @@ export function Welcome({ initial, dismiss }) {
             <div className="pc-row">
               <button onClick={() => choose(currentMachine)}>
                 <Laptop />
-                <bdi>{owner.name}</bdi>
+                {currentMachine ? (
+                  <ComputerName pc={currentMachine} machines={machines} />
+                ) : (
+                  <bdi>{owner.name}</bdi>
+                )}
                 <small>{owner.offline ? '离线' : '已连接'}</small>
               </button>
               <button aria-label="管理电脑" onClick={() => choose(currentMachine)}>
@@ -686,7 +680,7 @@ export function Welcome({ initial, dismiss }) {
               .map((pc) => (
                 <div className="pc-row" key={machineKey(pc)}>
                   <button onClick={() => (pc.retained ? choose(pc) : connect(pc))}>
-                    {pc.nickname || pc.name}
+                    <ComputerName pc={pc} machines={machines} />
                   </button>
                   <button onClick={() => choose(pc)}>管理</button>
                 </div>
@@ -720,10 +714,29 @@ export function Welcome({ initial, dismiss }) {
                     返回
                   </button>
                 )}
-                <h2>{selected.nickname || selected.name}</h2>
-                <button onClick={() => setPanel(panel === 'rename' ? '' : 'rename')}>
-                  修改本机备注
-                </button>
+                <div className="pc-summary">
+                  <h2>
+                    <bdi>{selected.nickname || selected.name}</bdi>
+                  </h2>
+                  <button
+                    aria-label="修改本机备注"
+                    aria-expanded={panel === 'rename'}
+                    onClick={() => setPanel(panel === 'rename' ? '' : 'rename')}
+                  >
+                    <Pencil />
+                  </button>
+                  <span>
+                    {selected.retained
+                      ? '仅离线'
+                      : selected.revoked
+                        ? '需重新授权'
+                        : selected.current
+                          ? owner.offline
+                            ? '离线'
+                            : '已连接'
+                          : '已配对'}
+                  </span>
+                </div>
                 {panel === 'rename' && (
                   <form
                     onSubmit={(e) => {
@@ -741,22 +754,68 @@ export function Welcome({ initial, dismiss }) {
                     <button type="submit">保存</button>
                   </form>
                 )}
-                <p>
-                  {selected.origin.split('://')[1]} · {selected.fingerprint.slice(0, 6)}
-                  {size != null && ' · 本机资源与记录 ' + formatBytes(size)}
-                </p>
-                {selected.current &&
-                  localStorage.getItem('dsakiko.ui.android.developer') === 'true' && (
-                    <ConnectionDetails />
+                <dl className="pc-info">
+                  <dt>IP</dt>
+                  <dd>{new URL(selected.origin).hostname}</dd>
+                  {!!selected.lastConnectedAt && (
+                    <>
+                      <dt>上次连接</dt>
+                      <dd>{connectionTime(selected.lastConnectedAt)}</dd>
+                    </>
                   )}
-                {selected.addresses?.length > 1 && (
-                  <p>
-                    备用地址 ·{' '}
-                    {selected.addresses
-                      .slice(1)
-                      .map((url) => url.split('://')[1])
-                      .join('、')}
-                  </p>
+                </dl>
+                <button
+                  className="pc-expand"
+                  aria-expanded={panel === 'storage'}
+                  onClick={() => setPanel(panel === 'storage' ? '' : 'storage')}
+                >
+                  本机存储 {panel === 'storage' ? <ComputerUsage pc={selected} /> : <ChevronDown />}
+                </button>
+                <button
+                  className="pc-expand"
+                  aria-expanded={panel === 'details' || panel === 'link'}
+                  onClick={() => setPanel(panel === 'details' || panel === 'link' ? '' : 'details')}
+                >
+                  连接详情 <ChevronDown />
+                </button>
+                {(panel === 'details' || panel === 'link') && (
+                  <div className="pc-details">
+                    <dl className="pc-info">
+                      <dt>地址</dt>
+                      <dd>{new URL(selected.origin).host}</dd>
+                      {selected.addresses
+                        ?.filter((url) => url !== selected.origin)
+                        .map((url) => (
+                          <div className="pc-address" key={url}>
+                            <dt>备用地址</dt>
+                            <dd>{new URL(url).host}</dd>
+                          </div>
+                        ))}
+                      <dt>指纹</dt>
+                      <dd>{selected.fingerprint}</dd>
+                    </dl>
+                    {selected.current &&
+                      localStorage.getItem('dsakiko.ui.android.developer') === 'true' && (
+                        <ConnectionDetails />
+                      )}
+                    {!selected.retained && (
+                      <button
+                        className="pc-link"
+                        aria-expanded={panel === 'link'}
+                        onClick={() => setPanel(panel === 'link' ? 'details' : 'link')}
+                      >
+                        输入地址
+                      </button>
+                    )}
+                    {panel === 'link' && (
+                      <ConnectionForm
+                        selected={selected}
+                        submit={submit}
+                        value={value}
+                        setValue={setValue}
+                      />
+                    )}
+                  </div>
                 )}
                 {!selected.current && (
                   <button
@@ -788,34 +847,20 @@ export function Welcome({ initial, dismiss }) {
                 </button>
               </>
             )}
-            {!selected?.retained && (
+            {!selected && (
               <button
                 className="pc-link"
                 aria-expanded={panel === 'link'}
                 onClick={() => setPanel(panel === 'link' ? '' : 'link')}
               >
-                {selected ? '输入地址' : '其他连接方式'}
+                其他连接方式
               </button>
             )}
-            {panel === 'link' && (
+            {!selected && panel === 'link' && (
               <>
-                <form onSubmit={submit}>
-                  <input
-                    type={selected ? 'text' : 'password'}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck="false"
-                    aria-label={selected ? '电脑地址' : '配对链接'}
-                    placeholder={selected ? 'IP:端口' : '粘贴完整配对链接'}
-                    value={value}
-                    onChange={(e) => setValue(e.target.value)}
-                  />
-                  <button type="submit" disabled={!value.trim()}>
-                    连接
-                  </button>
-                </form>
-                {!selected && <button onClick={() => scan('photo')}>从相册选择二维码</button>}
-                {!selected && !dismiss && !problem && (
+                <ConnectionForm submit={submit} value={value} setValue={setValue} />
+                <button onClick={() => scan('photo')}>从相册选择二维码</button>
+                {!dismiss && !problem && (
                   <details>
                     <summary>应用更新</summary>
                     <AndroidUpdates webviewVersion={webviewVersion} />
@@ -823,14 +868,23 @@ export function Welcome({ initial, dismiss }) {
                 )}
               </>
             )}
-            {selected?.current && <p>如需移除这台电脑，请先断开连接，再到电脑管理中移除。</p>}
-            {selected && !selected.current && (
-              <button onClick={() => setPanel('forget')}>
+            {selected && (
+              <button
+                className="pc-forget"
+                aria-expanded={panel === 'forget'}
+                onClick={() => setPanel(panel === 'forget' ? '' : 'forget')}
+              >
                 <Unplug />
                 {selected.retained ? '删除本机数据' : '移除本机配对'}
               </button>
             )}
-            {selected && panel === 'forget' && (
+            {selected?.current && panel === 'forget' && (
+              <p>
+                请先{owner.offline ? '返回配对页' : '断开连接'}，再到电脑管理中
+                {selected.retained ? '删除本机数据' : '移除配对'}。
+              </p>
+            )}
+            {selected && !selected.current && panel === 'forget' && (
               <>
                 {!selected.retained && !selected.current && (
                   <label>
@@ -877,6 +931,58 @@ function RouteStatus({ route }) {
       ))}
       <p>局域网发现 · {route.discovery}</p>
     </div>
+  )
+}
+
+/** @param {number} time 最近一次登录成功的时间戳。 @returns {string} 手机本地时间。 */
+function connectionTime(time) {
+  const date = new Date(time)
+  const day =
+    date.toDateString() === new Date().toDateString() ? '今天' : date.toLocaleDateString('zh-CN')
+  return (
+    day +
+    ' ' +
+    date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  )
+}
+
+/** @param {object} props 仅在用户展开本机存储时统计，切换电脑后丢弃旧结果。 @returns {import('react').ReactElement} */
+function ComputerUsage({ pc }) {
+  const [size, setSize] = useState('正在计算…')
+  useEffect(() => {
+    let active = true
+    native('stageUsage', pc)
+      .then((bytes) => {
+        if (active) setSize(formatBytes(bytes))
+      })
+      .catch(() => {
+        if (active) setSize('暂时无法读取')
+      })
+    return () => {
+      active = false
+    }
+  }, [pc])
+  return <span role="status">{size}</span>
+}
+
+/** @param {object} props 已配对电脑使用手动地址，新电脑使用配对链接。 @returns {import('react').ReactElement} */
+function ConnectionForm({ selected, submit, value, setValue }) {
+  return (
+    <form onSubmit={submit}>
+      <input
+        type={selected ? 'text' : 'password'}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck="false"
+        aria-label={selected ? '电脑地址' : '配对链接'}
+        placeholder={selected ? 'IP:端口' : '粘贴完整配对链接'}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <button type="submit" disabled={!value.trim()}>
+        连接
+      </button>
+    </form>
   )
 }
 

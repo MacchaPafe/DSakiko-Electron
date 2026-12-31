@@ -1,3 +1,4 @@
+import { cachedImage, onlineThumbnail, useGalleryThumbnail } from './use-gallery-thumbnail.js'
 import { readThumbnail, thumbnailKey } from './background-thumbnail.js'
 import { useLookDismiss } from './use-look-dismiss.js'
 import { sampleBackdrop } from './scene-light.js'
@@ -42,23 +43,9 @@ function previewIdentity(item) {
   return 'preview:' + item.mirror + ':' + revision + ':' + item.key
 }
 
-async function previewBlob(client, onlineKey, signal) {
-  const url = await client.backgrounds.preview(onlineKey)
-  signal.throwIfAborted()
-  const prefix = 'data:image/png;base64,'
-  if (!url.startsWith(prefix)) throw new Error('背景缩略图格式有误。')
-  const encoded = url.slice(prefix.length)
-  const bytes = Uint8Array.fromBase64
-    ? Uint8Array.fromBase64(encoded)
-    : Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
-  return new Blob([bytes], { type: 'image/png' })
-}
-
-function usePicture(client, id, online, thumbnail = false) {
+function usePicture(client, id) {
   const [result, setResult] = useState(null)
-  const onlineKey = online?.key
-  const digest = id ? 'background:' + id : online && previewIdentity(online)
-  const key = digest ?? onlineKey
+  const key = id ? 'background:' + id : null
   useEffect(() => {
     if (!key) return
     const cache = optionalPlatform()?.resourceCache
@@ -76,7 +63,6 @@ function usePicture(client, id, online, thumbnail = false) {
       if (!signal.aborted) setResult({ key, error: true })
     }
     async function download(requestSignal) {
-      if (!id) return previewBlob(client, onlineKey, requestSignal)
       // 多个卡片或舞台可能共用本次下载。第一个使用者卸载时，其票据要保留到读取结束。
       downloading = true
       try {
@@ -88,47 +74,30 @@ function usePicture(client, id, online, thumbnail = false) {
         if (signal.aborted) release()
       }
     }
-    async function direct() {
-      const url = id ? address : await client.backgrounds.preview(onlineKey)
-      if (!signal.aborted) setResult({ key, url })
+    function direct() {
+      if (!signal.aborted) setResult({ key, url: address })
     }
     function retry() {
       if (signal.aborted || !objectUrl) return
       URL.revokeObjectURL(objectUrl)
       objectUrl = null
-      void cache.remove(digest).catch(() => {})
-      void direct().catch(failed)
+      void cache.remove(key).catch(() => {})
+      direct()
     }
     async function load() {
-      if (thumbnail && id && cache && typeof createImageBitmap === 'function') {
-        const blob = await readThumbnail(client, cache, id, signal)
-        if (signal.aborted) return
-        objectUrl = URL.createObjectURL(blob)
-        setResult({
-          key,
-          url: objectUrl,
-          retry: () => {
-            void cache.remove(thumbnailKey(id)).catch(() => {})
-            failed()
-          }
-        })
-        return
-      }
-      if (id) {
-        const access = await client.assets.access(
-          { id },
-          (next) => {
-            address = next.url
-            if (!signal.aborted && !objectUrl) setResult({ key, url: address })
-          },
-          failed
-        )
-        lease = access.leaseId
-        if (signal.aborted) return release()
-        address = access.url
-      }
-      if (!cache || !digest) return direct()
-      const blob = await cache.read({ digest, image: true }, download, signal)
+      const access = await client.assets.access(
+        { id },
+        (next) => {
+          address = next.url
+          if (!signal.aborted && !objectUrl) setResult({ key, url: address })
+        },
+        failed
+      )
+      lease = access.leaseId
+      if (signal.aborted) return release()
+      address = access.url
+      if (!cache) return direct()
+      const blob = await cache.read({ digest: key, image: true }, download, signal)
       if (signal.aborted) return
       objectUrl = URL.createObjectURL(blob)
       setResult({ key, url: objectUrl, retry })
@@ -139,12 +108,12 @@ function usePicture(client, id, online, thumbnail = false) {
       if (!downloading) release()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [client, id, onlineKey, digest, key, thumbnail])
+  }, [client, id, key])
   return result?.key === key ? result : null
 }
 
 function BackdropLayer({ client, assetId, story, preview, pending, onReady }) {
-  const picture = usePicture(client, assetId, null)
+  const picture = usePicture(client, assetId)
   const [failedUrl, setFailedUrl] = useState(null)
   const failed = picture?.error || (picture?.url && failedUrl === picture.url)
   let url = picture?.url
@@ -289,30 +258,40 @@ export function StageBackgroundPreview({ client, candidate, story, onLight, onRe
   )
 }
 
-function GalleryPicture({ client, item }) {
-  const picture = usePicture(client, item.asset?.id, item.asset ? null : item, true)
-  if (picture?.url) return <img src={picture.url} alt="" loading="lazy" onError={picture.retry} />
-  return <Picture size={20} aria-hidden="true" />
-}
-
 function Thumbnail({ client, item }) {
-  const host = useRef(null)
-  const [visible, setVisible] = useState(false)
-  useEffect(() => {
-    const root = host.current.closest('.stage-wardrobe-list,.background-gallery-scroll')
-    const distance = Math.min(640, root?.clientHeight || 300)
-    // 首次只预取半屏，滚过的卡片多保留一屏，防止边缘反复卸载。
-    const observer = new IntersectionObserver(
-      (entries) => setVisible(entries.at(-1).isIntersecting),
-      { root, rootMargin: Math.round(distance * (visible ? 1.5 : 0.5)) + 'px 0px' }
-    )
-    observer.observe(host.current)
-    return () => observer.disconnect()
-  }, [visible])
+  const id = item.asset?.id
+  const key = item.key
+  const digest = previewIdentity(item)
+  const load = useCallback(
+    async (changed, signal) => {
+      if (!id) return onlineThumbnail(digest, () => client.backgrounds.preview(key))
+      const cache = optionalPlatform()?.resourceCache
+      if (cache && typeof createImageBitmap === 'function') {
+        const blob = await readThumbnail(client, cache, id, signal)
+        return cachedImage(blob, cache, thumbnailKey(id))
+      }
+      const access = await client.assets.access(
+        { id },
+        (next) => changed(next.url),
+        () => changed(null)
+      )
+      return {
+        url: access.url,
+        release: () => void client.assets.releaseAccess(access.leaseId).catch(() => {})
+      }
+    },
+    [client, id, key, digest]
+  )
+  const { ref, url, failed } = useGalleryThumbnail(item.builtin ? null : load)
   return (
-    <span ref={host} className="background-thumb">
+    <span ref={ref} className="background-thumb">
       {item.builtin && <img src={defaultBackgroundUrl} alt="" />}
-      {visible && !item.builtin && <GalleryPicture client={client} item={item} />}
+      {!item.builtin &&
+        (url ? (
+          <img src={url} alt="" onError={failed} />
+        ) : (
+          <Picture size={20} aria-hidden="true" />
+        ))}
     </span>
   )
 }

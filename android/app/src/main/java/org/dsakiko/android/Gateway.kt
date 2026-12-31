@@ -16,6 +16,7 @@ import java.net.Proxy
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
@@ -67,6 +68,19 @@ internal fun pinnedClient(origin: String, pin: String): OkHttpClient {
 }
 
 internal val jsonType = "application/json; charset=utf-8".toMediaType()
+
+// 取消请求和回收空闲 TLS 连接都可能写入套接字。清理队列独立于即将被销毁的 Activity，
+// 只持有旧网关的客户端，不能在任务执行时再读取当前连接。
+private val gatewayCleanup = Executors.newSingleThreadExecutor { task ->
+    Thread(task, "GatewayCleanup").apply { isDaemon = true }
+}
+
+internal fun closeGatewayClient(client: OkHttpClient) {
+    gatewayCleanup.execute {
+        client.dispatcher.cancelAll()
+        client.connectionPool.evictAll()
+    }
+}
 
 internal class Gateway(val origin: String, val server: String, val fingerprint: String, val alias: String, val direct: Boolean = false) {
     // 每个候选连接有独立的序号，区分并发探测结果。
@@ -154,8 +168,5 @@ internal class Gateway(val origin: String, val server: String, val fingerprint: 
         if (token == credential) until = 0
     }
 
-    fun close() {
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
-    }
+    fun close() = closeGatewayClient(client)
 }

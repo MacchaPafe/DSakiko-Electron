@@ -6,15 +6,15 @@ export const previewImageLimit = 4 * 1024 * 1024
 export const backgroundPreviewCacheDirectory = 'background-previews'
 const capacityBytes = 100_000_000
 const maxAgeMs = 7 * 24 * 60 * 60 * 1000
-const cacheName = /^[a-f0-9]{64}\.png$/
-const temporaryName = /^[a-f0-9]{64}\.png\.[a-f0-9-]{36}\.tmp$/
+const cacheName = /^[a-f0-9]{64}\.(?:png|thumb)$/
+const temporaryName = /^[a-f0-9]{64}\.(?:png|thumb)\.[a-f0-9-]{36}\.tmp$/
 
 /** @param {string} name 缓存目录下的文件名。 @returns {boolean} 是否为本模块生成的文件。 */
 export function isBackgroundPreviewCacheFile(name) {
   return cacheName.test(name) || temporaryName.test(name)
 }
 
-/** 仅保存在线图库按需获取的 PNG，写入排队保证并行请求共用同一容量预算。 */
+/** 背景 PNG 与服装小图共用既有目录、容量预算和清理锁，兼容已下载的背景。 */
 export class BackgroundPreviewCache {
   queue = new SerialQueue()
   entries = new Map()
@@ -27,7 +27,7 @@ export class BackgroundPreviewCache {
     this.capacity = capacity
   }
 
-  /** @param {string} name 包含资源版本的缓存文件名。 @returns {Promise<Buffer|null>} 仍有效的 PNG 字节。 */
+  /** @param {string} name 包含资源版本的缓存文件名。 @returns {Promise<Buffer|null>} 仍有效的图片字节。 */
   async read(name) {
     if (!(await lstat(this.directory)).isDirectory()) return null
     const file = join(this.directory, name)

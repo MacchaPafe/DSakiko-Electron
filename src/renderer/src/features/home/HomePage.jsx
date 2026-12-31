@@ -110,6 +110,26 @@ function findReplayTurnId(snapshot) {
   return null
 }
 
+const noSubscription = () => () => {}
+
+// 运行中断网时，仍保留电脑刚发来的目录和舞台上已经打开的对话。只能用本机正文判断其他条目是否可读。
+function useSidebarChats(chats, history, openChatId) {
+  const copies = useSyncExternalStore(
+    history?.subscribe ?? noSubscription,
+    () => history?.current().chats
+  )
+  return useMemo(() => {
+    if (!copies) return chats
+    const available = new Set(
+      copies.filter((chat) => Array.isArray(chat.rows)).map((chat) => chat.id)
+    )
+    return chats.map((chat) => ({
+      ...chat,
+      offlineMissing: chat.id !== openChatId && !available.has(chat.id)
+    }))
+  }, [copies, chats, openChatId])
+}
+
 /** @param {{client: import('../../backend/client.js').BackendClient, setup: object, setupState: object, startupPending: boolean, onStartupReady: () => void}} props 应用连接、后台任务和启动封面。 @returns {import('react').ReactElement} 正式主页，历史悬浮于稳定舞台之上。 */
 export function HomePage({ client, setup, setupState, startupPending, onStartupReady }) {
   const [flow] = useState(() => new HomeFlow(client))
@@ -391,6 +411,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const closeWardrobe = useCallback(() => setWardrobeTarget(null), [])
   const [localLook, setLocalLook] = useState(null)
   const [lookPanel, setLookPanel] = useState(null)
+  const [storySlot, setStorySlot] = useState(null)
   const preview = localLook?.target === state.target ? localLook : null
   const LocalLooks = platformHost().offline?.Looks
   let currentBackground = state.draftBackground
@@ -1000,7 +1021,18 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     mobileReturn,
     mobileNormal ? sheet : null
   )
+  const [missingHint, setMissingHint] = useState(null)
+  useEffect(() => {
+    if (!missingHint) return
+    const timeout = setTimeout(() => setMissingHint(null), 2400)
+    return () => clearTimeout(timeout)
+  }, [missingHint])
   function onNavigationClick(event) {
+    if (event.target.closest('[data-offline-missing]')) {
+      setMissingHint(Date.now())
+      return
+    }
+    setMissingHint(null)
     if (event.target.closest('.home-new-chat,.home-chat-row > button:first-child')) setDrawer(false)
   }
 
@@ -1035,7 +1067,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function openBackgroundPicker(fromCommand = false) {
     closeWardrobe()
     commandPickerTarget.current = fromCommand ? state.target : null
-    if (story) setToolsOpen(true)
+    if (story && !mobile) setToolsOpen(true)
     const selectedActor = theatreRoles[editor?.selected]
     if (selectedActor) setWardrobeActor({ target: state.target, id: selectedActor.id })
     setBackgroundTarget(state.target)
@@ -1047,7 +1079,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   function openWardrobePicker(fromCommand = false) {
     closeBackground()
     commandPickerTarget.current = fromCommand ? state.target : null
-    if (story) setToolsOpen(true)
+    if (story && !mobile) setToolsOpen(true)
     setWardrobeTarget(state.target)
   }
   function showBackgrounds(backgroundTab = 'online') {
@@ -1451,10 +1483,15 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
   const theatreModelControl = theatreChat ? (
     <ModelControl state={state} flow={flow} onConfigure={() => openSettings()} />
   ) : null
-  const missing = state.chats.filter(
+  const sidebarChats = useSidebarChats(
+    state.chats,
+    offline ? platformHost().offline.history : null,
+    state.snapshot?.local ? null : state.snapshot?.chat.id
+  )
+  const missing = sidebarChats.filter(
     (chat) => chat.mode === state.target.tab && chat.participantIssue
   )
-  const theatre = state.chats.filter(
+  const theatre = sidebarChats.filter(
     (chat) => chat.mode === 'scripted-dialogue' && !chat.participantIssue
   )
   const activeChatPhases = resolveActiveChatPhases(state)
@@ -1739,7 +1776,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               <TabPanel className="home-tab-panel" value="single-character">
                 {!state.loading && (
                   <CharacterGroups
-                    state={state}
+                    state={sidebarChats === state.chats ? state : { ...state, chats: sidebarChats }}
                     activeChatPhases={activeChatPhases}
                     activeFormId={isTheatre ? null : activeForm}
                     renderPortrait={renderPortrait}
@@ -1807,6 +1844,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 </section>
               )}
             </nav>
+            {offline && drawer && missingHint && (
+              <div className="offline-missing-hint" role="status">
+                连接电脑后即可查看
+              </div>
+            )}
             <div className="home-sidebar-footer">
               <NoticeStack
                 client={client}
@@ -1874,9 +1916,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             <>
               <div className="mobile-actions">
                 <StageMuteButton sound={sound} />
-                <button className="mobile-story" onClick={enterStory}>
+                <button className="mobile-story" aria-label="剧情" onClick={enterStory}>
                   <Clapperboard size={17} />
-                  剧情
+                  <span>剧情</span>
                 </button>
                 {!sheet.full && (
                   <button
@@ -1931,6 +1973,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           )}
           {LocalLooks && (lookPanel || preview) && (
             <LocalLooks
+              story={story}
               panel={lookPanel}
               onClose={() => setLookPanel(null)}
               target={state.target}
@@ -2049,6 +2092,8 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               chatId={state.target.chatId}
               client={client}
               expanded={railOpen}
+              stageSlot={setStorySlot}
+              picking={mobile && (pickerOpen || !!lookPanel)}
               onExpand={toggleRail}
               onHide={mobile ? hideStoryInterface : undefined}
               onExit={exitStory}
@@ -2069,9 +2114,10 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             />
           )}
           {(story
-            ? toolsOpen || (mobile && railOpen)
+            ? toolsOpen || (mobile && (railOpen || pickerOpen))
             : !mobile || pickerOpen || (mobileTools && !sheet.full)) && (
             <StageToolbar
+              storySlot={mobile && story ? storySlot : null}
               pickerDismiss={mobile ? pickerDismiss : null}
               sound={sound}
               key={story ? 'story' : 'normal'}
@@ -2127,6 +2173,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
               />
             ) : (
               <Subtitle
+                onUnmute={mobile ? sound.toggle : undefined}
                 docked={historyOpen}
                 pending={state.snapshot?.synthesizingLines?.includes(stageState.lineId)}
                 speakerColor={speakerColor}

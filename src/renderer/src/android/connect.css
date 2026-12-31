@@ -165,7 +165,7 @@ html[data-android] .android-welcome {
 .pc-row small[data-online='true']:before {
   background: #3fbc96;
 }
-.pc-row span {
+.pc-row button > span {
   font-size: 14px;
   color: var(--primary);
   background: var(--muted);
@@ -427,8 +427,30 @@ html[data-android] .home-stage:has(.connection-label) .history-handle.reminder-h
   left: var(--edge-l);
   top: calc(var(--bar-t) + 50px);
 }
-html[data-android] .home-page[data-full] .phone-tools {
-  top: calc(var(--bar-t) + 22px);
+.connection-label .connection-icon {
+  display: none;
+}
+html[data-android] [data-full] .connection-label {
+  max-width: 82px;
+}
+html[data-android] [data-full] .connection-label svg {
+  flex-shrink: 0;
+}
+html[data-android] [data-full] .connection-label span {
+  max-width: 56px;
+}
+@media (max-width: 375px) {
+  html[data-android] [data-full] .connection-label {
+    width: 44px;
+    padding-right: 6px;
+    gap: 10px;
+  }
+  html[data-android] [data-full] .connection-label span {
+    display: none;
+  }
+  html[data-android] [data-full] .connection-icon {
+    display: block;
+  }
 }
 html[data-android] .home-page[data-clean] .phone-tools {
   display: none;
@@ -454,6 +476,57 @@ html[data-android] .home-page[data-clean] .phone-tools {
   justify-content: center;
 }
 
+.pc-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.pc-summary span,
+.pc-expand span {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.pc-summary span {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.pc-info {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px 16px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.pc-info dt {
+  color: var(--muted-foreground);
+}
+.pc-info dd {
+  text-align: right;
+}
+.pc-details {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.pc-address {
+  display: contents;
+}
+.android-pair .pc-summary button,
+.android-pair .pc-expand,
+.android-pair .pc-forget {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.android-pair .pc-expand {
+  border-radius: 0;
+  border-top: 1px solid var(--border);
+  justify-content: space-between;
+  padding: 8px 0;
+  color: var(--foreground);
+}
+.pc-expand[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
 .connection-details {
   max-height: 32dvh;
   overflow: auto;

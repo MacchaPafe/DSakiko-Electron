@@ -1,4 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import * as platform from '../../src/renderer/src/host/platform.js'
+import { onlineThumbnail } from '../../src/renderer/src/features/home/use-gallery-thumbnail.js'
 import { readThumbnail } from '../../src/renderer/src/features/home/background-thumbnail.js'
 import { generateKeyPairSync } from 'node:crypto'
 import {
@@ -522,5 +524,50 @@ test('手机图库重挂载命中小图时不重复读取原图或申请租约',
     expect(assets.releaseAccess).toHaveBeenCalledWith('first')
   } finally {
     vi.unstubAllGlobals()
+  }
+})
+
+test('在线服装小图在手机上复用，切换电脑或更换版本重新读取，旧目录不写入无版本的缓存', async () => {
+  function phoneCache(serverId) {
+    const files = new Map()
+    return createStageLibrary(
+      { ...identity, serverId },
+      {
+        async read(file, load, signal) {
+          if (!files.has(file.digest)) files.set(file.digest, await load(signal))
+          return files.get(file.digest)
+        },
+        async remove(digest) {
+          files.delete(digest)
+        }
+      },
+      async () => {}
+    ).cache
+  }
+  const host = { resourceCache: phoneCache('first') }
+  const current = vi.spyOn(platform, 'optionalPlatform').mockReturnValue(host)
+  const download = vi.fn(async () => 'data:image/webp;base64,AQID')
+  async function open(key) {
+    const picture = await onlineThumbnail(key, download)
+    try {
+      const data = await fetch(picture.url)
+      expect(data.headers.get('content-type')).toBe('image/webp')
+    } finally {
+      picture.release?.()
+    }
+  }
+  try {
+    await open('outfit:first')
+    await open('outfit:first')
+    expect(download).toHaveBeenCalledTimes(1)
+    await open('outfit:changed')
+    host.resourceCache = phoneCache('second')
+    await open('outfit:first')
+    expect(download).toHaveBeenCalledTimes(3)
+    await open(null)
+    await open(null)
+    expect(download).toHaveBeenCalledTimes(5)
+  } finally {
+    current.mockRestore()
   }
 })

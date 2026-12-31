@@ -40,6 +40,9 @@ function preview({ element, kind }, edge) {
     return null
   }
   if (kind === 'plain') return null
+  const sheetStyle = kind === 'sheet' && getComputedStyle(element)
+  const exitSide = sheetStyle && Number(sheetStyle.getPropertyValue('--look-exit'))
+  const gap = exitSide && sheetStyle.getPropertyValue('--look-gap')
   const original = element.getAttribute('style')
   const shade = kind === 'drawer' ? document.querySelector('.mobile-shade') : null
   const child = kind === 'child' ? element.querySelector('.input-tool-child') : null
@@ -72,7 +75,10 @@ function preview({ element, kind }, edge) {
       element.style.borderRadius = '0 ' + p * 28 + 'px ' + p * 28 + 'px 0'
       if (shade) shade.style.opacity = 1 - p
     } else if (kind === 'sheet') {
-      element.style.transform = 'translateY(' + 100 * p + '%)'
+      // 悬浮面板与边缘之间还有安全区，完成时连同留白一起移出。
+      if (exitSide) {
+        element.style.transform = `translateX(calc(${exitSide * p} * (100% + ${gap})))`
+      } else element.style.transform = 'translateY(' + 100 * p + '%)'
     } else if (child) {
       // 拖动期间保持前景不透明，避免两层文字交叠。仅在提交后的收尾阶段淡出。
       child.style.transform = 'translateX(' + direction * p * 34 + '%)'

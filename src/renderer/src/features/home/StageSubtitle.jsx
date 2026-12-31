@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { MutedPreviewNotice } from './MutedPreviewNotice.jsx'
 import { deriveCharacterTheme } from '../../styles/character-theme.js'
 import { SpeechSignalView } from './SpeechSignal.jsx'
 import { Square, Volume2 } from 'lucide-react'
@@ -12,11 +14,25 @@ export function Subtitle({
   subtitles,
   replayingTurn,
   onToggleReplay,
+  onUnmute,
   theatre,
   chat
 }) {
   const color = deriveCharacterTheme(speakerColor)?.speaker
   const replaying = state.replayingLine || replayingTurn
+  const [blocked, setBlocked] = useState(null)
+  const needsSound = onUnmute && state.muted && state.canReplayLine && !replaying && !docked
+  const line = state.lineKey ?? state.lineId ?? state.text
+  if (blocked && (!needsSound || blocked.line !== line)) setBlocked(null)
+  function toggle() {
+    if (needsSound) setBlocked(blocked ? null : { line })
+    else onToggleReplay()
+  }
+  function playWithSound() {
+    setBlocked(null)
+    onUnmute()
+    onToggleReplay()
+  }
   if (!state.text && !replaying) return <div className="home-subtitle" />
   let replayLabel = '回放当句对话'
   if (replayingTurn) replayLabel = theatre ? '停止整场回放' : '停止本轮回放'
@@ -39,7 +55,7 @@ export function Subtitle({
             size="icon-xs"
             className="subtitle-replay"
             aria-label={replayLabel}
-            onClick={onToggleReplay}
+            onClick={toggle}
           >
             {replaying ? <Square /> : <Volume2 />}
           </Button>
@@ -54,6 +70,7 @@ export function Subtitle({
           <i />
         </span>
       </div>
+      {blocked && needsSound && <MutedPreviewNotice onPlay={playWithSound} />}
       <div className="subtitle-body">
         <div className="subtitle-text">
           <PlayingSubtitle text={state.text} progress={subtitles} chat={chat} />

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LoaderCircle, ShieldAlert } from 'lucide-react'
+import { LoaderCircle, ShieldAlert, WifiOff } from 'lucide-react'
 import { optionalPlatform } from '../../host/platform.js'
 import { connectionNotice } from '../../android/connectivity.js'
 
@@ -39,7 +39,11 @@ export function NetworkLabel({ connected, computer }) {
       aria-label={label + '，电脑连接'}
       onClick={() => window.dispatchEvent(new Event('android-switch'))}
     >
-      {computer.issue && <ShieldAlert size={16} />}
+      {computer.issue ? (
+        <ShieldAlert size={16} />
+      ) : (
+        <WifiOff className="connection-icon" size={16} aria-hidden="true" />
+      )}
       <span role="status">{label}</span>
     </button>
   )

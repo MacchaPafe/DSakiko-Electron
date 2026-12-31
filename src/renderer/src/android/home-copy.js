@@ -212,7 +212,8 @@ export function installHomeCopy(client, store, connection) {
             title,
             mode,
             revision,
-            lastReply: last?.text || (rows ? title : title + ' · 未下载'),
+            lastReply: last?.text || title,
+            offlineMissing: !Array.isArray(rows),
             lastReplyTranslation: last?.translation
           }
         }),

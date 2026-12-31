@@ -152,7 +152,10 @@ export class HomeFlow {
         this.state.characters.find((role) => role.id === 'sakiko') ?? this.state.characters[0]
       if (!target)
         target = { characterId: first?.id ?? null, chatId: null, tab: 'single-character' }
-      if (target.chatId && !this.state.chats.some((chat) => chat.id === target.chatId))
+      if (
+        target.chatId &&
+        !this.state.chats.some((chat) => chat.id === target.chatId && !chat.offlineMissing)
+      )
         target = { ...target, chatId: null }
       if (!target.chatId && !this.state.characters.some((role) => role.id === target.characterId))
         target.characterId = first?.id ?? null
@@ -417,7 +420,7 @@ export class HomeFlow {
     if (tab === this.state.target.tab) return
     const remembered = this.tabTargets.get(tab)
     const chat = this.state.chats.find(
-      (item) => item.id === remembered?.chatId && item.mode === tab
+      (item) => item.id === remembered?.chatId && item.mode === tab && !item.offlineMissing
     )
     let characterId = remembered?.characterId ?? this.state.target.characterId
     if (chat) characterId = chat.characterIds[0] ?? characterId
@@ -1118,6 +1121,7 @@ export class HomeFlow {
       const eligible = next.filter(
         (c) =>
           !c.participantIssue &&
+          !c.offlineMissing &&
           c.mode === target.tab &&
           (target.tab === 'single-character'
             ? c.characterIds[0] === target.characterId

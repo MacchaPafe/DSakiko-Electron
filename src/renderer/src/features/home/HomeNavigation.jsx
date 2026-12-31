@@ -4,6 +4,7 @@ import { useSyncExternalStore, useId, useLayoutEffect, useRef } from 'react'
 import {
   Ellipsis,
   CloudCheck,
+  CloudOff,
   CircleAlert,
   ChevronRight,
   CloudDownload,
@@ -49,8 +50,12 @@ export function ChatItem({
     event.preventDefault()
     menu.current?.showPopover()
   }
-  function select() {
-    if (menu.current?.matches(':popover-open')) return
+  function select(event) {
+    if (menu.current?.matches(':popover-open')) {
+      event.stopPropagation()
+      return
+    }
+    if (chat.offlineMissing) return
     flow.selectChat(chat)
   }
   function remove() {
@@ -61,6 +66,7 @@ export function ChatItem({
   const translation = liveReply ? liveReply.translation : chat.lastReplyTranslation
   let preview = (preferChinese && translation) || original
   if (!liveReply && chat.lastReplyRevealAt > now) preview = '正在抽签'
+  if (chat.offlineMissing) preview = chat.title
   const theatre = chat.mode === 'scripted-dialogue'
   const actors = theatre
     ? (chat.characterIds ?? []).map(
@@ -79,8 +85,11 @@ export function ChatItem({
       <button
         onClick={select}
         onContextMenu={hold}
+        data-offline-missing={chat.offlineMissing || undefined}
         aria-current={selected ? 'page' : undefined}
-        aria-description={replyLabel ?? undefined}
+        aria-description={
+          chat.offlineMissing ? '本机暂无记录，连接电脑后即可查看' : (replyLabel ?? undefined)
+        }
         title={replyLabel ?? undefined}
       >
         {theatre ? (
@@ -101,7 +110,9 @@ export function ChatItem({
                 {replyLabel && <span className="home-reply-spinner" aria-hidden="true" />}
                 <span className="theatre-chat-title">{chat.title}</span>
               </span>
-              <span className="theatre-chat-preview">{preview || '尚未生成剧本'}</span>
+              {!chat.offlineMissing && (
+                <span className="theatre-chat-preview">{preview || '尚未生成剧本'}</span>
+              )}
             </span>
           </>
         ) : (
@@ -110,10 +121,13 @@ export function ChatItem({
             <span className="home-chat-preview">{preview || '暂无回复'}</span>
           </span>
         )}
+        {chat.offlineMissing && (
+          <CloudOff className="offline-missing" aria-hidden="true" size={17} />
+        )}
       </button>
       {mobile ? (
         <>
-          {onDownload && (
+          {onDownload && !chat.offlineMissing && (
             <ChatSaveBadge store={optionalPlatform().offline} chat={chat} open={onDownload} />
           )}
           <Button

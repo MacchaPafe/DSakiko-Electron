@@ -59,6 +59,7 @@ internal class Connections(context: Context) {
         val name = peer.computer.ifBlank { fallbackName }
         val saved = obj("serverId" to peer.server, "fingerprint" to peer.fingerprint,
             "origin" to peer.origin, "alias" to peer.alias, "deviceId" to id, "name" to name)
+        saved.put("lastConnectedAt", System.currentTimeMillis())
         val old = record(peer.server)
         val previous = old?.takeIf { it.optString("fingerprint") == peer.fingerprint }
         saved.put("addresses", JSONArray(recentAddresses(peer.origin, previous?.savedAddresses().orEmpty())))

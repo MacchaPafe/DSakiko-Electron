@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { StageMuteButton } from './StageMuteButton.jsx'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { BackgroundPicker } from './BackgroundGallery.jsx'
@@ -99,6 +100,7 @@ export function StageToolbar({
   onReset,
   theatre,
   story = false,
+  storySlot,
   locked = false,
   onExpand,
   onRestorePickerFocus,
@@ -510,6 +512,144 @@ export function StageToolbar({
     onZoom(1 / 1.1)
   }
 
+  // 剧情把工具按钮放进同一菜单，预览面板仍相对整个舞台布局。
+  const buttons = (
+    <div
+      className="stage-toolbar"
+      data-folded={compact || undefined}
+      data-closing={(folded && !compact) || undefined}
+      ref={toolbar}
+      role="group"
+      aria-label="舞台工具"
+      onKeyDown={escapeTools}
+    >
+      <button
+        ref={grip}
+        className="toolbar-grip"
+        aria-label="拖动舞台工具栏"
+        onPointerDown={start}
+        onPointerMove={move}
+        onPointerUp={end}
+        onLostPointerCapture={end}
+      >
+        <GripHorizontal size={16} />
+      </button>
+      {!mobile && theatre && (
+        <Button
+          ref={adjust}
+          className="toolbar-section-end"
+          variant="ghost"
+          size="icon"
+          aria-label="调整舞台"
+          aria-expanded={Boolean(theatre.panel)}
+          disabled={!theatre.actors.length}
+          onClick={toggleStagePanel}
+        >
+          <Move size={16} />
+        </Button>
+      )}
+      {!mobile && !theatre && (
+        <>
+          <Button variant="ghost" size="icon" aria-label="放大角色" onClick={increase}>
+            <ZoomIn />
+          </Button>
+          <Button variant="ghost" size="icon" aria-label="缩小角色" onClick={decrease}>
+            <ZoomOut />
+          </Button>
+          <Button
+            className="toolbar-reset toolbar-section-end"
+            variant="ghost"
+            size="icon"
+            aria-label="重置角色视图"
+            onClick={onReset}
+          >
+            <RotateCcw />
+          </Button>
+        </>
+      )}
+      <hr />
+      <Button
+        ref={trigger}
+        variant="ghost"
+        size="icon"
+        aria-label="切换服装"
+        title={wardrobeTitle}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        disabled={!wardrobe || locked}
+        onClick={localPicker ? () => localPicker('outfits') : toggle}
+      >
+        <Shirt />
+        {mobile && <span>换装</span>}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        ref={backgroundTrigger}
+        aria-label="切换背景"
+        title={locked ? '回放结束后可更换背景' : '切换背景'}
+        aria-haspopup="dialog"
+        aria-expanded={backgroundOpen}
+        disabled={(!localPicker && !background.available) || locked}
+        onClick={localPicker ? () => localPicker('background') : toggleBackground}
+      >
+        <Picture />
+        {mobile && <span>背景</span>}
+      </Button>
+      {mobile && theatre?.canFace && (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={theatre.inward ? '切换为面向屏幕' : '切换为面对面'}
+          title={theatre.inward ? '当前面对面，点击面向屏幕' : '当前面向屏幕，点击面对面'}
+          disabled={locked}
+          onClick={toggleFacing}
+        >
+          <FacingIcon inward={theatre.inward} />
+          {story && <span>朝向</span>}
+        </Button>
+      )}
+      {!mobile && !story && <StageMuteButton sound={sound} />}
+      {!story && mobile && (
+        <Button variant="ghost" size="icon" aria-label="隐藏界面" onClick={onHide}>
+          <EyeOff />
+          <span>隐藏</span>
+        </Button>
+      )}
+      {mobile && adjusted && (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="恢复构图"
+          title="恢复构图"
+          onClick={onReset}
+        >
+          <RotateCcw />
+          {story && <span>复位</span>}
+        </Button>
+      )}
+      {!story && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="toolbar-toggle"
+          ref={disclosure}
+          onPointerDown={mobile ? undefined : start}
+          onPointerMove={move}
+          onPointerUp={end}
+          onLostPointerCapture={end}
+          onClick={toggleTools}
+          aria-expanded={!folded}
+          aria-label={folded ? '展开舞台工具' : '收起舞台工具'}
+          title={folded ? '舞台工具（可拖动）' : '收起舞台工具（可拖动）'}
+        >
+          <SlidersHorizontal />
+          <X />
+        </Button>
+      )}
+    </div>
+  )
   return (
     <>
       {!story && !mobile && (
@@ -526,139 +666,7 @@ export function StageToolbar({
           剧情
         </Button>
       )}
-      <div
-        className="stage-toolbar"
-        data-folded={compact || undefined}
-        data-closing={(folded && !compact) || undefined}
-        ref={toolbar}
-        role="group"
-        aria-label="舞台工具"
-        onKeyDown={escapeTools}
-      >
-        <button
-          ref={grip}
-          className="toolbar-grip"
-          aria-label="拖动舞台工具栏"
-          onPointerDown={start}
-          onPointerMove={move}
-          onPointerUp={end}
-          onLostPointerCapture={end}
-        >
-          <GripHorizontal size={16} />
-        </button>
-        {!mobile && theatre && (
-          <Button
-            ref={adjust}
-            className="toolbar-section-end"
-            variant="ghost"
-            size="icon"
-            aria-label="调整舞台"
-            aria-expanded={Boolean(theatre.panel)}
-            disabled={!theatre.actors.length}
-            onClick={toggleStagePanel}
-          >
-            <Move size={16} />
-          </Button>
-        )}
-        {!mobile && !theatre && (
-          <>
-            <Button variant="ghost" size="icon" aria-label="放大角色" onClick={increase}>
-              <ZoomIn />
-            </Button>
-            <Button variant="ghost" size="icon" aria-label="缩小角色" onClick={decrease}>
-              <ZoomOut />
-            </Button>
-            <Button
-              className="toolbar-reset toolbar-section-end"
-              variant="ghost"
-              size="icon"
-              aria-label="重置角色视图"
-              onClick={onReset}
-            >
-              <RotateCcw />
-            </Button>
-          </>
-        )}
-        <hr />
-        <Button
-          ref={trigger}
-          variant="ghost"
-          size="icon"
-          aria-label="切换服装"
-          title={wardrobeTitle}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-controls={open ? id : undefined}
-          disabled={!wardrobe || locked}
-          onClick={localPicker ? () => localPicker('outfits') : toggle}
-        >
-          <Shirt />
-          {mobile && <span>换装</span>}
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          ref={backgroundTrigger}
-          aria-label="切换背景"
-          title={locked ? '回放结束后可更换背景' : '切换背景'}
-          aria-haspopup="dialog"
-          aria-expanded={backgroundOpen}
-          disabled={(!localPicker && !background.available) || locked}
-          onClick={localPicker ? () => localPicker('background') : toggleBackground}
-        >
-          <Picture />
-          {mobile && <span>背景</span>}
-        </Button>
-        {mobile && theatre?.canFace && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={theatre.inward ? '切换为面向屏幕' : '切换为面对面'}
-            title={theatre.inward ? '当前面对面，点击面向屏幕' : '当前面向屏幕，点击面对面'}
-            disabled={locked}
-            onClick={toggleFacing}
-          >
-            <FacingIcon inward={theatre.inward} />
-          </Button>
-        )}
-        {!mobile && !story && <StageMuteButton sound={sound} />}
-        {!story && mobile && (
-          <Button variant="ghost" size="icon" aria-label="隐藏界面" onClick={onHide}>
-            <EyeOff />
-            <span>隐藏</span>
-          </Button>
-        )}
-        {mobile && adjusted && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="恢复构图"
-            title="恢复构图"
-            onClick={onReset}
-          >
-            <RotateCcw />
-          </Button>
-        )}
-        {!story && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="toolbar-toggle"
-            ref={disclosure}
-            onPointerDown={mobile ? undefined : start}
-            onPointerMove={move}
-            onPointerUp={end}
-            onLostPointerCapture={end}
-            onClick={toggleTools}
-            aria-expanded={!folded}
-            aria-label={folded ? '展开舞台工具' : '收起舞台工具'}
-            title={folded ? '舞台工具（可拖动）' : '收起舞台工具（可拖动）'}
-          >
-            <SlidersHorizontal />
-            <X />
-          </Button>
-        )}
-      </div>
+      {storySlot ? createPortal(buttons, storySlot) : buttons}
       {backgroundOpen && (
         <BackgroundPicker
           pickerDismiss={pickerDismiss}

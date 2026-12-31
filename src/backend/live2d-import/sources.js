@@ -1,5 +1,6 @@
 import { readLimitedBytes } from '../core/read-limited.js'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
@@ -18,6 +19,29 @@ const sourceId = /^[A-Za-z0-9_-]{1,150}$/u
 
 /** @typedef {'bestdori'|'modelscope'} OutfitSource 在线服装来源。 */
 /** @typedef {{source: OutfitSource, mirror?: 'modelscope'|'r2', id: string, characterId: string, name: string, version: 'v2'|'v3', thumbnail?: string, path?: string, sizeBytes?: number, sha256?: string}} OnlineOutfit 已校验的在线服装条目。镜像仅影响下载地址，服装身份和已安装模型相同。 */
+
+/** @param {OnlineOutfit} item 已校验的目录条目。 @returns {string} 不把远端路径交给客户端，路径、归属或版本变化均换键。 */
+export function outfitThumbnailKey(item) {
+  const identity = [
+    item.source,
+    item.mirror,
+    item.characterId,
+    item.id,
+    item.version,
+    item.thumbnail,
+    item.sha256
+  ]
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex')
+}
+
+function thumbnailImage(bytes) {
+  if (!bytes || bytes.length > thumbnailLimit) return null
+  if (bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return { bytes, type: 'png' }
+  if (bytes.subarray(0, 3).toString('hex') === 'ffd8ff') return { bytes, type: 'jpeg' }
+  if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP')
+    return { bytes, type: 'webp' }
+  return null
+}
 
 function object(value) {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -226,8 +250,10 @@ function bestdoriOutfitName(id, description) {
 
 /** 在线目录、缩略图和模型文件仅访问各来源固定的 HTTPS 地址。 */
 export class OutfitSources {
-  constructor(transport = fetch) {
+  constructor(transport = fetch, previewCache) {
     this.fetch = transport
+    this.previewCache = previewCache
+    this.previews = new Map()
     this.cached = new Map()
   }
 
@@ -358,18 +384,34 @@ export class OutfitSources {
     }
   }
 
+  /** @param {OnlineOutfit} item 重新核对过归属的服装。 @returns {Promise<object|null>} 同一张图的并发预览只读取一次。 */
+  async preview(item) {
+    if (!item.thumbnail) return null
+    const name = outfitThumbnailKey(item) + '.thumb'
+    const active = this.previews.get(name)
+    if (active) return active
+    const task = this.thumbnail(item, AbortSignal.timeout(12000)).finally(() =>
+      this.previews.delete(name)
+    )
+    this.previews.set(name, task)
+    return task
+  }
+
   async thumbnail(item, signal) {
     if (!item.thumbnail) return null
+    const name = outfitThumbnailKey(item) + '.thumb'
+    const generation = this.previewCache?.generation
+    const cached = await this.previewCache?.read(name).catch(() => null)
+    const image = thumbnailImage(cached)
+    if (image) return image
     const response =
       item.source === 'bestdori'
         ? await this.bestdoriFetch(item.thumbnail, signal)
         : await resourceFetch('live2d', item.thumbnail, { fetch: this.fetch, signal })
     const bytes = await readLimited(response, thumbnailLimit)
-    if (bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return { bytes, type: 'png' }
-    if (bytes.subarray(0, 3).toString('hex') === 'ffd8ff') return { bytes, type: 'jpeg' }
-    if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP')
-      return { bytes, type: 'webp' }
-    return null
+    const result = thumbnailImage(bytes)
+    if (result) await this.previewCache?.write(name, bytes, generation).catch(() => {})
+    return result
   }
 
   /**

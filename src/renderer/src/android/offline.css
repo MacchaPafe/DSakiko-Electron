@@ -337,3 +337,39 @@ html[data-android] .home-chat-download {
 .stage-storage .chat-transfer button {
   min-height: 46px;
 }
+
+.home-chat-row > button[data-offline-missing] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.home-chat-row .offline-missing {
+  margin-left: auto;
+  color: color-mix(in srgb, var(--destructive) 78%, var(--foreground));
+  flex: none;
+}
+.offline-missing-hint {
+  position: absolute;
+  inset: auto 12px calc(62px + var(--base-b));
+  width: fit-content;
+  margin-inline: auto;
+  padding: 10px 16px;
+  border-radius: 18px;
+  font-size: 14px;
+  color: var(--background);
+  background: var(--foreground);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.local-look-pictures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.local-look-pictures img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin: 0 auto 6px;
+}

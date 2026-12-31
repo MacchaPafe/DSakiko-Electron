@@ -10,17 +10,31 @@ function offlineBridge() {
   const pc = {
     serverId: 'test',
     name: '书房',
+    lastConnectedAt: new Date().setHours(9, 42, 0, 0),
     fingerprint: 'abc123',
     origin: 'https://127.0.0.1:18421'
   }
   sessionStorage.setItem('android-offline', JSON.stringify([pc.serverId, pc.fingerprint]))
+  const computers = [pc]
+  if (sessionStorage.getItem('test-duplicate'))
+    computers.push({
+      ...pc,
+      serverId: 'old',
+      fingerprint: 'def456',
+      origin: 'https://192.168.0.2:18421',
+      lastConnectedAt: undefined
+    })
   window.Sakiko = {
     postMessage(text) {
       const { op, id } = JSON.parse(text)
       const replies = {
-        init: { computers: [pc], version: '159' },
-        computers: { computers: [pc], permitted: false },
-        stageOpen: { base: '', files: { ['a'.repeat(64)]: 35700000 }, state: {} },
+        init: { computers, version: '159' },
+        computers: { computers, permitted: false },
+        stageOpen: {
+          base: '',
+          files: { ['a'.repeat(64)]: 35700000 },
+          state: JSON.parse(sessionStorage.getItem('test-stage') ?? '{}')
+        },
         historyRead: JSON.parse(sessionStorage.getItem('test-history') ?? '{}'),
         routeStatus: {
           network: '蜂窝 + VPN',
@@ -199,6 +213,18 @@ test('Android 离线设置复用开关，存储概览区分缓存与离线保存
 test('手机离线时可核对副本，明确确认后才取消离线保存', async () => {
   await withAndroid(offlineBridge, async (page) => {
     await page.evaluate(() => {
+      sessionStorage.setItem(
+        'test-stage',
+        JSON.stringify({
+          version: 1,
+          roles: [{ id: 'tomori', name: '高松灯', avatars: [], backgrounds: [], outfits: [] }],
+          scenes: [],
+          models: [],
+          images: [],
+          pins: [],
+          limit: 1000000000
+        })
+      )
       const chat = {
         id: 'saved',
         title: '高松灯的对话',
@@ -210,12 +236,28 @@ test('手机离线时可核对副本，明确确认后才取消离线保存', as
       }
       sessionStorage.setItem(
         'test-history',
-        JSON.stringify({ version: 1, chats: [chat], pins: { saved: 'voice' } })
+        JSON.stringify({
+          version: 1,
+          chats: [chat, { ...chat, id: 'missing', title: '另一个对话', rows: undefined }],
+          pins: { saved: 'voice' }
+        })
       )
     })
     await page.reload()
     const btn = (name) => page.getByRole('button', { name, exact: true })
     await btn('展开侧栏').click()
+    const role = page.locator('.home-role').first()
+    await role.waitFor()
+    if ((await role.getAttribute('aria-expanded')) === 'false') await role.click()
+    const unavailable = page.locator('[data-offline-missing]')
+    await unavailable.waitFor()
+    expect(await unavailable.innerText()).toBe('另一个对话')
+    expect(await page.locator('.offline-missing').count()).toBe(1)
+    await unavailable.locator('svg').click()
+    await page.getByText('连接电脑后即可查看').waitFor()
+    await btn('更多：另一个对话').click()
+    await page.locator('.mobile-chat-menu:popover-open').waitFor()
+    await page.keyboard.press('Escape')
     await btn('设置').click()
     await btn('存储空间').click()
     await page.locator('.stage-saved summary').first().click()
@@ -407,6 +449,43 @@ test('窄屏离线状态独立打开电脑菜单，关闭回到舞台', async ()
     expect(status.x).toBeGreaterThanOrEqual(box.x + box.width)
     expect(status.height).toBeGreaterThanOrEqual(40)
     await label.click({ trial: true })
+    const btn = (name) => page.getByRole('button', { name, exact: true })
+    await btn('展开聊天记录').click()
+    await page.locator('[data-history-progress="1.000"]').waitFor()
+    await btn('展开全部记录').click()
+    await page.locator('[data-full] .mobile-grip').waitFor()
+    for (const width of [320, 384, 430]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 700,
+        mobile: true,
+        deviceScaleFactor: 1
+      })
+      await expect
+        .poll(async () => Math.round((await page.locator('.history-panel').boundingBox()).height))
+        .toBe(700)
+      await label.locator('span').evaluate((el) => {
+        el.textContent = '正在重新连接电脑'
+      })
+      const tools = await page.locator('.phone-tools').boundingBox()
+      const actions = await page.locator('.mobile-actions').boundingBox()
+      const grip = await page.locator('.mobile-grip').boundingBox()
+      expect(tools.y).toBeCloseTo(actions.y, 0)
+      expect(grip.y).toBeCloseTo(actions.y, 0)
+      expect(tools.x + tools.width).toBeLessThanOrEqual(grip.x)
+      expect(grip.x + grip.width).toBeLessThanOrEqual(actions.x)
+      expect((await page.locator('.history-scroll').boundingBox()).y).toBeGreaterThanOrEqual(
+        tools.y + tools.height
+      )
+    }
+    await btn('返回舞台').click()
+    await page.locator('.history-panel').waitFor({ state: 'detached' })
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 320,
+      height: 700,
+      mobile: true,
+      deviceScaleFactor: 1
+    })
     await page.evaluate(() => localStorage.setItem('dsakiko.ui.android.developer', 'true'))
     await label.click()
     const dialog = page.locator('dialog.computer-menu')
@@ -414,6 +493,15 @@ test('窄屏离线状态独立打开电脑菜单，关闭回到舞台', async ()
     await dialog.evaluate((node) => Promise.allSettled(node.getAnimations().map((a) => a.finished)))
     expect(await dialog.getByText('返回配对页', { exact: true }).isVisible()).toBe(true)
     await dialog.getByRole('button', { name: '管理电脑' }).click()
+    expect(await dialog.innerText()).toContain('今天 09:42')
+    expect(await dialog.innerText()).toContain('127.0.0.1')
+    expect(await dialog.innerText()).not.toMatch(/abc123|18421|断开连接|备用地址/)
+    if (process.env.DSAKIKO_MOBILE_REPORT)
+      await page.screenshot({ path: join(process.env.DSAKIKO_MOBILE_REPORT, 'pc-summary.png') })
+    await dialog.getByRole('button', { name: '本机存储' }).click()
+    await dialog.getByRole('status').waitFor()
+    await dialog.getByRole('button', { name: '连接详情' }).click()
+    await dialog.getByText('abc123').waitFor()
     await dialog.getByText('连接诊断').click()
     await dialog.getByText('局域网发现 · 暂停').waitFor()
     await dialog.getByText('兜底 · 等待重试 · 2 秒后重试').waitFor()
@@ -421,6 +509,58 @@ test('窄屏离线状态独立打开电脑菜单，关闭回到舞台', async ()
     await dialog.getByRole('button', { name: '返回舞台' }).click()
     await dialog.waitFor({ state: 'hidden' })
     expect(await left.isVisible()).toBe(true)
+  })
+})
+
+test('同名电脑用 IP 区分，旧记录省略连接时间，移除需要确认', async () => {
+  await withAndroid(offlineBridge, async (page) => {
+    await page.evaluate(() => sessionStorage.setItem('test-duplicate', '1'))
+    await page.reload()
+    await page.locator('.connection-label').click()
+    const dialog = page.locator('dialog.computer-menu')
+    await dialog.getByText('192.168.0.2', { exact: true }).waitFor()
+    expect(await dialog.innerText()).not.toMatch(/abc123|def456/)
+    await dialog.getByRole('button', { name: '管理', exact: true }).click()
+    await dialog.getByRole('button', { name: '移除本机配对' }).click()
+    expect(await dialog.innerText()).not.toContain('上次连接')
+    expect(await dialog.getByRole('checkbox').isChecked()).toBe(true)
+    await dialog.getByRole('button', { name: '确认移除' }).waitFor()
+  })
+})
+
+test('离线横屏剧情从右侧打开本机预览，返回手势向右退，取消时回到原位', async () => {
+  await withAndroid(offlineBridge, async (page, cdp) => {
+    const btn = (name) => page.getByRole('button', { name, exact: true })
+    await btn('剧情').click()
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 844,
+      height: 390,
+      mobile: true,
+      deviceScaleFactor: 1
+    })
+    await btn('展开工具栏').click()
+    await btn('切换背景').click()
+    const preview = page.locator('dialog.local-look-panel')
+    await preview.waitFor()
+    await preview.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+    const box = await preview.boundingBox()
+    expect(box.width).toBeLessThan(844 * 0.4)
+    expect(box.x).toBeGreaterThan(422)
+    await page.evaluate(() => {
+      window.androidGesture('start', 7, 0)
+      window.androidGesture('move', 7, 0.5)
+    })
+    await expect.poll(async () => (await preview.boundingBox()).x).toBeGreaterThan(box.x + 50)
+    expect((await preview.boundingBox()).y).toBeCloseTo(box.y, 0)
+    await page.evaluate(() => window.androidGesture('cancel', 7))
+    await expect.poll(async () => (await preview.boundingBox()).x).toBeCloseTo(box.x, 0)
+    await page.evaluate(() => {
+      window.androidGesture('start', 8, 0)
+      window.androidGesture('move', 8, 0.5)
+      window.androidGesture('commit', 8)
+    })
+    await preview.waitFor({ state: 'detached' })
+    await btn('退出').waitFor()
   })
 })
 
@@ -463,5 +603,25 @@ test('Android 抽屉预见式返回可以中途取消，过期手势不能关闭
     await page.evaluate(() => window.androidBack())
     await directory.waitFor()
     expect(await directory.evaluate((el) => el.inert)).toBe(false)
+    expect(await directory.evaluate((el) => getComputedStyle(el).animationName)).toBe(
+      'mobile-page-back'
+    )
+    await page.getByRole('button', { name: '存储空间', exact: true }).click()
+    await page.getByRole('button', { name: '返回设置目录' }).waitFor()
+    const offsets = await directory.evaluate(async (el) => {
+      window.androidGesture('start', 4, 0)
+      window.androidGesture('move', 4, 0.7)
+      await new Promise(requestAnimationFrame)
+      const initial = el.getBoundingClientRect().x
+      window.androidGesture('commit', 4)
+      const samples = []
+      for (let i = 0; i < 40; i++) {
+        await new Promise(requestAnimationFrame)
+        if (!el.hidden) samples.push(el.getBoundingClientRect().x - initial)
+      }
+      return samples
+    })
+    expect(offsets.length).toBeGreaterThan(2)
+    expect(Math.max(...offsets.map(Math.abs))).toBeLessThan(1)
   })
 }, 60000)

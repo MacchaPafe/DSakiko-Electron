@@ -294,6 +294,7 @@
  * @property {string|null} lastReply 最后一条角色台词；无回复时为空。
  * @property {string|null} lastReplyTranslation 同一句台词可用于侧栏预览的中文译文。
  * @property {number} [lastReplyRevealAt] 侧栏可展示末句的时刻。
+ * @property {boolean} [offlineMissing] 仅手机本机投影使用，目录已有条目但没有正文副本。
  * @property {boolean} [showTitle] 已有模型生成或用户指定的标题。
  * @property {boolean} [diagnostic] 存档是否带有诊断会话标记。
  * @property {string[]} characterIds 参与角色。

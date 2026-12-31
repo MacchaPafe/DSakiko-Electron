@@ -13,7 +13,7 @@ import {
 } from '../core/support.js'
 import { DownloadJobFeed } from '../core/download-job-feed.js'
 import { Live2dImporter } from './interface.js'
-import { OutfitSources } from './sources.js'
+import { OutfitSources, outfitThumbnailKey } from './sources.js'
 import { extractAssetReferences } from '../resources/references.js'
 
 /** @typedef {{characterId: string, formId: string}} OutfitTarget 安装和管理始终指向同一个已有形态。 */
@@ -35,12 +35,21 @@ function active(job) {
 
 /** 管理既有角色形态的服装，从本地文件夹或受支持的在线目录安装。 */
 export class Outfits {
-  constructor({ appDataRoot, cacheRoot, assets, characters, conversations, settings, fetch }) {
+  constructor({
+    appDataRoot,
+    cacheRoot,
+    assets,
+    characters,
+    conversations,
+    settings,
+    fetch,
+    previewCache
+  }) {
     Object.assign(this, { assets, characters, conversations })
     this.file = path.join(appDataRoot, 'outfit-jobs.json')
     this.cache = path.join(cacheRoot, 'outfit-downloads')
     this.importer = new Live2dImporter({ assets, cacheRoot })
-    this.sources = new OutfitSources(fetch)
+    this.sources = new OutfitSources(fetch, previewCache)
     this.settings = settings
     /** @type {Map<string, OutfitJob>} */
     this.jobs = new Map()
@@ -173,6 +182,7 @@ export class Outfits {
         source: item.source,
         version: item.version,
         thumbnail: Boolean(item.thumbnail),
+        ...(item.thumbnail && { thumbnailKey: outfitThumbnailKey(item) }),
         sizeBytes: item.sizeBytes ?? null,
         installed: Boolean(findSource(form, identity(item)))
       })),
@@ -199,11 +209,14 @@ export class Outfits {
    * @param {OutfitTarget} target 在线目录的目标形态。
    * @param {import('./sources.js').OutfitSource} source 服装来源。
    * @param {string} id 服装 ID。
+   * @param {string} [expectedKey] 已展示目录中的小图版本。
    * @returns {Promise<string|null>} 已核验的图片 Data URL。
    */
-  async getThumbnail(target, source, id) {
+  async getThumbnail(target, source, id, expectedKey) {
     const { item } = await this.onlineItem(target, source, id)
-    const thumbnail = await this.sources.thumbnail(item, AbortSignal.timeout(12000))
+    // 目录打开后可能被另一端刷新，不能将新图片写入旧条目的设备缓存。
+    if (expectedKey && expectedKey !== outfitThumbnailKey(item)) return null
+    const thumbnail = await this.sources.preview(item)
     return thumbnail
       ? 'data:image/' + thumbnail.type + ';base64,' + thumbnail.bytes.toString('base64')
       : null

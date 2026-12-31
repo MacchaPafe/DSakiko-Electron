@@ -439,7 +439,10 @@ export function SettingsPanel({
     initialSection === 'directory' ? 'connections' : initialSection
   )
   const sidebar = useRef(null)
+  const [animateDirectory, setAnimateDirectory] = useState(false)
   function backToDirectory() {
+    // 预览已把目录放在最终位置。保留本次入场方式，避免临时标记移除时启动第二次动画。
+    setAnimateDirectory(!sidebar.current?.closest('[data-back-finishing]'))
     setDirectory(true)
     requestAnimationFrame(() =>
       sidebar.current?.querySelector('button[aria-current]')?.focus({ preventScroll: true })
@@ -589,7 +592,12 @@ export function SettingsPanel({
   }
   return (
     <div className="settings-layout" ref={setMenuContainer}>
-      <aside className="settings-sidebar" ref={sidebar} hidden={mobile && !directory}>
+      <aside
+        className="settings-sidebar"
+        ref={sidebar}
+        hidden={mobile && !directory}
+        data-enter={(directory && animateDirectory) || undefined}
+      >
         {mobile && (
           <Button
             variant="ghost"
