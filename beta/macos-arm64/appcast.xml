@@ -4,6 +4,35 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
   <channel>
     <title>数字小祥</title>
     <item>
+      <title>0.2.0-beta.2</title>
+      <pubDate>Thu, 31 Dec 2026 15:48:39 +0000</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>0.2.0-beta.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description sparkle:format="markdown">## 🎙️ 选好角色，就能开始聊天
+
+- 首次使用时可以先进入主页，语音资源在后台下载。公共文件只需下载一次，下载中心支持暂停、继续和重试。
+- 在「设置 → 资源管理」里按角色安装和更新语音，在角色管理里试听。不同人格可以分别设置声音。
+
+## 👗 给角色挑一套新衣服
+
+- 180 套 V3 服装新增近景封面。「已安装」和「下载」都可以看图挑选，点击封面可放大。旧服装缺图时也能生成预览。
+- 主页的「剧情」按钮可以单独拖动，位置会自动保存。调整窗口大小时，舞台缩放更流畅。
+- 导出时自动定位当前对话。普通对话按角色分组，小剧场单独列出。选中任一演员，就能找到她参与的小剧场。
+
+## 💬 对话与连接
+
+- 改善台词格式出错和漏译时的处理。只缺部分译文时，优先补译缺少的句子，尽量保留原台词。
+- DeepSeek 明确限制回复时，已完整收到并通过校验的台词仍可播放。无法使用的回复会提示原因并停止自动重试。开发者模式可查看对应步骤和审核用量。
+- 优化手机切换对话时的资源同步和断线重连。建议同时更新 Android 客户端。
+- 精简桌面安装包，减少 macOS 应用占用的磁盘空间。</description>
+      <enclosure url="https://github.com/MacchaPafe/DSakiko-Electron/releases/download/desktop-v0.2.0-beta.2/dsakiko-next-0.2.0-beta.2-macos-arm64.zip" length="159914376" type="application/octet-stream" sparkle:edSignature="DBDssLRpzOusTfyf7TRlmog6wIqPc0oph7pTNl3E/dackmSf8THAOeHKo4QjPNrKJCUGpbeQlQRU/uzTc/ZoAQ=="></enclosure>
+      <sparkle:deltas>
+        <enclosure url="https://github.com/MacchaPafe/DSakiko-Electron/releases/download/desktop-v0.2.0-beta.2/dsakiko-0.2.0-beta.2-macos-arm64-from-17.delta" sparkle:deltaFrom="17" length="2699991" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="1013136" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="hpBQy+ou8jYrfR2wS7HZZGCdu5lSlE5Lb01tVWraYyLdzmgxInVmQAoqb3mNkxAh/V0z7tVozV7mfNqsyV7AAQ=="></enclosure>
+      </sparkle:deltas>
+    </item>
+    <item>
       <title>0.2.0-beta.1</title>
       <pubDate>Sun, 20 Dec 2026 13:49:40 +0000</pubDate>
       <sparkle:version>17</sparkle:version>
@@ -72,6 +101,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: xGvihQWUJCTgOshGq2vZleSmIgKT215dAGVX0QZIb+2G+5fhRdDL7Ywh+C7ajsxJbSR/8On3h9R9DSbxZfBYBg==
-length: 5949
+edSignature: 4wW+BB4zu8eh00BZ8JBoQDM9hG27mU7U4MH+FuLF5/rConsdyJ7cQkmdppLiQ/Fcpgr5mRG8GXVL/p/sySE7BA==
+length: 8553
 -->
