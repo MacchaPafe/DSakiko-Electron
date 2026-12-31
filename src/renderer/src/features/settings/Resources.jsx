@@ -2,7 +2,7 @@ import { InstallResource } from './InstallResource.jsx'
 import { previewCharacters } from '../onboarding/characters.js'
 import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Check, MoreHorizontal } from 'lucide-react'
+import { Check, ChevronDown, MoreHorizontal } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { useMobileLayout } from '../../mobile/layout.js'
 import { formatBytes } from '../setup/presentation.js'
@@ -427,7 +427,17 @@ export function Resources({
             className="resource-models"
             open={target?.startsWith('gsv') || undefined}
           >
-            <summary>语音引擎与模型管理</summary>
+            <summary>
+              <span>
+                语音引擎与模型管理
+                <small>
+                  {gsvReady ? '语音引擎已就绪' : '配置语音合成引擎'} ·{' '}
+                  {group.options.filter((item) => item.ready).length} / {group.options.length}{' '}
+                  项可用
+                </small>
+              </span>
+              <ChevronDown size={18} aria-hidden="true" />
+            </summary>
             {contents}
           </details>
         )

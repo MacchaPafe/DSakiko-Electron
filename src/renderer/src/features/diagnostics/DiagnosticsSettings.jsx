@@ -189,7 +189,7 @@ export function DiagnosticsSettings({
           />
           <SwitchSetting
             title="显示对话缓存率"
-            hint="在回复下方显示回复的缓存命中率、输出 Token 与生成次数。"
+            hint="在回复下方显示首步缓存命中率、输出 Token 和生成步数。服务端提供审核用量时一并显示。"
             checked={showUsageSummary}
             disabled={busy}
             onChange={(showUsageSummary) => savePreference({ showUsageSummary })}

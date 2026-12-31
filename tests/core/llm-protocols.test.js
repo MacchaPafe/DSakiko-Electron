@@ -1320,3 +1320,200 @@ test('缺译首句可以预合成，补译前不发布，补译成功复用临�
     translation: '你好。'
   })
 })
+
+function deepSeekRequest() {
+  const request = requestFor('deepseek', 'chat-completions', 'deepseek-flash')
+  request.connection.baseUrl = 'https://api.deepseek.com/v1'
+  request.options.limits.maxRequestRetries = 2
+  request.options.limits.maxFormatRepairs = 2
+  request.diagnostics = { recordStep: vi.fn() }
+  configureDeepSeek(request, {
+    mode: request.mode,
+    turns: [],
+    meta: { extensions: { manualTitle: true } }
+  })
+  return request
+}
+
+function filteredStream(text) {
+  const packets = [{ content: text }, {}].map((delta, index) =>
+    JSON.stringify({
+      choices: [{ index: 0, delta, finish_reason: index ? 'content_filter' : null }]
+    })
+  )
+  return new Response(
+    packets.map((packet) => 'data: ' + packet + '\n\n').join('') + 'data: [DONE]\n\n',
+    {
+      headers: { 'content-type': 'text/event-stream' }
+    }
+  )
+}
+
+const restricted = {
+  problem: {
+    code: 'deepseek_content_filter',
+    message:
+      'DeepSeek 服务端限制。服务端判定内容敏感，因此未能提供完整回复。我们未对对话内容进行额外审核。',
+    retryable: false
+  }
+}
+
+test('DeepSeek 流结束标记为过滤时，完整台词仍能复用预合成并交给演出', async () => {
+  const request = deepSeekRequest()
+  const fetch = vi.fn(async () => filteredStream(answer))
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+  const { turn, observer } = recorder(request, agent)
+  const onFirstLine = vi.fn(),
+    discardFirstLine = vi.fn()
+  await agent.run(request, { ...observer, onFirstLine, discardFirstLine })
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(onFirstLine).toHaveBeenCalledOnce()
+  expect(discardFirstLine).not.toHaveBeenCalled()
+  expect(turn.messages.at(-1).parts[0].lines[0].text).toBe('测试完成')
+  expect(request.diagnostics.recordStep.mock.calls[0][0]).toMatchObject({
+    safetySignal: 'content_filter',
+    httpStatus: 200,
+    status: 'completed',
+    snapshot: null
+  })
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).not.toHaveProperty('safety_check')
+})
+
+test.each([
+  ['空正文', '', false],
+  ['外层未闭合', answer.slice(0, -2), false],
+  ['第二句被截断', answer.slice(0, -2) + ',{"text":"还没', false],
+  ['缺少译文', answer, true]
+])('DeepSeek 过滤后%s，不提交、不纠正或补译', async (_, text, translate) => {
+  const request = deepSeekRequest()
+  if (translate) request.options.translationLanguage = 'Japanese'
+  const fetch = vi.fn(async () => filteredStream(text))
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+  const { turn, observer } = recorder(request, agent)
+  const discardFirstLine = vi.fn()
+  await expect(
+    agent.run(request, { ...observer, onFirstLine: vi.fn(), discardFirstLine })
+  ).rejects.toMatchObject(restricted)
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(turn.messages).toHaveLength(1)
+  expect(discardFirstLine).toHaveBeenCalled()
+  expect(request.diagnostics.recordStep).toHaveBeenCalledWith(
+    expect.objectContaining({ status: 'failed', safetySignal: 'content_filter', httpStatus: 200 })
+  )
+})
+
+test.each(['拦截请求', '拦截流式请求', '过滤空响应', '过滤工具调用'])(
+  'DeepSeek 非正常返回时只请求一次，%s',
+  async (kind) => {
+    const request = deepSeekRequest()
+    request.streaming = kind === '拦截流式请求'
+    const execute = vi.spyOn(request.tools[0], 'execute')
+    const fetch = vi.fn(async () => {
+      if (kind.startsWith('拦截'))
+        return Response.json(
+          {
+            error: {
+              message: 'Content Exists Risk',
+              type: 'invalid_request_error',
+              code: 'invalid_request_error'
+            }
+          },
+          { status: 400 }
+        )
+      const body = completion({ content: '' })
+      if (kind === '过滤工具调用')
+        body.choices[0].message.tool_calls = [
+          { id: 'one', type: 'function', function: { name: 'echo', arguments: '{"value":"ok"}' } }
+        ]
+      body.choices[0].finish_reason = 'content_filter'
+      return json(body)
+    })
+    const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+    const { turn, observer } = recorder(request, agent)
+    await expect(agent.run(request, observer)).rejects.toMatchObject(restricted)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(turn.messages).toHaveLength(1)
+    expect(execute).not.toHaveBeenCalled()
+    const blocked = kind.startsWith('拦截')
+    expect(request.diagnostics.recordStep.mock.calls[0][0]).toMatchObject({
+      status: 'failed',
+      httpStatus: blocked ? 400 : 200,
+      safetySignal: blocked ? 'content_exists_risk' : 'content_filter',
+      snapshot: null
+    })
+  }
+)
+
+test('普通 400 错误不归因于 DeepSeek 内容限制', async () => {
+  const request = deepSeekRequest()
+  const fetch = vi.fn(async () =>
+    Response.json(
+      { error: { message: 'invalid max_tokens', type: 'invalid_request_error' } },
+      { status: 400 }
+    )
+  )
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+  await expect(agent.run(request, recorder(request, agent).observer)).rejects.toHaveProperty(
+    'problem.code',
+    'model_request_failed'
+  )
+  const [step] = request.diagnostics.recordStep.mock.calls[0]
+  expect(step.httpStatus).toBe(400)
+  expect(step.safetySignal).toBeFalsy()
+})
+
+test('DeepSeek 受限摘要不写入残缺文本，也不重复请求', async () => {
+  const request = deepSeekRequest()
+  const fetch = vi.fn(async () => {
+    const body = completion({ content: '未完成的摘要' })
+    body.choices[0].finish_reason = 'content_filter'
+    return json(body)
+  })
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+  await expect(agent.compress(request)).rejects.toMatchObject(restricted)
+  expect(request.diagnostics.recordStep.mock.calls[0][0]).toMatchObject({
+    phase: 'summary',
+    safetySignal: 'content_filter',
+    httpStatus: 200,
+    status: 'failed'
+  })
+  expect(fetch).toHaveBeenCalledOnce()
+})
+
+test('第三方兼容端点的过滤标记不归因于 DeepSeek 官方', async () => {
+  const request = requestFor('deepseek', 'chat-completions', 'deepseek-flash')
+  const fetch = vi.fn(async () => filteredStream(''))
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+  await expect(
+    agent.run(request, { ...recorder(request, agent).observer, onFirstLine: vi.fn() })
+  ).rejects.toHaveProperty('problem.code', 'empty_response')
+})
+
+test.each([true, false])('DeepSeek 不采集快照时仍保留审核用量，流式 %s', async (streaming) => {
+  const request = deepSeekRequest()
+  request.streaming = streaming
+  const usage = {
+    prompt_tokens: 850,
+    completion_tokens: 247,
+    completion_tokens_details: { reasoning_tokens: 90, safety_tokens: 53 }
+  }
+  const fetch = vi.fn(async () => {
+    if (!streaming) return json({ ...completion({ content: answer }), usage })
+    const chunks = [
+      { choices: [{ index: 0, delta: { content: answer }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage }
+    ]
+    return new Response(
+      chunks.map((c) => 'data: ' + JSON.stringify(c) + '\n\n').join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }
+    )
+  })
+  const agent = new Agent({ credential: () => 'fixture', assets: {}, fetch })
+  await agent.run(request, recorder(request, agent).observer)
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(request.diagnostics.recordStep.mock.calls[0][0]).toMatchObject({
+    snapshot: null,
+    safetySignal: null,
+    usage: { inputTokens: 850, outputTokens: 247, reasoningTokens: 90, safetyTokens: 53 }
+  })
+})

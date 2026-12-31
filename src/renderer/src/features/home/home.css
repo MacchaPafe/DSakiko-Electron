@@ -1160,6 +1160,9 @@
   margin-top: 10px;
 }
 .desktop-story {
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
   position: absolute;
   z-index: 1;
   height: 44px;
@@ -1170,6 +1173,9 @@
   backdrop-filter: blur(14px);
   box-shadow: 0 12px 27.2px var(--shadow-ink);
   transition-property: color, background-color;
+}
+.desktop-story:active {
+  cursor: grabbing;
 }
 .desktop-story:hover {
   background: var(--background);

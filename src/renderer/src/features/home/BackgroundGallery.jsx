@@ -5,7 +5,15 @@ import { sampleBackdrop } from './scene-light.js'
 import { describeDownload } from './download-presentation.js'
 import { withTemporaryDraft } from '@/backend/temporary-draft.js'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, Download, Image as Picture, Search, X } from 'lucide-react'
+import {
+  Check,
+  LoaderCircle,
+  ChevronRight,
+  Download,
+  Image as Picture,
+  Search,
+  X
+} from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
 import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs.jsx'
 import { optionalPlatform } from '../../host/platform.js'
@@ -534,7 +542,7 @@ export function BackgroundPicker({
           {tile(builtin)}
           {filtered?.map(tile)}
         </div>
-        {!items && <p role="status">正在读取背景…</p>}
+        {!items && <GalleryLoading />}
         {query && filtered?.length === 0 && !matches(builtin, query) && <p>没有匹配的背景</p>}
       </div>
       {error && <p role="alert">{error}</p>}
@@ -821,7 +829,7 @@ function BackgroundManager({ client, initial, jobs, onApply, onPreview, current,
             </p>
           )}
           {!online && error && <p role="alert">{error}</p>}
-          {!items && !(online && catalogError) && <p role="status">正在读取背景…</p>}
+          {!items && !(online && catalogError) && <GalleryLoading />}
           {filtered?.length === 0 && (online || (query && !matches(builtin, query))) && (
             <p>{query ? '没有匹配的背景' : '暂无背景图片'}</p>
           )}
@@ -846,6 +854,15 @@ function BackgroundManager({ client, initial, jobs, onApply, onPreview, current,
       </TabList>
       {['online', 'installed'].map(renderPane)}
     </Tabs>
+  )
+}
+
+function GalleryLoading() {
+  return (
+    <div className="gallery-loading" role="status">
+      <LoaderCircle size={24} className="stage-spinner" aria-hidden="true" />
+      正在读取背景…
+    </div>
   )
 }
 

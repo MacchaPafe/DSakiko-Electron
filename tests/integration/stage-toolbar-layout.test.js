@@ -110,3 +110,13 @@ test('开关向四边展开，收起中心在窗口缩放后保持相对位置',
   )
   expect(edge).toMatchObject({ left: 8, top: 40, reverse: true })
 })
+
+test('单独移动剧情入口时保持给定中心，避让菜单、标题栏和窗口边缘', () => {
+  const button = { width: 88, height: 44 }
+  const bar = { left: 676, top: 44, width: 48, height: 48 }
+  expect(placeStoryButton(stage, bar, button, { x: 200, y: 400 })).toEqual({ left: 156, top: 378 })
+  expect(placeStoryButton(stage, bar, button, { x: -10, y: 0 })).toEqual({ left: 8, top: 40 })
+  expect(placeStoryButton(stage, bar, button, { x: 900, y: 800 })).toEqual({ left: 648, top: 628 })
+  const placed = placeStoryButton(stage, bar, button, { x: 700, y: 67 })
+  expect(placed.top >= 100 || placed.left + 88 <= 668).toBe(true)
+})

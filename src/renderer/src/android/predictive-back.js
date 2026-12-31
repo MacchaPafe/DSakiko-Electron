@@ -1,3 +1,5 @@
+import { flushSync } from 'react-dom'
+
 // Android 宿主决定是否完成。进度只驱动外观，不触发返回、保存或历史写入。
 function destination() {
   const popup = Array.from(document.querySelectorAll(':popover-open')).at(-1)
@@ -87,7 +89,8 @@ function preview({ element, kind }, edge) {
       element.style.transform =
         'translateX(' + direction * p * 12 + '%) scale(' + (1 - 0.13 * p) + ')'
       element.style.borderRadius = p * 30 + 'px'
-      element.style.opacity = Math.min(1, (1 - p) / 0.2)
+      // 设置子页有独立滚动图层，半透明合成会让两套文字交叠。
+      element.style.opacity = kind === 'settings' ? Number(p < 1) : Math.min(1, (1 - p) / 0.2)
     }
   }
   function reset() {
@@ -149,7 +152,9 @@ export function installPredictiveBack(publish) {
       active.committed = true
       const container = from.element?.closest('dialog') ?? from.element
       if (motion) container?.setAttribute('data-back-finishing', '')
-      window.androidBack()
+      // 预览页仍由 hidden 控制。先让 React 提交目录，再恢复子页样式，避免旧页面回闪。
+      if (motion && from.kind === 'settings') flushSync(() => window.androidBack())
+      else window.androidBack()
       if (motion)
         requestAnimationFrame(() =>
           requestAnimationFrame(() => container?.removeAttribute('data-back-finishing'))

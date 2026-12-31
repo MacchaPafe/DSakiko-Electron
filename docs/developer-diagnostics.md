@@ -63,6 +63,9 @@
  * @property {number | null} inputTokens 输入总 Token
  * @property {number | null} outputTokens 输出总 Token
  * @property {number | null} reasoningTokens 推理/思考 Token
+ * @property {'content_filter' | 'content_exists_risk' | null} safetySignal 明确的服务端限制标记，与本地是否采纳台词无关。
+ * @property {number | null} httpStatus 本步最后一次 HTTP 尝试的响应状态，未收到响应时为空。
+ * @property {number | null} safetyTokens 已计入输出的审核 Token，未上报时为 null。
  * @property {number | null} cacheReadTokens 命中缓存的输入 Token
  * @property {number | null} cacheWriteTokens 新写入缓存的输入 Token
  * @property {number | null} cacheHitRate 命中率（0–1），总输入无效或缓存读取字段未知时为 null
@@ -84,8 +87,11 @@
 
 ### 3.2 界面展示
 
-- **历史记录卡片（`HistoryTurn`）**显示该轮**首个生成 Step**的缓存率及输入、输出 Token，另显示本轮对话生成步数。工具续答、格式修复及摘要的用量各自在详情展示。示例为 `首步缓存 84% (2,100 / 2,500) · 首步输出 312 · 2 步`。
-- **详情视图**按 Step 展示阶段、状态、耗时、尝试次数，以及输入、读取、写入、输出和推理 Token。卡片可显示「查看快照」入口，快照过期后仍可查看当前进程内留存的轻量统计。旧轮次无采集数据时显示「未采集」。
+- **历史记录卡片（`HistoryTurn`）**显示该轮**首个生成 Step**的缓存率及输入、输出 Token，另显示本轮对话生成步数。工具续答、格式修复及摘要的用量各自在详情展示。示例为 `首步缓存 84% (2,100 / 2,500) · 首步输出 312（含审核 53） · 2 步`。
+- **详情视图**按 Step 展示阶段、状态、耗时、尝试次数，以及输入、读取、写入、输出、推理和审核 Token。卡片可显示「查看快照」入口，快照过期后仍可查看当前进程内留存的轻量统计。旧轮次无采集数据时显示「未采集」。
+- **定位受限请求**。开发者模式在聊天记录与诊断列表中标出异常步骤，点击后默认选中首个带服务端限制标记的步骤，若无则定位首次请求失败。轮号按当前聊天记录顺序计算，已替换的旧轮次只显示运行信息。完整台词可正常采纳并保留 `content_filter` 标记。只有 DeepSeek 明确报告 `400 Content Exists Risk` 时才标记为请求拦截，普通 HTTP 错误只显示状态码。无需开启正文快照，导出包含步骤号、限制标记与最后一次尝试的 HTTP 状态。
+- **审核用量**读取服务端返回的 `usage.completion_tokens_details.safety_tokens` 或 `usage.output_tokens_details.safety_tokens`，轻量统计及导出字段为 `safetyTokens`，无需开启完整快照。审核 Token 已含在输出中。明确上报零时显示 0，未上报时详情显示「—」，历史卡片省略该项。
+- 本会话近期统计仅覆盖内存中保留的对话调用。首轮生成、工具续答和格式纠正按步骤分别统计，不含摘要。分母是上报有效审核用量的步骤数，分子是其中审核 Token 大于零的步骤数。审核用量无法说明是否发生拦截。
 - 首版记录模型或连接变化、历史编辑或摘要、工具声明或允许名单变化，以及格式修复等已知事件。前缀比较在后续提供，用来定位结构变化。
 
 ## 4 请求 / Prompt 快照查看与导出（Request Inspector）
@@ -247,16 +253,16 @@ node scripts/manual/audit-diagnostic-package.mjs \
 
 ## 10 模型文本维护位置
 
-| 文本 | 维护位置 |
-| --- | --- |
-| 真实 API 评测的五组用户话术 | [共享真实剧本](../src/shared/diagnostic-scenarios.js) 中每轮的 `steps[].prompt`。应用内和 CLI 使用同一份 |
-| 通用角色扮演系统指令、角色上下文和输出格式 | [固定 Nunjucks 模板](../src/backend/llm/prompts/templates/) 中的 `system.njk`、`character-context.njk`、`output.njk` 和 `scenario.njk` |
-| 本轮控制块和历史摘要提示 | [固定 Nunjucks 模板](../src/backend/llm/prompts/templates/) 中的 `runtime-controls.njk` 和 `summary.njk` |
-| 模型输出失败后的格式修复提示 | [LLM 生成循环](../src/backend/llm/interface.js) 中的「上一响应的台词格式不合法」 |
-| 内置工具说明、参数解释和可见错误 | [工具实现](../src/backend/tools/) 的 `description`、`parametersSchema` 与业务错误文案。世界书查询说明在 [工具目录](../src/backend/tools/interface.js) |
-| 默认角色描述和祥子分形态人设 | [内置角色清单](../resources/builtin-characters/manifest.json) 和 [祥子人设](../src/backend/bundled-characters/sakiko-forms.js)。已有角色的自定义描述保存在当前应用档案 |
-| 工作区提示、提醒到期指令和异步工具结果说明 | [对话请求准备](../src/backend/conversation/interface.js) 中的工作区说明、`scheduled_reminder` 和 `async_tool_results` |
-| 连接探测与旧 DeepSeek 专项测试 | [后端装配](../src/backend/create-core-backend.js) 的 `Reply OK.` 和 [DeepSeek 专项脚本](../scripts/manual/check-deepseek.mjs) 中的独立测试话术 |
-| Fake 台词、测试文件内容和模拟工具结果 | [模拟剧本](../src/backend/diagnostics/fake-scenarios.js) 和 [Fake 服务](../src/backend/diagnostics/fake-protocol-server.js)。这些固定文本用于离线验证 |
+| 文本                                       | 维护位置                                                                                                                                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 真实 API 评测的五组用户话术                | [共享真实剧本](../src/shared/diagnostic-scenarios.js) 中每轮的 `steps[].prompt`。应用内和 CLI 使用同一份                                                               |
+| 通用角色扮演系统指令、角色上下文和输出格式 | [固定 Nunjucks 模板](../src/backend/llm/prompts/templates/) 中的 `system.njk`、`character-context.njk`、`output.njk` 和 `scenario.njk`                                 |
+| 本轮控制块和历史摘要提示                   | [固定 Nunjucks 模板](../src/backend/llm/prompts/templates/) 中的 `runtime-controls.njk` 和 `summary.njk`                                                               |
+| 模型输出失败后的格式修复提示               | [LLM 生成循环](../src/backend/llm/interface.js) 中的「上一响应的台词格式不合法」                                                                                       |
+| 内置工具说明、参数解释和可见错误           | [工具实现](../src/backend/tools/) 的 `description`、`parametersSchema` 与业务错误文案。世界书查询说明在 [工具目录](../src/backend/tools/interface.js)                  |
+| 默认角色描述和祥子分形态人设               | [内置角色清单](../resources/builtin-characters/manifest.json) 和 [祥子人设](../src/backend/bundled-characters/sakiko-forms.js)。已有角色的自定义描述保存在当前应用档案 |
+| 工作区提示、提醒到期指令和异步工具结果说明 | [对话请求准备](../src/backend/conversation/interface.js) 中的工作区说明、`scheduled_reminder` 和 `async_tool_results`                                                  |
+| 连接探测与旧 DeepSeek 专项测试             | [后端装配](../src/backend/create-core-backend.js) 的 `Reply OK.` 和 [DeepSeek 专项脚本](../scripts/manual/check-deepseek.mjs) 中的独立测试话术                         |
+| Fake 台词、测试文件内容和模拟工具结果      | [模拟剧本](../src/backend/diagnostics/fake-scenarios.js) 和 [Fake 服务](../src/backend/diagnostics/fake-protocol-server.js)。这些固定文本用于离线验证                  |
 
 运行真实 API 评测时，从所选服务注入 `DSAKIKO_EVAL_API_KEY`。先用 `--list` 查看用例，再用 `--run-live`、`--provider`、`--model` 和 `--case` 确定一次运行。可用 `--max-requests`、`--timeout-ms` 限制整次评测，使用 `--json`、`--markdown` 写出报告。天气剧本另外要求 `--allow-tool-network`，本地兼容端点可通过 `--base-url` 指定。

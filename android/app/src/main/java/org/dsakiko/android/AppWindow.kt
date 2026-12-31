@@ -24,6 +24,7 @@ internal class AppWindow(
 ) {
     private val bars by lazy { WindowCompat.getInsetsController(activity.window, root) }
     private var story = false
+    private var overlay = false
     private var keyboard = false
     private var light = false
     var state = JSONObject()
@@ -71,10 +72,10 @@ internal class AppWindow(
         val ime = if (scanner) 0 else insets.getInsets(Type.ime()).bottom
         val closing = keyboard && ime == 0
         keyboard = ime > 0
-        val resize = if (story) 0 else ime
+        val resize = if (story || overlay) 0 else ime
         if (root.paddingBottom != resize) root.setPadding(0, 0, 0, resize)
-        val next = obj("top" to safe.top, "bottom" to (if (keyboard) 0 else safe.bottom),
-            "left" to safe.left, "right" to safe.right, "keyboard" to keyboard, "overlay" to if (story) ime else 0)
+        val next = obj("top" to safe.top, "bottom" to (if (keyboard && !overlay) 0 else safe.bottom),
+            "left" to safe.left, "right" to safe.right, "keyboard" to keyboard, "overlay" to (ime - resize))
         if (state.toString() != next.toString()) {
             state = next
             publish(obj("insets" to next))
@@ -101,6 +102,13 @@ internal class AppWindow(
         light = darkIcons
         bars.isAppearanceLightStatusBars = light && !story && !scanner
         bars.isAppearanceLightNavigationBars = light && !story && !scanner
+    }
+
+    // 舞台与设备面板自行移动输入区，其余页面仍由系统缩小视口。
+    fun setOverlay(active: Boolean) {
+        if (overlay == active) return
+        overlay = active
+        ViewCompat.requestApplyInsets(root)
     }
 
     fun setStory(active: Boolean) {

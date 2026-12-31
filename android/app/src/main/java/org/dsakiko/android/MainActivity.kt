@@ -124,7 +124,8 @@ class MainActivity : ComponentActivity() {
                 pageBack = false
                 tracking = false
                 updateBack()
-                display.setStory(false)
+                display.setStory(false) // 释放剧情方向锁
+                display.setOverlay(false)
                 media.reset()
                 stages.releasePage()
                 transfers.reset()
@@ -299,7 +300,8 @@ class MainActivity : ComponentActivity() {
                 // 先使旧页面失效。关闭订阅产生的事件不能再让它触发自动连接。
                 page = null
                 connections.routes.invalidate()
-                display.setStory(false)
+                display.setStory(false) // 释放剧情方向锁
+                display.setOverlay(false)
                 workers.execute {
                     transport.close()
                     if (op == "disconnect") connections.disconnect()
@@ -308,6 +310,7 @@ class MainActivity : ComponentActivity() {
                 return
             }
             "story" -> { display.setStory(input.optBoolean("active")); return respond() }
+            "imeOverlay" -> { display.setOverlay(input.optBoolean("active")); return respond() }
             "palette" -> { display.palette(input.optBoolean("light")); return respond() }
             "alerts" -> {
                 alerts.toggle(input.optBoolean("active")) { respond(it) }

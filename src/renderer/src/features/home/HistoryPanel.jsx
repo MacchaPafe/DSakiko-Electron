@@ -20,7 +20,7 @@ import { Tabs, TabList, Tab, TabPanel } from '../../components/ui/segmented-tabs
 import { ReminderList } from './Reminders.jsx'
 import { HistoryList } from './HistoryList.jsx'
 import { HistoryTurn } from './HistoryTurn.jsx'
-import { formatFirstStepSummary } from '../diagnostics/format-usage.js'
+import { formatFirstStepSummary, formatRunIssues } from '../diagnostics/format-usage.js'
 import { dialogueKey, historyGroups } from './history.js'
 import { fitHistorySize, HISTORY_SIZE_KEY, readHistorySize } from './history-size.js'
 import { optionalPlatform } from '../../host/platform.js'
@@ -598,10 +598,9 @@ export function HistoryPanel({
     setUnread(false)
   }
   function renderTurn({ turn, rows }, index) {
-    const matchedRun = diagnostics?.showSummary
-      ? (diagnostics.runs.findLast((item) => item.turnId === turn.id) ?? null)
-      : null
-    const summaryText = diagnostics?.showSummary ? formatFirstStepSummary(matchedRun) : null
+    const matchedRun = diagnostics?.runs?.findLast((item) => item.turnId === turn.id)
+    const usage = diagnostics?.showSummary ? formatFirstStepSummary(matchedRun) : ''
+    const summaryText = [formatRunIssues(matchedRun), usage].filter(Boolean).join(' · ')
     return (
       <HistoryTurn
         key={turn.id}

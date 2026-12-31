@@ -76,3 +76,29 @@ test('临时失败和非图片不会污染服装预览，清理操作阻止未�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('同一 V3 模型的 R2 与 ModelScope 目录共用封面缓存，缩略图始终从 ModelScope 读取', async () => {
+  const hosted = {
+    characterId: 'tomori',
+    id: 'model_1',
+    name: '服装',
+    sha256: 'b'.repeat(64),
+    sizeBytes: 45,
+    thumbnail: 'covers/tomori/model_1.webp',
+    path: 'models/tomori/model_1.zip'
+  }
+  const transport = vi.fn(async (address) =>
+    String(address).endsWith('catalog.json')
+      ? Response.json({ schemaVersion: 1, items: [hosted] })
+      : new Response(png)
+  )
+  const source = new OutfitSources(transport)
+  const [model] = await source.v3({ id: 'tomori' })
+  const mirror = { ...model, mirror: 'r2', path: 'ournotes/tomori/model_1/r3.zip' }
+  expect(model.thumbnail).toBe('covers/tomori/model_1.webp')
+  expect(outfitThumbnailKey(model)).toBe(outfitThumbnailKey(mirror))
+  expect(await source.preview(mirror)).toMatchObject({ type: 'png' })
+  expect(String(transport.mock.lastCall[0])).toMatch(
+    /modelscope\.cn.*covers\/tomori\/model_1.webp$/
+  )
+})

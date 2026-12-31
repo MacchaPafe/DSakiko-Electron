@@ -293,7 +293,7 @@ export function SpeechSettings({ settings, client, flow, appleSilicon }) {
             {appleSilicon && gsv && (
               <SpeechChoice
                 title="语音推理设备"
-                hint={DEVICE_HINTS[gsv.device] + '在引擎空闲后的下一次合成生效。'}
+                hint={DEVICE_HINTS[gsv.device]}
                 options={DEVICE_OPTIONS}
                 value={gsv.device}
                 onSelect={saveDevice}

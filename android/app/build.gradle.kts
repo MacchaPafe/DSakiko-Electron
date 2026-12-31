@@ -36,7 +36,12 @@ android {
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }
-        release { if (signingFile != null) signingConfig = signingConfigs.getByName("distribution") }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            if (signingFile != null) signingConfig = signingConfigs.getByName("distribution")
+        }
     }
     buildFeatures { buildConfig = true }
     sourceSets["main"].assets.srcDir(rootProject.file("../out/android"))

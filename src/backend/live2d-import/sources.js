@@ -24,7 +24,8 @@ const sourceId = /^[A-Za-z0-9_-]{1,150}$/u
 export function outfitThumbnailKey(item) {
   const identity = [
     item.source,
-    item.mirror,
+    // V3 的封面始终取自同一目录，切换下载镜像后复用已有缩略图。
+    item.version === 'v3' ? undefined : item.mirror,
     item.characterId,
     item.id,
     item.version,
@@ -150,6 +151,7 @@ function originalCatalog(data, characterId) {
   return validateHostedCatalog({ schemaVersion: 1, items: entries }).map((entry, index) => ({
     ...entry,
     mirror: 'r2',
+    thumbnail: `covers/${entry.characterId}/${entry.id}.webp`,
     sizeBytes: data.items[index].size_bytes
   }))
 }

@@ -338,3 +338,39 @@
   cursor: pointer;
   user-select: none;
 }
+
+.diag-safety-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.diag-safety-summary p {
+  flex-basis: 100%;
+}
+
+.diag-table-scroll {
+  overflow-x: auto;
+}
+
+.diag-table th {
+  white-space: nowrap;
+}
+
+.diag-run-issues {
+  font-weight: 600;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.diag-run-issues:empty {
+  display: none;
+}
+
+.diag-filter-flag {
+  display: block;
+  font-weight: 600;
+  white-space: nowrap;
+}

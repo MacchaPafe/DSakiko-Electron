@@ -202,7 +202,7 @@ export class Live2DPreview {
       this.app.view.setAttribute('aria-label', 'Live2D 角色预览')
       element.appendChild(this.app.view)
     }
-    this.resize = new ResizeObserver(() => this.fit())
+    this.resize = new ResizeObserver(this.onDisplayChange)
     this.resize.observe(element)
     if (framingElement !== element) this.resize.observe(framingElement)
     // Pixi 的 deltaMS 默认已截断至 100 ms。再次限制为 50 ms 会让 15 FPS 待机慢放。
@@ -224,13 +224,14 @@ export class Live2DPreview {
    * @param {string} url 受控模型 URL。
    * @param {() => boolean} current 是否仍属于当前选择。
    * @param {AbortSignal} signal 页面取消信号。
-   * @param {{portrait?:(image:Promise<Blob>)=>void,cacheKey?: string, bounds?: ModelBounds, manifest?: import("../../../shared/contracts/assets.js").ModelManifest, stageDirection?:string, getLayout?: (version: string) => object}} [options] 已测构图与新实例的舞台视角。
+   * @param {{allowDownload?:boolean, portrait?:(image:Promise<Blob>)=>void,cacheKey?: string, bounds?: ModelBounds, manifest?: import("../../../shared/contracts/assets.js").ModelManifest, stageDirection?:string, getLayout?: (version: string) => object}} [options] 已测构图与新实例的舞台视角。
    * @returns {Promise<boolean>} 候选首帧绘制成功并接管画布时返回 true。
    */
   async show(url, current, signal, options = {}) {
     const { manifest } = options
     const cache = optionalPlatform()?.resourceCache
-    const cacheOnly = Boolean(options.portrait && cache)
+    // 侧栏与图库自动取帧只读本机缓存，只有用户明确点「生成预览」才回源模型。
+    const cacheOnly = Boolean(options.portrait && cache && !options.allowDownload)
     const source = await modelSource(cache, manifest, url, signal, cacheOnly)
     if (cacheOnly && !source) return false
     let attached = false
@@ -516,7 +517,13 @@ export class Live2DPreview {
   }
 
   // 只有画布所有者改共享的 ticker 和缓冲区。浏览器缩放、跨显示器移动也可能改变像素比。
-  onDisplayChange = () => this.fit()
+  onDisplayChange = () => {
+    if (this.fitFrame) return
+    this.fitFrame = requestAnimationFrame(() => {
+      this.fitFrame = null
+      this.fit()
+    })
+  }
 
   renderResolution() {
     return Math.min(window.devicePixelRatio || 1, this.quality.resolution)
@@ -659,6 +666,7 @@ export class Live2DPreview {
     cancelAnimationFrame(this.lightFrame)
     this.stopQuality?.()
     window.removeEventListener('resize', this.onDisplayChange)
+    cancelAnimationFrame(this.fitFrame)
     this.resize.disconnect()
     window.removeEventListener('pointermove', this.pointer)
     window.removeEventListener('pointerout', this.leave)

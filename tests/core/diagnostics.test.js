@@ -8,6 +8,13 @@ import { fitStepSnapshot, MAX_STEP_SNAPSHOT_BYTES } from '../../src/backend/diag
 import { createDiagnosticTransport } from '../../src/backend/diagnostics/transport.js'
 import { createCoreBackend } from '../../src/backend/create-core-backend.js'
 
+import {
+  formatFirstStepSummary,
+  formatRunIssues,
+  preferredDiagnosticStep,
+  summarizeSafetyUsage
+} from '../../src/renderer/src/features/diagnostics/format-usage.js'
+
 const tempDirs = []
 
 async function makeTempRoot() {
@@ -91,6 +98,88 @@ describe('adjacent outbound requests', () => {
 })
 
 describe('diagnostics usage normalization', () => {
+  it('定位服务端限制，保留原步骤编号并区分已采纳、拒绝请求和普通失败', () => {
+    const good = { stepIndex: 4, status: 'completed', safetyTokens: 53 }
+    const failed = { stepIndex: 5, status: 'failed', httpStatus: 400 }
+    const filtered = {
+      stepIndex: 6,
+      status: 'completed',
+      safetyTokens: 0,
+      safetySignal: 'content_filter'
+    }
+    const blocked = {
+      stepIndex: 7,
+      phase: 'summary',
+      attempts: 2,
+      status: 'failed',
+      safetySignal: 'content_exists_risk'
+    }
+    const run = { steps: [good, failed, filtered, blocked] }
+    expect(preferredDiagnosticStep(run)).toBe(filtered)
+    expect(preferredDiagnosticStep({ steps: [good, failed] })).toBe(failed)
+    expect(preferredDiagnosticStep({ steps: [good] })).toBe(good)
+    expect(formatRunIssues(run)).toBe(
+      '步骤 #5 · HTTP 400；步骤 #6 · content_filter · 已采纳；摘要步骤 #7 第2次尝试 · 400 Content Exists Risk'
+    )
+    expect(formatRunIssues({ steps: [{ ...filtered, status: 'failed' }] })).toContain(
+      'content_filter · 未采纳'
+    )
+    expect(formatRunIssues({ steps: [good] })).toBe('')
+  })
+
+  it('区分审核用量缺失、明确为零和正数，兼容两种详情字段', () => {
+    for (const value of [undefined, null, -1, 0.5, '3', NaN]) {
+      expect(
+        extractDiagnosticUsage({
+          rawBody: { usage: { completion_tokens_details: { safety_tokens: value } } }
+        }).safetyTokens
+      ).toBeNull()
+    }
+    for (const protocol of ['responses', 'anthropic-messages']) {
+      expect(
+        extractDiagnosticUsage({
+          protocol,
+          rawBody: { usage: { output_tokens: 247, output_tokens_details: { safety_tokens: 53 } } }
+        })
+      ).toMatchObject({ outputTokens: 247, safetyTokens: 53 })
+    }
+    const rawBody = { usage: { completion_tokens_details: { safety_tokens: 0 } } }
+    expect(
+      extractDiagnosticUsage({ response: { usage: { raw: { completion_tokens: 5 } } }, rawBody })
+        .safetyTokens
+    ).toBe(0)
+  })
+
+  it('会话审核只统计保留且有用量的对话调用，首步摘要不重复加总', () => {
+    const first = { phase: 'generation', outputTokens: 247, safetyTokens: 53 }
+    const missing = { phase: 'generation', outputTokens: 12, safetyTokens: null }
+    const runs = [
+      {
+        steps: [
+          { phase: 'summary', safetyTokens: 999 },
+          first,
+          { phase: 'tool-followup', safetyTokens: 0, attempts: 2 }
+        ]
+      },
+      { steps: [missing, { phase: 'format-repair', safetyTokens: 0, status: 'failed' }] }
+    ]
+    expect(summarizeSafetyUsage(runs)).toEqual({
+      reported: 3,
+      positive: 1,
+      tokens: 53,
+      percent: 33.3,
+      missing: 1
+    })
+    expect(summarizeSafetyUsage([{ steps: [missing] }])).toBeNull()
+    expect(summarizeSafetyUsage([{ steps: [{ ...first, safetyTokens: 0 }] }])).toMatchObject({
+      reported: 1,
+      positive: 0,
+      percent: 0
+    })
+    expect(formatFirstStepSummary(runs[0])).toContain('首步输出 247（含审核 53）')
+    expect(formatFirstStepSummary(runs[1])).not.toContain('审核')
+  })
+
   it('distinguishes missing cache fields from explicit zero and positive hits', () => {
     // 即使 SDK 填了 0，原始响应缺失缓存字段时仍必须标记 cacheReported: false。
     const missing = extractDiagnosticUsage({
@@ -355,6 +444,7 @@ describe('diagnostics store sanitization, isolation and generation guard', () =>
       usage: {
         inputTokens: 100,
         outputTokens: 20,
+        safetyTokens: 0,
         reasoningTokens: null,
         cacheReadTokens: 50,
         cacheWriteTokens: null,
@@ -380,9 +470,12 @@ describe('diagnostics store sanitization, isolation and generation guard', () =>
       status: 'completed',
       attempts: 1,
       durationMs: 80,
+      safetySignal: 'content_filter',
+      httpStatus: 200,
       usage: {
         inputTokens: 200,
         outputTokens: 30,
+        safetyTokens: 7,
         reasoningTokens: null,
         cacheReadTokens: 100,
         cacheWriteTokens: null,
@@ -399,11 +492,22 @@ describe('diagnostics store sanitization, isolation and generation guard', () =>
     const summaryExport = await store.buildExportPreview('chat-a', runA2.runId, {
       includeContent: false
     })
+    const { runs } = await store.listChatRuns('chat-a')
+    expect(runs.map((run) => run.steps[0].safetyTokens)).toEqual([0, 7])
+    const expectedStep = {
+      safetyTokens: 7,
+      safetySignal: 'content_filter',
+      httpStatus: 200,
+      status: 'completed'
+    }
+    expect(runs[1].steps[0]).toMatchObject(expectedStep)
+    expect(JSON.parse(summaryExport.content).run.steps[0]).toMatchObject(expectedStep)
     expect(summaryExport.content).not.toContain('PRIVATE_SYSTEM_PROMPT')
 
     const fullExport = await store.buildExportPreview('chat-a', runA2.runId, {
       includeContent: true
     })
+    expect(JSON.parse(fullExport.content).run.steps[0]).toMatchObject(expectedStep)
     expect(fullExport.content).toContain('PRIVATE_SYSTEM_PROMPT')
 
     // 关闭开发者模式清空全部缓冲。

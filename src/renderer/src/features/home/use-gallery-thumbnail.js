@@ -14,6 +14,17 @@ export function cachedImage(blob, cache, digest) {
   }
 }
 
+/** @param {string} url 服务端返回的小图。 @returns {Blob} 可写入缓存的图片。 */
+export function thumbnailBlob(url) {
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(url)
+  if (!match) throw Error('缩略图格式有误。')
+  const encoded = url.slice(match[0].length)
+  const bytes = Uint8Array.fromBase64
+    ? Uint8Array.fromBase64(encoded)
+    : Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
+  return new Blob([bytes], { type: match[1] })
+}
+
 /**
  * @param {string|null} digest 缺少可靠版本标识的旧目录只使用服务端缓存。
  * @param {()=>Promise<string|null>} request 服务端已经校验过的在线预览。
@@ -27,13 +38,7 @@ export async function onlineThumbnail(digest, request) {
   }
   async function download() {
     const url = await request()
-    const match = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(url)
-    if (!match) throw Error('缩略图格式有误。')
-    const encoded = url.slice(match[0].length)
-    const bytes = Uint8Array.fromBase64
-      ? Uint8Array.fromBase64(encoded)
-      : Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
-    return new Blob([bytes], { type: match[1] })
+    return thumbnailBlob(url)
   }
   // 在线小图请求一旦发出就允许写完缓存，滚出视野只解除节点对结果的引用。
   const blob = await cache.read({ image: true, digest }, download, new AbortController().signal)
@@ -48,17 +53,22 @@ export function useGalleryThumbnail(load) {
   const ref = useRef(null)
   const [url, setUrl] = useState(null)
   const current = useRef(null)
+  const [missing, setMissing] = useState(false)
   useEffect(() => {
     if (!load) return
     return watchThumbnail(ref.current, async (signal) => {
       function changed(next) {
-        if (!signal.aborted) setUrl(next)
+        if (!signal.aborted) {
+          setMissing(!next)
+          setUrl(next)
+        }
       }
       signal.addEventListener(
         'abort',
         () => {
           current.current?.release?.()
           current.current = null
+          setMissing(false)
           setUrl(null)
         },
         { once: true }
@@ -76,7 +86,8 @@ export function useGalleryThumbnail(load) {
   }, [load])
   function failed() {
     current.current?.invalidate?.()
+    setMissing(true)
     setUrl(null)
   }
-  return { ref, url, failed }
+  return { ref, url, failed, missing }
 }

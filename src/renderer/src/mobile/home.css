@@ -38,9 +38,11 @@ html[data-mobile] .home-sidebar {
   inset: 0 auto 0 0;
   z-index: 15;
   width: min(85%, 380px);
+  will-change: transform;
   gap: 9px;
   padding: var(--bar-t) 12px var(--base-b) var(--edge-l);
-  box-shadow: 5px 0 30px var(--shadow-ink);
+  /* 抽屉移动时只合成现成的图层，阴影由遮罩代替。 */
+  contain: layout paint;
 }
 html[data-mobile] .mobile-shade {
   position: absolute;
@@ -54,7 +56,8 @@ html[data-mobile] .home-page:not([data-story]) .home-sidebar {
 }
 html[data-mobile] .home-page[data-sidebar-hidden] .home-sidebar {
   transform: translateX(-100%);
-  visibility: hidden;
+  /* 保持抽屉首屏可合成，隐藏时由 inert 和屏外位置隔离交互。 */
+  pointer-events: none;
 }
 html[data-mobile] .mobile-shade:disabled {
   opacity: 0;
@@ -72,6 +75,9 @@ html[data-mobile] .mobile-shade:disabled {
 }
 html[data-mobile] .home-sidebar :is(button, .home-role) {
   min-height: 44px;
+}
+html[data-mobile] .home-sidebar .home-role .role-frame {
+  filter: none;
 }
 html[data-mobile] .home-sidebar .home-role-affiliation {
   min-height: 32px;
@@ -141,7 +147,7 @@ html[data-mobile] .home-canvas.two-actors {
 }
 html[data-mobile] .home-page:not([data-story]) .home-canvas {
   transform-origin: 50% 0;
-  transform: translate3d(0, 0, 0) scale(var(--camera-scale, 1));
+  transform: translate3d(0, 0, 0) scale(var(--camera-scale, 1)) scale(var(--keyboard-zoom, 1));
   touch-action: none;
 }
 html[data-mobile] .home-page:not([data-story]) .home-bottom {
@@ -150,7 +156,7 @@ html[data-mobile] .home-page:not([data-story]) .home-bottom {
   bottom: var(--base-b);
   width: auto;
   max-width: none;
-  transform: none;
+  transform: translateY(var(--keyboard-lift, 0px));
   gap: 44px;
   z-index: 4;
   pointer-events: none;
@@ -196,7 +202,7 @@ html[data-mobile] .mobile-grip {
   top: 100%;
   transform: translate3d(
     -50%,
-    max(var(--bar-t) - var(--mobile-height), -1 * var(--sheet-height)),
+    max(var(--bar-t) - var(--mobile-height), var(--keyboard-lift, 0px) - var(--sheet-height)),
     0
   );
   z-index: 6;

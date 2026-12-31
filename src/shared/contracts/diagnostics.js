@@ -30,6 +30,9 @@ export const MAX_DIAGNOSTIC_EXPORT_BYTES = 16 * 1024 * 1024
  * @property {number | null} inputTokens 输入总 Token。
  * @property {number | null} outputTokens 输出总 Token。
  * @property {number | null} reasoningTokens 推理/思考 Token。
+ * @property {'content_filter' | 'content_exists_risk' | null} safetySignal 明确的服务端限制标记，与本地是否采纳台词无关。
+ * @property {number | null} httpStatus 本步最后一次 HTTP 尝试的响应状态，未收到响应时为空。
+ * @property {number | null} safetyTokens 已计入输出的审核 Token，未上报时为 null。
  * @property {number | null} cacheReadTokens 命中缓存的输入 Token。
  * @property {number | null} cacheWriteTokens 新写入缓存的输入 Token。
  * @property {number | null} cacheHitRate 命中率（0–1），总输入无效或缓存读取字段未知时为 null。

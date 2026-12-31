@@ -455,6 +455,16 @@ export class Outfits {
         await this.addModel(target, existing, item.characterId)
         job.modelId = existing.id
       } else {
+        // 预览和模型并行获取。图片慢或不可用时仍按时安装，下次打开列表再补。
+        let cover
+        if (item.version === 'v3' && item.thumbnail) {
+          void this.sources
+            .preview(item)
+            .then((image) => {
+              cover = image
+            })
+            .catch(() => {})
+        }
         const payload =
           item.source === 'bestdori'
             ? await this.sources.downloadV2(item, path.join(directory, 'model'), signal, progress)
@@ -462,7 +472,7 @@ export class Outfits {
         signal.throwIfAborted()
         job.status = 'installing'
         await this.saveJob(job)
-        const options = { name: item.name, source: identity(item) }
+        const options = { name: item.name, source: identity(item), cover }
         await this.assets.using({}, async (owner) => {
           const model =
             item.source === 'bestdori'

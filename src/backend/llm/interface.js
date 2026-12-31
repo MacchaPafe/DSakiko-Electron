@@ -12,7 +12,12 @@ import {
   sentDigests
 } from './runtime-controls.js'
 import { firstLineReader } from './first-line.js'
-import { nativeRequest } from './deepseek-chat.js'
+import {
+  deepSeekFiltered,
+  deepSeekRestriction,
+  isDeepSeekRisk,
+  nativeRequest
+} from './deepseek-chat.js'
 import { chatGPTWebActivity, chatGPTWebSearchTool } from './chatgpt-responses.js'
 import { deepSeekWebActivity } from '../../shared/server-web.js'
 import { generateText, jsonSchema, streamText } from 'ai'
@@ -206,7 +211,7 @@ export class Agent {
     this.transport = transport
     this.attachments = new AttachmentPreparation({ assets, remoteFiles, credential, transport })
     this.canStream = generate === generateText
-    this.generate = async (options, operation = generate) => {
+    this.generate = async (options, connection, operation = generate) => {
       try {
         const result = await loggedOperation('backend', 'model.request', () => operation(options), {
           notify: false
@@ -231,6 +236,7 @@ export class Agent {
           throw new DOMException('请求已取消', 'AbortError')
         }
         const cause = error.lastError ?? error
+        if (isDeepSeekRisk(connection, cause)) throw deepSeekRestriction('content_exists_risk')
         const remoteRejection = rejectedRemoteFiles(cause)
         if (remoteRejection) {
           const rejected = failure(
@@ -579,7 +585,8 @@ export class Agent {
         request.connection.capabilities?.reasoning?.status !== 'unsupported')
     const streamForSpeech =
       this.canStream && observer.onFirstLine && provider !== 'chatgpt' && !needsFullMessage
-    if (!(request.streaming ?? streamForSpeech)) return this.generate(parameters)
+    if (!(request.streaming ?? streamForSpeech))
+      return this.generate(parameters, request.connection)
     // SDK 保留最终响应和工具协议，文本增量只交给临时首句。
     let streamError
     let fullResponse
@@ -613,7 +620,7 @@ export class Agent {
           request.secretOverride
         )
       : parameters.model
-    const response = await this.generate(parameters, async (options) => {
+    const response = await this.generate(parameters, request.connection, async (options) => {
       const stream = streamText({
         ...options,
         model: streamModel,
@@ -636,6 +643,7 @@ export class Agent {
         options.abortSignal.throwIfAborted()
         const reason = streamError ?? error
         if (!fullResponse) {
+          if (isDeepSeekRisk(request.connection, reason)) throw reason
           // 只有服务端明确拒绝流式参数时才允许改为普通生成，断流不会重复计费。
           if (
             optionalStream &&
@@ -839,7 +847,17 @@ export class Agent {
           })
           request.diagnostics.recordStep({
             phase: stepPhase,
-            dialogue: { mode: repairKind, result: '请求中断', issues: [], fixes: [] },
+            safetySignal: error.safetySignal,
+            httpStatus: diagCollector?.attempts.at(-1)?.status,
+            dialogue: {
+              mode: repairKind,
+              result:
+                error?.problem?.code === 'deepseek_content_filter'
+                  ? 'DeepSeek 服务端限制'
+                  : '请求中断',
+              issues: [],
+              fixes: []
+            },
             runtimeControls,
             status: isCancelled ? 'cancelled' : 'failed',
             attempts: diagCollector?.attempts.length ?? 1,
@@ -896,10 +914,10 @@ export class Agent {
         reasoningTokens: stepUsage.reasoningTokens
       }
       const responseId = uuid()
-      // 兼容端点可能无视空工具列表。SDK 也会把未声明的调用转成 tool-error，
-      // 两者都按补译失败处理，不能执行，也不能在下一次请求中伪造工具结果。
+      // 补译与受限响应都不能执行工具。兼容端点可能无视空工具列表，SDK 也可能将调用转为 tool-error。
+      const filtered = deepSeekFiltered(normalizedConn, response)
       const unexpectedCall =
-        draft &&
+        (draft || filtered) &&
         (response.content?.some((part) => part.type.startsWith('tool-')) ||
           response.toolCalls?.length)
       const content = unexpectedCall ? [] : responseContent(response, stepRequest.chatgptWebSearch)
@@ -934,16 +952,26 @@ export class Agent {
               unexpectedCall ? '' : text,
               request,
               draft,
-              response.finishReason === 'length'
+              filtered || response.finishReason === 'length'
             )
           : null
       const lines = parsed?.lines
+      // 已完整收到的台词照常提交。受限响应不能靠补括号、补译或下一次请求拼成完整台词。
+      const restricted = filtered && !lines
       const canRepair =
+        !restricted &&
         repairs < request.options.limits.maxFormatRepairs &&
         step + 1 < request.options.limits.maxSteps
       if (parsed?.draft && !repairs && canRepair) pendingTranslation = parsed.draft
       let dialogue
-      if (parsed) {
+      if (restricted) {
+        dialogue = {
+          mode: repairKind,
+          result: 'DeepSeek 服务端限制',
+          fixes: [],
+          issues: parsed?.issues ?? []
+        }
+      } else if (parsed) {
         const { fixes, issues } = parsed
         let result = fixes.length ? '本地修复成功' : '校验通过'
         if (!lines) result = canRepair ? '需要纠正' : '纠正失败'
@@ -952,9 +980,12 @@ export class Agent {
       if (request.diagnostics?.recordStep) {
         request.diagnostics.recordStep({
           phase: stepPhase,
+          // 完整台词仍可交给演出，服务端结束标记独立于本地校验结果。
+          safetySignal: filtered ? 'content_filter' : null,
+          httpStatus: diagCollector?.attempts.at(-1)?.status,
           ...(dialogue && { dialogue }),
           runtimeControls,
-          status: 'completed',
+          status: restricted ? 'failed' : 'completed',
           attempts: diagCollector?.attempts.length ?? 1,
           durationMs: Date.now() - stepStartedAt,
           usage: stepUsage,
@@ -1001,6 +1032,7 @@ export class Agent {
         })
       }
       if (!lines && !pendingTranslation) observer.discardFirstLine?.()
+      if (restricted) throw deepSeekRestriction('content_filter')
       const parts = []
       let dialogueAdded = false
       for (const part of content) {
@@ -1266,11 +1298,15 @@ export class Agent {
         : null)
     let response
     try {
-      response = await this.generate({
-        ...this.parameters(request, signal, stepTransport),
-        system,
-        prompt
-      })
+      response = await this.generate(
+        {
+          ...this.parameters(request, signal, stepTransport),
+          system,
+          prompt
+        },
+        request.connection
+      )
+      if (deepSeekFiltered(normalizedConn, response)) throw deepSeekRestriction('content_filter')
     } catch (error) {
       if (request.diagnostics?.recordStep) {
         const isCancelled = Boolean(signal?.aborted) || error?.name === 'AbortError'
@@ -1282,6 +1318,8 @@ export class Agent {
         })
         request.diagnostics.recordStep({
           phase: 'summary',
+          safetySignal: error.safetySignal,
+          httpStatus: diagCollector?.attempts.at(-1)?.status,
           status: isCancelled ? 'cancelled' : 'failed',
           attempts: diagCollector?.attempts.length ?? 1,
           durationMs: Date.now() - startedAt,
@@ -1319,6 +1357,7 @@ export class Agent {
     if (request.diagnostics?.recordStep) {
       request.diagnostics.recordStep({
         phase: 'summary',
+        httpStatus: diagCollector?.attempts.at(-1)?.status,
         status: 'completed',
         attempts: diagCollector?.attempts.length ?? 1,
         durationMs: Date.now() - startedAt,

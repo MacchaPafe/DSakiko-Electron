@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { fingerprint, requireValue, uuid } from '../core/support.js'
 import { relativeFile, sha256, sourcePath } from '../setup/files.js'
@@ -164,7 +164,14 @@ export async function inspectModelFolder(directory, signal, knownEntry) {
   ])
     if (files.includes(member))
       hash.update(await sha256(await sourcePath(directory, member), signal))
-  const thumbnail = ['icon.png', 'preview.png', 'thumbnail.png']
+  const thumbnail = [
+    'icon.png',
+    'preview.png',
+    'thumbnail.png',
+    'preview.webp',
+    'thumbnail.webp',
+    'preview.jpg'
+  ]
     .map((name) => path.posix.join(directoryName, name))
     .find((name) => files.includes(name))
   const digest = hash.digest('hex')
@@ -187,7 +194,7 @@ export class Live2dImporter {
   /**
    * @param {string} directory 完整模型文件夹。
    * @param {string} owner 安装完成前的资源持有者。
-   * @param {{name?: string, source?: import('../../shared/contracts/characters.js').CharacterModel['source'], version?: 'v2'|'v3'}} options 展示名称和来源。
+   * @param {{name?: string, cover?: {bytes: Buffer, type: string}, source?: import('../../shared/contracts/characters.js').CharacterModel['source'], version?: 'v2'|'v3'}} options 展示名称和来源。
    * @param {AbortSignal} [signal] 取消信号。
    * @returns {Promise<import('../../shared/contracts/characters.js').CharacterModel>} 可保存到角色形态的模型条目。
    */
@@ -198,6 +205,20 @@ export class Live2dImporter {
       'unexpected_live2d_version',
       '模型包的入口版本与下载目录不符。'
     )
+    if (!info.thumbnail && options.cover) {
+      const { bytes, type } = options.cover
+      const suffix = type === 'jpeg' ? 'jpg' : type
+      const file = path.posix.join(path.posix.dirname(info.entry), 'preview.' + suffix)
+      // 只在解压任务中补图，禁止覆盖包内文件。
+      if (
+        await writeFile(path.join(directory, file), bytes, { flag: 'wx', signal }).then(
+          () => true,
+          () => false
+        )
+      )
+        info.thumbnail = file
+      signal?.throwIfAborted()
+    }
     const asset = await this.assets.importAsset(
       { kind: 'local-directory', path: directory, entry: info.entry, manifest: info.manifest },
       owner,
@@ -217,7 +238,7 @@ export class Live2dImporter {
   /**
    * @param {string} archive 已下载并验证哈希的 ZIP 文件。
    * @param {string} owner 安装完成前的资源持有者。
-   * @param {{name: string, source: import('../../shared/contracts/characters.js').CharacterModel['source']}} options 展示名和在线服装身份。
+   * @param {{name: string, cover?: {bytes: Buffer, type: string}, source: import('../../shared/contracts/characters.js').CharacterModel['source']}} options 展示名和在线服装身份。
    * @param {AbortSignal} [signal] 取消信号。
    * @returns {Promise<import('../../shared/contracts/characters.js').CharacterModel>} 模型条目。
    */

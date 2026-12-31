@@ -125,7 +125,7 @@ function outsideSheet(event) {
   return event.clientY < rect.top || event.clientX < rect.left || event.clientX > rect.right
 }
 
-function ComputerMenu({ connected }) {
+function ComputerMenu({ connected, stage }) {
   const [initial, show] = useState(null)
   const dialog = useRef(null)
   const press = useRef(null)
@@ -137,7 +137,10 @@ function ComputerMenu({ connected }) {
     // 旧版 WebView 不支持 @starting-style，先让浏览器计算弹窗和遮罩的起始位置。
     sheet.getBoundingClientRect()
     sheet.dataset.visible = ''
-  }, [initial])
+    const controller = stage?.current
+    controller?.setObscured(true, 'computer')
+    return () => controller?.setObscured(false, 'computer')
+  }, [initial, stage])
   const open = useCallback(async () => {
     show({ ...(await native('computers')), active: '', owner: computer })
   }, [computer])

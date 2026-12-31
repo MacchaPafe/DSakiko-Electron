@@ -7,7 +7,13 @@ import { Button } from '../../components/ui/button.jsx'
 import { Switch } from '../../components/ui/switch.jsx'
 import { DIAGNOSTIC_EVENT_LABELS } from '../../../../shared/contracts/diagnostics.js'
 import { platformHost } from '../../host/platform.js'
-import { formatCacheRate } from './format-usage.js'
+import {
+  formatCacheRate,
+  formatRunIssues,
+  formatStepIssue,
+  preferredDiagnosticStep,
+  summarizeSafetyUsage
+} from './format-usage.js'
 import './diagnostics.css'
 
 const prefixSections = { system: '系统消息', tools: '工具声明', messages: '消息块' }
@@ -157,6 +163,7 @@ export function ComposerDiagnosticsMenu({
  * @param {object} props 组件属性。
  * @param {import('../../backend/client.js').BackendClient} props.client 业务客户端。
  * @param {string} props.chatId 当前会话 ID。
+ * @param {string[]} [props.turnIds] 当前聊天记录中的轮次顺序，不使用诊断缓冲下标推算轮号。
  * @param {string | null} [props.initialTurnId] 初始定位的 Turn ID。
  * @param {() => void} props.onClose 关闭查看器回调。
  * @returns {import('react').ReactElement} 诊断查看器。
@@ -164,6 +171,7 @@ export function ComposerDiagnosticsMenu({
 export function DiagnosticsViewer({
   client,
   chatId,
+  turnIds = [],
   initialTurnId = null,
   initialExportMode = false,
   onClose
@@ -172,11 +180,11 @@ export function DiagnosticsViewer({
   const [captureEnabled, setCaptureEnabled] = useState(false)
   const capture = useSaveAction(handleToggleCapture)
   const [selectedRunId, setSelectedRunId] = useState(null)
-  const [selectedStepIndex, setSelectedStepIndex] = useState(1)
+  const [selectedStepIndex, setSelectedStepIndex] = useState(null)
   const [tab, setTab] = useState('overview')
   const [loadedSnapshot, setSnapshot] = useState(null)
   const [comparison, setComparison] = useState(null)
-  const [attemptIndex, setAttemptIndex] = useState(1)
+  const [attemptIndex, setAttemptIndex] = useState(null)
   const [exportMode, setExportMode] = useState(initialExportMode)
   const [exportScope, setExportScope] = useState('run')
   const [includeContent, setIncludeContent] = useState(false)
@@ -212,9 +220,11 @@ export function DiagnosticsViewer({
     void loadRuns()
   }, [loadRuns])
 
+  const safety = summarizeSafetyUsage(runs)
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null
   const activeStep =
-    selectedRun?.steps.find((step) => step.stepIndex === selectedStepIndex) ?? selectedRun?.steps[0]
+    selectedRun?.steps.find((step) => step.stepIndex === selectedStepIndex) ??
+    (selectedRun && preferredDiagnosticStep(selectedRun))
   const targetStep = activeStep?.stepIndex
   const snapshot =
     loadedSnapshot?.runId === selectedRunId && loadedSnapshot?.stepIndex === targetStep
@@ -230,8 +240,10 @@ export function DiagnosticsViewer({
       ? loadedExport.preview
       : null
   const attempts = snapshot?.outbound?.attempts
+  const defaultAttempt = activeStep && formatStepIssue(activeStep) ? activeStep.attempts : 1
   const attempt = Array.isArray(attempts)
-    ? (attempts.find((item) => item.attemptIndex === attemptIndex) ?? attempts[0])
+    ? (attempts.find((item) => item.attemptIndex === (attemptIndex ?? defaultAttempt)) ??
+      attempts[0])
     : null
 
   useEffect(() => {
@@ -288,6 +300,18 @@ export function DiagnosticsViewer({
       cancelled = true
     }
   }, [client, chatId, exportMode, exportScope, exportRunId, canLoadExport, includeContent])
+
+  function selectRun(runId) {
+    setSelectedRunId(runId)
+    setSelectedStepIndex(null)
+    setAttemptIndex(null)
+  }
+
+  function runTitle(run) {
+    if (run.kind === 'manual-summary') return '手动摘要'
+    const index = turnIds.indexOf(run.turnId)
+    return index < 0 ? '对话运行' : '第 ' + (index + 1) + ' 轮'
+  }
 
   async function handleToggleCapture(next) {
     setError('')
@@ -486,14 +510,15 @@ export function DiagnosticsViewer({
                   type="button"
                   className="diag-run-item"
                   data-selected={run.runId === selectedRunId ? 'true' : undefined}
-                  onClick={() => setSelectedRunId(run.runId)}
+                  onClick={() => selectRun(run.runId)}
                 >
                   <strong>
-                    {run.kind === 'manual-summary' ? '手动摘要' : '对话运行'} · {run.status}
+                    {runTitle(run)} · {run.status}
                   </strong>
                   <span>
                     {run.modelId || '未知模型'} · {run.steps.length} 步
                   </span>
+                  <span className="diag-run-issues">{formatRunIssues(run)}</span>
                   <span style={{ opacity: 0.7 }}>
                     {new Date(run.startedAt).toLocaleTimeString()}
                   </span>
@@ -507,6 +532,18 @@ export function DiagnosticsViewer({
               <p className="diag-popover-hint">请选择左侧的一次诊断运行查看单步统计与快照。</p>
             ) : (
               <>
+                {safety && (
+                  <div className="diag-safety-summary">
+                    <strong>本会话近期审核用量</strong>
+                    <span>共 {safety.tokens.toLocaleString()} Token，已计入输出</span>
+                    <p className="diag-popover-hint">
+                      已上报用量的 {safety.reported} 次对话调用中，{safety.positive} 次产生审核
+                      Token（{safety.percent}%）。
+                      {safety.missing > 0 && `另有 ${safety.missing} 次未上报。`}
+                      不含历史摘要。审核用量不能用来判断是否被拦截。
+                    </p>
+                  </div>
+                )}
                 {selectedRun.events.length > 0 && (
                   <div className="diag-badge-row">
                     {selectedRun.events.map((code) => (
@@ -517,49 +554,59 @@ export function DiagnosticsViewer({
                   </div>
                 )}
 
-                <table className="diag-table">
-                  <thead>
-                    <tr>
-                      <th>Step</th>
-                      <th>阶段</th>
-                      <th>状态</th>
-                      <th>尝试</th>
-                      <th>耗时</th>
-                      <th>输入</th>
-                      <th>缓存命中</th>
-                      <th>写入</th>
-                      <th>输出 / 推理</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {selectedRun.steps.map((step) => (
-                      <tr key={step.stepIndex}>
-                        <td>#{step.stepIndex}</td>
-                        <td>{step.phase}</td>
-                        <td>{step.status}</td>
-                        <td>{step.attempts}</td>
-                        <td>{step.durationMs} ms</td>
-                        <td>{step.inputTokens ?? '未知'}</td>
-                        <td>{formatCacheRate(step)}</td>
-                        <td>{step.cacheWriteTokens ?? '—'}</td>
-                        <td>
-                          {step.outputTokens ?? '未知'}
-                          {step.reasoningTokens !== null ? ` / ${step.reasoningTokens}` : ''}
-                        </td>
+                <div className="diag-table-scroll">
+                  <table className="diag-table">
+                    <thead>
+                      <tr>
+                        <th>Step</th>
+                        <th>阶段</th>
+                        <th>状态</th>
+                        <th>尝试</th>
+                        <th>耗时</th>
+                        <th>输入</th>
+                        <th>缓存命中</th>
+                        <th>写入</th>
+                        <th>输出 / 推理</th>
+                        <th title="safety_tokens，已计入输出。横线表示服务端未提供用量。">审核</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {selectedRun.steps.map((step) => (
+                        <tr key={step.stepIndex}>
+                          <td>#{step.stepIndex}</td>
+                          <td>{step.phase}</td>
+                          <td>
+                            {step.status}
+                            {step.safetySignal && (
+                              <span className="diag-filter-flag">服务端限制</span>
+                            )}
+                          </td>
+                          <td>{step.attempts}</td>
+                          <td>{step.durationMs} ms</td>
+                          <td>{step.inputTokens ?? '未知'}</td>
+                          <td>{formatCacheRate(step)}</td>
+                          <td>{step.cacheWriteTokens ?? '—'}</td>
+                          <td>
+                            {step.outputTokens ?? '未知'}
+                            {step.reasoningTokens !== null ? ` / ${step.reasoningTokens}` : ''}
+                          </td>
+                          <td>{step.safetyTokens ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
 
                 <div className="diag-step-pills">
                   {selectedRun.steps.map((step) => (
                     <Button
                       key={step.stepIndex}
                       size="xs"
+                      aria-pressed={step.stepIndex === targetStep}
                       variant={step.stepIndex === targetStep ? 'secondary' : 'outline'}
                       onClick={() => {
                         setSelectedStepIndex(step.stepIndex)
-                        setAttemptIndex(1)
+                        setAttemptIndex(null)
                       }}
                     >
                       Step #{step.stepIndex}（{step.phase}）
@@ -567,6 +614,11 @@ export function DiagnosticsViewer({
                   ))}
                 </div>
 
+                {activeStep && formatStepIssue(activeStep) && (
+                  <strong className="diag-run-issues">
+                    步骤 #{activeStep.stepIndex} · {formatStepIssue(activeStep)}
+                  </strong>
+                )}
                 <DialogueSummary dialogue={activeStep?.dialogue} />
                 <ControlSummary controls={activeStep?.runtimeControls} />
 

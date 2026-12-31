@@ -18,10 +18,23 @@ const sparkle = macBuild
     })
   : null
 
+// 同一工作区可能已有 APK 或安卓前端构建，桌面发行包只带实际使用的四个入口。
+const desktopFiles = [
+  'out/main/**',
+  'out/preload/**',
+  'out/renderer/**',
+  'out/web/**',
+  'package.json',
+  '!**/node_modules/**/*.map',
+  '!**/node_modules/**/*.d.{ts,mts,cts}',
+  '!**/node_modules/zod/src/**',
+  '!**/node_modules/ai/docs/**'
+]
+
 export default {
   extends: './electron-builder.yml',
   directories: { output: process.env.DSAKIKO_BUILD_OUTPUT || 'dist' },
-  files: ['out/**', 'package.json', '!**/node_modules/electron-sparkle-updater/native/**'],
+  files: [...desktopFiles, '!**/node_modules/electron-sparkle-updater/native/**'],
   win: {
     verifyUpdateCodeSignature: false,
     publish: { provider: 'generic', url, useMultipleRangeRequest: false }
@@ -29,8 +42,7 @@ export default {
   ...(sparkle && {
     // 桥接和框架须先进入包，签名交给 Builder 逐层处理以保留现有 entitlements。
     files: [
-      'out/**',
-      'package.json',
+      ...desktopFiles,
       ...sparkle.files,
       '!**/node_modules/electron-sparkle-updater/native/src/**',
       '!**/node_modules/electron-sparkle-updater/native/scripts/**',

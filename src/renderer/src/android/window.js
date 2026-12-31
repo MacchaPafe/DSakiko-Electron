@@ -19,10 +19,8 @@ export function updateWindow(event) {
     const { top = 0, bottom = 0, left = 0, right = 0, keyboard = false } = event.insets
     for (const [key, value] of Object.entries({ t: top, b: bottom, l: left, r: right }))
       root.style.setProperty('--safe-' + key, Math.ceil(value / window.devicePixelRatio) + 'px')
-    root.style.setProperty(
-      '--ime-overlay',
-      (event.insets.overlay || 0) / window.devicePixelRatio + 'px'
-    )
+    const height = (event.insets.overlay || 0) / window.devicePixelRatio
+    if ('overlay' in event.insets) positionKeyboard(height, bottom / window.devicePixelRatio)
     root.toggleAttribute('data-keyboard', keyboard)
   }
   if (typeof event.alerts === 'boolean') {
@@ -35,6 +33,42 @@ export function updateWindow(event) {
     window.dispatchEvent(new Event('android-visibility'))
     for (const observe of observers) observe(visible)
   }
+}
+
+// 高频位移只写到参与动画的元素。避免让整棵对话列表继承逐帧变化的变量。
+let keyboardFrame
+let keyboardTargets = []
+function positionKeyboard(height, inset) {
+  cancelAnimationFrame(keyboardFrame)
+  keyboardFrame = requestAnimationFrame(() => {
+    const story = document.querySelector('.home-page[data-story]')
+    if (story) story.style.setProperty('--ime-overlay', height + 'px')
+    const sheet = document.querySelector('.computer-menu[open]')
+    const stage = document.querySelector('[data-stage-input] .home-stage')
+    const targets = []
+    function set(element, name, value) {
+      if (!element) return
+      element.style.setProperty(name, value)
+      targets.push([element, name])
+    }
+    if (height && sheet) {
+      set(sheet, '--panel-ime', height + 'px')
+      const input = document.activeElement
+      if (sheet.contains(input) && input.matches('input, textarea'))
+        input.scrollIntoView({ block: 'nearest' })
+    } else if (height && stage) {
+      const zoom = Math.max(0.56, 1 - (height / window.innerHeight) * 0.72)
+      const lift = Math.max(0, height - Math.max(0, Math.ceil(inset) - 5))
+      set(stage.querySelector('.home-canvas'), '--keyboard-zoom', zoom)
+      for (const node of stage.querySelectorAll('.home-bottom,.mobile-grip'))
+        set(node, '--keyboard-lift', -lift + 'px')
+    }
+    for (const [element, name] of keyboardTargets) {
+      if (!targets.some(([next, key]) => element === next && name === key))
+        element.style.removeProperty(name)
+    }
+    keyboardTargets = targets
+  })
 }
 
 /** @returns {object} 将原生窗口与 WebView 的可见性合并，避免切后台后继续绘制。 */
@@ -55,8 +89,17 @@ export function watchPalette() {
   const root = document.documentElement
   const theme = matchMedia('(prefers-color-scheme: dark)')
   let previous
+  let overlay = false
   function sync() {
     const home = document.querySelector('.home-page')
+    const dialog = Array.from(document.querySelectorAll('dialog[open]')).at(-1)
+    const next = dialog
+      ? dialog.matches('.computer-menu')
+      : !!home?.hasAttribute('data-stage-input')
+    if (overlay !== next) {
+      overlay = next
+      void native('imeOverlay', { active: overlay })
+    }
     const stage =
       !!home &&
       home.hasAttribute('data-sidebar-hidden') &&
@@ -72,7 +115,7 @@ export function watchPalette() {
   const observer = new MutationObserver(sync)
   observer.observe(root, {
     attributes: true,
-    attributeFilter: ['data-theme', 'data-full', 'data-sidebar-hidden', 'open'],
+    attributeFilter: ['data-theme', 'data-stage-input', 'data-full', 'data-sidebar-hidden', 'open'],
     childList: true,
     subtree: true
   })

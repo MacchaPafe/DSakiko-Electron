@@ -1,3 +1,4 @@
+import { platformHost } from '../../host/platform.js'
 import { createPortal } from 'react-dom'
 import { StageMuteButton } from './StageMuteButton.jsx'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
@@ -118,6 +119,16 @@ export function StageToolbar({
   const adjust = useRef(null)
   const toolbar = useRef(null)
   const storyButton = useRef(null)
+  const [initialStory] = useState(() => {
+    try {
+      const point = JSON.parse(platformHost().preferences.device.getItem('storyAnchor'))
+      if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) return point
+    } catch {
+      // 本地偏好不可读时沿用自动避让。
+    }
+    return null
+  })
+  const storyAnchor = useRef(initialStory)
   const grip = useRef(null)
   const trigger = useRef(null)
   const panel = useRef(null)
@@ -195,7 +206,7 @@ export function StageToolbar({
         height: origin.height
       }
       if (!origin.width || !origin.height) return
-      const moving = drag.current
+      const moving = drag.current?.story ? null : drag.current
       if (!story) {
         // 用面板布局位置避让，忽略进出场的 transform。相对锚点始终基于完整舞台。
         if (history) stageBox.width = history.offsetLeft
@@ -238,7 +249,10 @@ export function StageToolbar({
       const orientation = bar.dataset.orientation
       const button = storyButton.current
       if (button) {
-        const point = placeStoryButton(stageBox, barBox, button.getBoundingClientRect())
+        const saved = storyAnchor.current
+        let center = saved && { x: saved.x * origin.width, y: saved.y * origin.height }
+        if (drag.current?.story && drag.current.requested) center = drag.current.requested
+        const point = placeStoryButton(stageBox, barBox, button.getBoundingClientRect(), center)
         button.style.left = point.left + 'px'
         button.style.top = point.top + 'px'
         // 右侧的记录、提醒入口始终可以点击，拖走工具条后让入口归位。
@@ -247,8 +261,21 @@ export function StageToolbar({
           barBox.left + barBox.width > origin.width - 56 &&
           barBox.top < handleY + 72 &&
           barBox.top + barBox.height > handleY - 51
-        if (blocksHandles)
-          stage.style.setProperty('--history-handle-right', origin.width - barBox.left + 8 + 'px')
+        const storyBlocks =
+          point.left + button.offsetWidth > origin.width - 56 &&
+          point.top < handleY + 72 &&
+          point.top + button.offsetHeight > handleY - 51
+        if (blocksHandles || storyBlocks)
+          stage.style.setProperty(
+            '--history-handle-right',
+            origin.width -
+              Math.min(
+                blocksHandles ? barBox.left : Infinity,
+                storyBlocks ? point.left : Infinity
+              ) +
+              8 +
+              'px'
+          )
         else stage.style.removeProperty('--history-handle-right')
       }
       const popup = panel.current
@@ -421,6 +448,7 @@ export function StageToolbar({
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
+      story: event.currentTarget === storyButton.current,
       toggle: event.currentTarget === disclosure.current,
       handle: { x: handle.left + handle.width / 2, y: handle.top + handle.height / 2 },
       orientation: bar.dataset.orientation,
@@ -450,6 +478,18 @@ export function StageToolbar({
       suppressClick.current = true
       const bar = toolbar.current
       const stage = bar.parentElement.getBoundingClientRect()
+      if (origin.story) {
+        if (event.type !== 'pointerup') return layout.current()
+        const rect = relativeRect(storyButton.current, stage)
+        const { x, y } = relativeAnchor(rect, stage, 'vertical', false)
+        storyAnchor.current = { x, y }
+        try {
+          platformHost().preferences.device.setItem('storyAnchor', JSON.stringify({ x, y }))
+        } catch {
+          // 禁用持久化时仍保留当前窗口中的定位。
+        }
+        return
+      }
       anchor.current = relativeAnchor(
         relativeRect(disclosure.current, stage),
         stage,
@@ -458,6 +498,11 @@ export function StageToolbar({
       )
       onPlace?.(anchor.current)
     }
+  }
+
+  function enterStory(event) {
+    if (event.detail && suppressClick.current) return
+    onExpand(event)
   }
 
   function toggleBackground() {
@@ -658,9 +703,13 @@ export function StageToolbar({
           className="desktop-story"
           variant="ghost"
           aria-label="进入剧情模式"
-          title="进入剧情模式"
+          title="进入剧情模式（可拖动）"
           onMouseDown={preserveInputFocus}
-          onClick={onExpand}
+          onPointerDown={start}
+          onPointerMove={move}
+          onPointerUp={end}
+          onLostPointerCapture={end}
+          onClick={enterStory}
         >
           <Clapperboard />
           剧情

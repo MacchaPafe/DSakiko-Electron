@@ -4,8 +4,15 @@ directories:
   buildResources: build
   output: dist
 files:
-  - out/**
+  - out/main/**
+  - out/preload/**
+  - out/renderer/**
+  - out/web/**
   - package.json
+  - '!**/node_modules/**/*.map'
+  - '!**/node_modules/**/*.d.{ts,mts,cts}'
+  - '!**/node_modules/zod/src/**'
+  - '!**/node_modules/ai/docs/**'
 extraResources:
   - from: python
     to: python
@@ -36,6 +43,7 @@ nsis:
   createDesktopShortcut: false
   createStartMenuShortcut: false
 mac:
+  electronLanguages: [zh_CN, en]
   icon: build/macos-icon/Icon.icns
   extendInfo:
     CFBundleIconName: Icon

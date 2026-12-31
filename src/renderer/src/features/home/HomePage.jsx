@@ -459,6 +459,12 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
     stage.current.progress(stage.current.player.getSnapshot())
   }, [LocalLooks, preview, stage])
   const mobileNormal = mobile && !story
+  useLayoutEffect(() => {
+    if (!mobile || !drawer) return
+    const controller = stage.current
+    controller?.setObscured(true, 'drawer')
+    return () => controller?.setObscured(false, 'drawer')
+  }, [mobile, drawer, stage])
   const mobilePage = mobile && !!rootDialog
   useLayoutEffect(() => {
     if (!mobilePage) return
@@ -1623,6 +1629,11 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
           <DiagnosticsViewer
             client={client}
             chatId={page.chatId}
+            turnIds={
+              state.snapshot?.chat?.id === page.chatId
+                ? state.snapshot.chat.turns.map((turn) => turn.id)
+                : []
+            }
             initialTurnId={page.turnId ?? null}
             initialExportMode={page.exportMode}
             onClose={onDismiss}
@@ -1644,6 +1655,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
             active={!stageCovered && id === frames.at(-1)?.id}
           >
             <OutfitManager
+              renderPortrait={renderPortrait}
               client={client}
               roles={state.characters}
               initial={page.target}
@@ -1695,6 +1707,9 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
         data-offline={offline || undefined}
         data-story={story || undefined}
         data-sidebar-hidden={(mobile ? !drawer : sidebarHidden) || undefined}
+        data-stage-input={
+          (mobileNormal && !historyOpen && !drawer && !pickerOpen && !rootDialog) || undefined
+        }
         data-drawer={(mobile && drawer) || undefined}
         data-clean={(mobile && clean) || undefined}
         data-picker={(mobile && pickerOpen) || undefined}
@@ -1739,7 +1754,7 @@ export function HomePage({ client, setup, setupState, startupPending, onStartupR
                 <PanelLeftClose />
               </Button>
             </div>
-            {ComputerMenu && <ComputerMenu connected={setupState.connected} />}
+            {ComputerMenu && <ComputerMenu connected={setupState.connected} stage={stage} />}
             {OfflineStatus && <OfflineStatus />}
 
             <TabList className="home-tabs" aria-label="对话类型">

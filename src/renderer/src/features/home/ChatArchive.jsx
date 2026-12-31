@@ -1,5 +1,6 @@
 import { withTemporaryDraft } from '@/backend/temporary-draft.js'
-import { useId, useState } from 'react'
+import { archiveGroups } from './archive-filter.js'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
@@ -7,6 +8,7 @@ import {
   CheckCircle2,
   Download,
   Info,
+  ListFilter,
   Search
 } from 'lucide-react'
 import { Button } from '../../components/ui/button.jsx'
@@ -42,7 +44,11 @@ function ChatArchiveRow({ chat, checked, current, meta, busy, idPrefix, onToggle
   }
 
   return (
-    <label className="chat-archive-row" data-selected={checked ? 'true' : undefined}>
+    <label
+      data-current={current || undefined}
+      className="chat-archive-row"
+      data-selected={checked ? 'true' : undefined}
+    >
       <Checkbox
         checked={checked}
         aria-labelledby={titleId}
@@ -112,6 +118,10 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
     () => new Set(currentId && chats.some((chat) => chat.id === currentId) ? [currentId] : [])
   )
   const [query, setQuery] = useState('')
+  const [mode, setMode] = useState('all')
+  const [roles, setRoles] = useState(new Set())
+  const [roleQuery, setRoleQuery] = useState('')
+  const list = useRef(null)
   const [audio, setAudio] = useState(true)
   const [status, setStatus] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -124,12 +134,44 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
   const selectedSet = new Set(selectedIds)
 
   const normalizedQuery = query.trim().toLowerCase()
-  const filtered = chats.filter((chat) => {
-    if (!normalizedQuery) return true
-    const title = (chat.title ?? '').toLowerCase()
-    const meta = describeChat(chat, roleNames).toLowerCase()
-    return title.includes(normalizedQuery) || meta.includes(normalizedQuery)
-  })
+  const groups = archiveGroups(chats, roleNames, { mode, roles, query: normalizedQuery })
+  const filtered = [...groups.values()].flat()
+  const participants = new Set(chats.flatMap((chat) => chat.characterIds ?? []))
+  const choices = [...participants].map((id) => ({ id, name: roleNames.get(id) ?? '角色缺失' }))
+  const matches = choices.filter(({ name, id }) =>
+    [name, id].some((text) => text.toLowerCase().includes(roleQuery.toLowerCase().trim()))
+  )
+  const filteredView = Boolean(normalizedQuery || roles.size || mode !== 'all')
+  const hasCurrent = validChatIds.has(currentId)
+  useLayoutEffect(() => {
+    const root = list.current
+    if (!root || !hasCurrent || tab !== 'export') return
+    // 仅首次进入及切换对话时定位，不因勾选或刷新目录改变阅读位置。
+    const row = root.querySelector('[data-current]')
+    if (row)
+      root.scrollTop +=
+        row.getBoundingClientRect().top -
+        root.getBoundingClientRect().top -
+        (root.clientHeight - row.offsetHeight) / 2
+  }, [tab, currentId, hasCurrent])
+  function toggleRole(id, checked) {
+    const next = new Set(roles)
+    if (checked) next.add(id)
+    else next.delete(id)
+    setRoles(next)
+  }
+  function roleOption({ id, name }) {
+    return (
+      <label key={id}>
+        <Checkbox
+          checked={roles.has(id)}
+          disabled={busy}
+          onCheckedChange={(checked) => toggleRole(id, checked)}
+        />
+        {name}
+      </label>
+    )
+  }
   const allFilteredSelected =
     filtered.length > 0 && filtered.every((chat) => selectedSet.has(chat.id))
 
@@ -224,8 +266,11 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
 
   const audioLabelId = `${idPrefix}-audio-label`
   const audioHintId = `${idPrefix}-audio-hint`
-  const selectionSummary = normalizedQuery
-    ? `匹配 ${filtered.length} 个 · 已选 ${selectedIds.length} 个`
+  const hiddenCount =
+    selectedIds.length - filtered.filter((chat) => selectedSet.has(chat.id)).length
+  const selectionSummary = filteredView
+    ? `匹配 ${filtered.length} 个 · 已选 ${selectedIds.length} 个` +
+      (hiddenCount ? `（筛选外 ${hiddenCount}）` : '')
     : `已选 ${selectedIds.length} / 共 ${chats.length} 个对话`
 
   let listContent
@@ -234,17 +279,24 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
   } else if (filtered.length === 0) {
     listContent = <p className="chat-archive-empty">没有匹配的对话。</p>
   } else {
-    listContent = filtered.map((chat) => (
-      <ChatArchiveRow
-        key={chat.id}
-        chat={chat}
-        checked={selectedSet.has(chat.id)}
-        current={chat.id === currentId}
-        meta={describeChat(chat, roleNames)}
-        busy={busy}
-        idPrefix={idPrefix}
-        onToggle={toggleChat}
-      />
+    listContent = [...groups].map(([id, rows]) => (
+      <section key={id ?? 'theatre-group'} className="archive-group">
+        <h4>
+          {id === null ? '小剧场' : (roleNames.get(id) ?? '角色缺失')} <span>{rows.length}</span>
+        </h4>
+        {rows.map((chat) => (
+          <ChatArchiveRow
+            key={chat.id}
+            chat={chat}
+            checked={selectedSet.has(chat.id)}
+            current={chat.id === currentId}
+            meta={id === null || chat.participantIssue ? describeChat(chat, roleNames) : ''}
+            busy={busy}
+            idPrefix={idPrefix}
+            onToggle={toggleChat}
+          />
+        ))}
+      </section>
     ))
   }
 
@@ -261,6 +313,67 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
         </TabList>
 
         <TabPanel className="chat-archive-panel" value="export">
+          <div className="archive-filter-bar">
+            <Tabs value={mode} onValueChange={setMode}>
+              <TabList aria-label="对话类型筛选">
+                <Tab disabled={busy} value="all">
+                  全部
+                </Tab>
+                <Tab disabled={busy} value="chat">
+                  对话
+                </Tab>
+                <Tab disabled={busy} value="theatre">
+                  小剧场
+                </Tab>
+              </TabList>
+            </Tabs>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy || !choices.length}
+              popoverTarget={idPrefix + '-filter'}
+            >
+              <ListFilter size={15} />
+              角色{roles.size ? ' (' + roles.size + ')' : ''}
+            </Button>
+            <div
+              popover="auto"
+              className="archive-role-filter"
+              id={idPrefix + '-filter'}
+              aria-label="按角色筛选"
+            >
+              <header>
+                <strong>包含任一角色</strong>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => setRoles(new Set())}
+                >
+                  清除筛选
+                </Button>
+              </header>
+              {choices.length > 10 && (
+                <input
+                  type="search"
+                  className="field-input"
+                  aria-label="搜索角色"
+                  placeholder="搜索角色…"
+                  value={roleQuery}
+                  onChange={(event) => setRoleQuery(event.target.value)}
+                />
+              )}
+              <div>
+                {matches.map(roleOption)}
+                {!matches.length && <p>没有匹配的角色</p>}
+              </div>
+              <Button type="button" popoverTarget={idPrefix + '-filter'} popoverTargetAction="hide">
+                完成
+              </Button>
+            </div>
+          </div>
           <div className="chat-archive-search">
             <Search className="chat-archive-search-icon" size={15} aria-hidden="true" />
             <input
@@ -298,7 +411,9 @@ export function ChatArchive({ client, flow, chats, characters = [], currentId })
             </div>
           </div>
 
-          <div className="chat-archive-list">{listContent}</div>
+          <div ref={list} className="chat-archive-list">
+            {listContent}
+          </div>
 
           <div className="chat-archive-export-footer">
             <label className="chat-archive-option">

@@ -31,6 +31,7 @@ const deviceFields = {
     release: z.boolean()
   }),
   otherNavigation: fields.navigation,
+  storyAnchor: z.strictObject({ x: fraction, y: fraction }),
   toolbarAnchor: z.strictObject({
     x: fraction,
     y: fraction,

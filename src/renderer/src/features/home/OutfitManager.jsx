@@ -1,4 +1,11 @@
-import { onlineThumbnail, useGalleryThumbnail } from './use-gallery-thumbnail.js'
+import { outfitPortrait, portraitCache } from './portrait-queue.js'
+import { stageModelKey } from '../../performance/stage-layout.js'
+import {
+  cachedImage,
+  thumbnailBlob,
+  onlineThumbnail,
+  useGalleryThumbnail
+} from './use-gallery-thumbnail.js'
 import { pendingDownloads } from './download-jobs.js'
 import { describeDownload } from './download-presentation.js'
 import { characterFormName } from './character-form.js'
@@ -189,36 +196,119 @@ export function CharacterAffiliationForm({ client, role, onClose, onSaved }) {
   )
 }
 
-function Thumbnail({ load, className }) {
-  const { ref, url, failed } = useGalleryThumbnail(load)
+function OutfitCover({ load, name, onShowDetail, installed }) {
+  const [attempt, setAttempt] = useState(0)
+  const fetchModel = useCallback(
+    (changed, signal) => load(changed, signal, attempt),
+    [load, attempt]
+  )
+  const { ref, url, failed, missing } = useGalleryThumbnail(attempt ? fetchModel : load)
+  const canGenerate = installed && missing
+  function generate() {
+    setAttempt((value) => value + 1)
+  }
+  function preview() {
+    // 在原导航栈内重新获取图片租约，列表隐藏时会释放自己的对象地址。
+    onShowDetail(name, (onClose) => (
+      <div className="outfit-detail-form outfit-panel-content">
+        <h2 tabIndex={-1} data-dialog-focus>
+          {name}
+        </h2>
+        <OutfitCover load={load} name={name} />
+        <footer>
+          <Button variant="outline" onClick={onClose}>
+            返回列表
+          </Button>
+        </footer>
+      </div>
+    ))
+  }
   return (
-    <div ref={ref} className={'outfit-thumbnail ' + className}>
-      {url ? <img src={url} alt="" onError={failed} /> : <Shirt aria-hidden="true" />}
+    <div ref={ref} className="outfit-thumbnail outfit-thumbnail-card">
+      {!url && canGenerate && (
+        <button
+          className="outfit-generate"
+          type="button"
+          onClick={generate}
+          title="从已安装模型生成封面，手机可能需要从电脑读取模型"
+        >
+          <Shirt aria-hidden="true" size={24} />
+          {attempt ? '重试生成' : '生成预览'}
+        </button>
+      )}
+      {!url &&
+        !canGenerate &&
+        (attempt ? <span role="status">生成中…</span> : <Shirt aria-hidden="true" />)}
+      {url && onShowDetail && (
+        <button type="button" aria-label={'预览 ' + name} onClick={preview}>
+          <img src={url} alt="" onError={failed} />
+        </button>
+      )}
+      {url && !onShowDetail && <img src={url} alt={name} onError={failed} />}
     </div>
   )
 }
 
-function InstalledOutfit({ client, model, isDefault, current, canTry, onAction, menuContainer }) {
+function installedCover({ client, model, target, affiliation, renderPortrait }) {
+  return async (_changed, signal, explicit = false) => {
+    const { presentation, source } = model
+    if (!presentation?.model) return null
+    const cache = portraitCache()
+    const digest =
+      'outfit-portrait-v2:' +
+      JSON.stringify([stageModelKey(presentation), model.thumbnail, source?.id])
+    async function capture(request) {
+      if (model.thumbnail && !explicit) {
+        let access
+        try {
+          access = await client.assets.access(presentation.model)
+          const url = new URL(access.url)
+          url.searchParams.set('file', model.thumbnail)
+          const response = await fetch(url, { signal: request })
+          if (response.ok) return await response.blob()
+        } catch {
+          request.throwIfAborted()
+        } finally {
+          if (access) void client.assets.releaseAccess(access.leaseId).catch(() => {})
+        }
+      }
+      if (
+        !explicit &&
+        affiliation &&
+        source?.id?.startsWith(affiliation + ':') &&
+        ['bestdori', 'modelscope'].includes(source.kind)
+      ) {
+        const id = source.id.slice(affiliation.length + 1)
+        const url = await client.outfits.getThumbnail(target, source.kind, id).catch(() => null)
+        if (url) return thumbnailBlob(url)
+      }
+      request.throwIfAborted()
+      return outfitPortrait(
+        { client, presentation, renderPortrait, allowDownload: Boolean(explicit) },
+        request
+      )
+    }
+    const blob = await cache.read({ image: true, digest }, capture, signal)
+    return cachedImage(blob, cache, digest)
+  }
+}
+
+function InstalledOutfit({
+  client,
+  model,
+  isDefault,
+  current,
+  canTry,
+  onAction,
+  menuContainer,
+  target,
+  affiliation,
+  renderPortrait,
+  onShowDetail
+}) {
   const trigger = useRef(null)
   const [load] = useState(() =>
-    model.thumbnail
-      ? async (changed) => {
-          function thumbnail(access) {
-            const url = new URL(access.url)
-            url.searchParams.set('file', model.thumbnail)
-            return url.href
-          }
-          const access = await client.assets.access(
-            model.presentation.model,
-            (next) => changed(thumbnail(next)),
-            () => changed(null)
-          )
-          return {
-            url: thumbnail(access),
-            release: () => void client.assets.releaseAccess(access.leaseId).catch(() => {})
-          }
-        }
-      : null
+    installedCover({ client, model, target, affiliation, renderPortrait })
   )
   function selectAction(action) {
     // 切到详情前先把焦点记在触发按钮上，返回列表时菜单项已卸载。
@@ -226,9 +316,9 @@ function InstalledOutfit({ client, model, isDefault, current, canTry, onAction, 
     onAction(action, model)
   }
   return (
-    <li className="outfit-installed-row">
-      <Thumbnail load={load} className="outfit-thumbnail-small" />
-      <div className="outfit-row-text">
+    <li className="outfit-card" data-current={current || undefined}>
+      <OutfitCover installed load={load} name={model.name} onShowDetail={onShowDetail} />
+      <div className="outfit-card-content">
         <div className="outfit-row-title">
           <strong>{model.name}</strong>
           {model.version && (
@@ -241,49 +331,53 @@ function InstalledOutfit({ client, model, isDefault, current, canTry, onAction, 
             {isDefault && <span className="outfit-badge">新对话默认</span>}
           </div>
         )}
+        <div className="outfit-card-actions">
+          {canTry && !current && (
+            <Button variant="outline" size="sm" onClick={() => onAction('try', model)}>
+              换上
+            </Button>
+          )}
+          <DropdownMenu.Root modal={false}>
+            <DropdownMenu.Trigger asChild>
+              <Button
+                ref={trigger}
+                className="outfit-menu-trigger"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={'管理 ' + model.name}
+              >
+                <MoreHorizontal size={18} />
+              </Button>
+            </DropdownMenu.Trigger>
+            {/* 原生模态框外的节点不可交互，菜单须挂在当前浮窗的视图内。 */}
+            <DropdownMenu.Portal container={menuContainer}>
+              <DropdownMenu.Content
+                className="outfit-menu"
+                side="left"
+                sideOffset={6}
+                collisionBoundary={menuContainer}
+                collisionPadding={8}
+                hideWhenDetached
+              >
+                <DropdownMenu.Item onSelect={() => selectAction('rename')}>
+                  重命名
+                </DropdownMenu.Item>
+                <DropdownMenu.Item onSelect={() => selectAction('default')} disabled={isDefault}>
+                  设为新对话默认
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  className="outfit-menu-delete"
+                  onSelect={() => selectAction('delete')}
+                  disabled={isDefault}
+                  title={isDefault ? '请先另设默认服装' : undefined}
+                >
+                  删除
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
       </div>
-      {canTry && !current && (
-        <Button variant="outline" size="sm" onClick={() => onAction('try', model)}>
-          换上
-        </Button>
-      )}
-      <DropdownMenu.Root modal={false}>
-        <DropdownMenu.Trigger asChild>
-          <Button
-            ref={trigger}
-            className="outfit-menu-trigger"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={'管理 ' + model.name}
-          >
-            <MoreHorizontal size={18} />
-          </Button>
-        </DropdownMenu.Trigger>
-        {/* 原生模态框外的节点不可交互，菜单须挂在当前浮窗的视图内。 */}
-        <DropdownMenu.Portal container={menuContainer}>
-          <DropdownMenu.Content
-            className="outfit-menu"
-            side="left"
-            sideOffset={6}
-            collisionBoundary={menuContainer}
-            collisionPadding={8}
-            hideWhenDetached
-          >
-            <DropdownMenu.Item onSelect={() => selectAction('rename')}>重命名</DropdownMenu.Item>
-            <DropdownMenu.Item onSelect={() => selectAction('default')} disabled={isDefault}>
-              设为新对话默认
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className="outfit-menu-delete"
-              onSelect={() => selectAction('delete')}
-              disabled={isDefault}
-              title={isDefault ? '请先另设默认服装' : undefined}
-            >
-              删除
-            </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>
     </li>
   )
 }
@@ -319,7 +413,16 @@ function OutfitFormPicker({ options, value, onChange }) {
   )
 }
 
-function DownloadOutfit({ client, target, item, status, tryModel, onDownload, onTry }) {
+function DownloadOutfit({
+  onShowDetail,
+  client,
+  target,
+  item,
+  status,
+  tryModel,
+  onDownload,
+  onTry
+}) {
   const { source, id, thumbnailKey } = item
   const read = useCallback(() => {
     // 有些来源会原地更新同名图片，设备缓存最多复用一周。旧电脑未返回版本时直接读取。
@@ -338,9 +441,12 @@ function DownloadOutfit({ client, target, item, status, tryModel, onDownload, on
   if (tryModel) actionLabel = '换上'
   return (
     <li className="outfit-card">
-      <Thumbnail load={load} className="outfit-thumbnail-card" />
+      <OutfitCover load={load} name={item.name} onShowDetail={onShowDetail} />
       <div className="outfit-card-content">
-        <strong title={item.name}>{item.name}</strong>
+        <div className="outfit-row-title">
+          <strong title={item.name}>{item.name}</strong>
+          <span className="outfit-version-badge">{item.version.toUpperCase()}</span>
+        </div>
         {item.sizeBytes > 0 && <span>{formatBytes(item.sizeBytes)}</span>}
         <Button
           variant="outline"
@@ -440,6 +546,7 @@ function DeleteOutfit({ client, target, model, onClose, onRemove }) {
 }
 
 function OutfitForm({
+  renderPortrait,
   client,
   definition,
   form,
@@ -619,6 +726,7 @@ function OutfitForm({
     const tryModel = currentChat && installed && installed.id !== selectedId ? installed : null
     return (
       <DownloadOutfit
+        onShowDetail={onShowDetail}
         key={definition.bangDreamId + ':' + item.source + ':' + item.id}
         client={client}
         target={target}
@@ -671,10 +779,19 @@ function OutfitForm({
             )}
           </div>
           {form.models.length ? (
-            <ul className="outfit-installed">
+            <ul className="outfit-grid">
               {form.models.map((model) => (
                 <InstalledOutfit
-                  key={model.id}
+                  key={[
+                    model.id,
+                    model.thumbnail,
+                    definition.bangDreamId,
+                    stageModelKey(model.presentation)
+                  ].join('/')}
+                  onShowDetail={onShowDetail}
+                  target={target}
+                  affiliation={definition.bangDreamId}
+                  renderPortrait={renderPortrait}
                   client={client}
                   model={model}
                   isDefault={form.defaultModelId === model.id}
@@ -811,6 +928,7 @@ function OutfitForm({
  * @returns {import('react').ReactElement} 覆盖舞台的服装管理面板。
  */
 export function OutfitManager({
+  renderPortrait,
   client,
   roles,
   initial,
@@ -952,6 +1070,7 @@ export function OutfitManager({
         <>
           {error && bodyStatus}
           <OutfitForm
+            renderPortrait={renderPortrait}
             key={characterId + ':' + form.id}
             client={client}
             definition={definition}

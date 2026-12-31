@@ -9,6 +9,12 @@ function nonNegativeInt(value) {
     : null
 }
 
+function readSafetyTokens(usage) {
+  const value =
+    usage?.completion_tokens_details?.safety_tokens ?? usage?.output_tokens_details?.safety_tokens
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
 function pickRawUsage(response, rawBody) {
   if (response?.usage?.raw && typeof response.usage.raw === 'object') return response.usage.raw
   if (rawBody && typeof rawBody === 'object') {
@@ -30,6 +36,7 @@ function pickRawUsage(response, rawBody) {
  *   inputTokens: number | null,
  *   outputTokens: number | null,
  *   reasoningTokens: number | null,
+ *   safetyTokens: number | null,
  *   cacheReadTokens: number | null,
  *   cacheWriteTokens: number | null,
  *   cacheHitRate: number | null,
@@ -53,6 +60,9 @@ export function extractDiagnosticUsage({
     nonNegativeInt(raw?.completion_tokens_details?.reasoning_tokens) ??
     nonNegativeInt(raw?.output_tokens_details?.reasoning_tokens) ??
     null
+
+  // 部分 SDK 的 raw 会丢弃扩展字段，非流式请求还可从原始响应核对。审核已计入输出。
+  const safetyTokens = readSafetyTokens(raw) ?? readSafetyTokens(rawBody?.usage)
 
   let cacheReadTokens = null
   let cacheWriteTokens = null
@@ -129,6 +139,7 @@ export function extractDiagnosticUsage({
     inputTokens,
     outputTokens,
     reasoningTokens,
+    safetyTokens,
     cacheReadTokens,
     cacheWriteTokens,
     cacheHitRate,

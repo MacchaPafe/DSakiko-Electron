@@ -1,5 +1,5 @@
 import { officialDeepSeekChat, officialFlash, webConflict } from '../../shared/tool-options.js'
-import { requireValue } from '../core/support.js'
+import { failure, requireValue } from '../core/support.js'
 
 /** @param {object} request 已解析的轮次请求。 @param {object} chat 对话。 @returns {void} 将用户选择映射为官方协议中的能力。 */
 export function configureDeepSeek(request, chat) {
@@ -86,4 +86,33 @@ export function nativeRequest(messages, plan, transport) {
     return transport(url, { ...init, body: JSON.stringify(body) })
   }
   return { messages: prompt, transport: wire }
+}
+
+/**
+ * @param {'content_filter' | 'content_exists_risk'} safetySignal 服务端明确给出的限制类型。
+ * @returns {Error} 保留诊断信号，对外仍使用统一的不可重试提示。
+ */
+export function deepSeekRestriction(safetySignal) {
+  const error = failure(
+    'deepseek_content_filter',
+    'DeepSeek 服务端限制。服务端判定内容敏感，因此未能提供完整回复。我们未对对话内容进行额外审核。'
+  )
+  return Object.assign(error, { safetySignal })
+}
+
+/** 只认官方接口的明确错误，不能从台词、审核用量或普通参数错误推断拒答。 */
+export function isDeepSeekRisk(connection, error) {
+  if (!officialDeepSeekChat(connection) || error?.statusCode !== 400) return false
+  const detail = error.data?.error
+  return [detail?.message, detail?.code, error.message, error.responseBody].some(
+    (value) => typeof value === 'string' && /^content[ _]exists[ _]risk\b/i.test(value.trim())
+  )
+}
+
+/** SDK 把原始 content_filter 映射为 content-filter。 */
+export function deepSeekFiltered(connection, response) {
+  return (
+    officialDeepSeekChat(connection) &&
+    ['content-filter', 'content_filter'].includes(response.finishReason)
+  )
 }

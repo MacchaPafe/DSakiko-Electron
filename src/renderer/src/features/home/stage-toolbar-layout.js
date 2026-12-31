@@ -40,9 +40,40 @@ export function placeFromToggle(saved, stage, sizes) {
  * @param {StageRect} stage 可见舞台，已扣除聊天记录。
  * @param {StageRect} toolbar 当前工具条，含用户自定义位置。
  * @param {{width:number,height:number}} button 剧情入口的实际尺寸。
+ * @param {{x:number,y:number}} [center] 用户指定的入口中心，单位为舞台像素。
  * @returns {{left:number,top:number}} 入口靠右，遇到工具条优先排在它左侧。
  */
-export function placeStoryButton(stage, toolbar, button) {
+export function placeStoryButton(stage, toolbar, button, center) {
+  if (center) {
+    const left = clamp(center.x - button.width / 2, gap, stage.width - gap - button.width)
+    const top = clamp(
+      center.y - button.height / 2,
+      stage.top + gap,
+      stage.height - gap - button.height
+    )
+    const leftLimit = toolbar.left - button.width - gap
+    const rightLimit = toolbar.left + toolbar.width + gap
+    const above = toolbar.top - button.height - gap
+    const below = toolbar.top + toolbar.height + gap
+    if (left <= leftLimit || left >= rightLimit || top <= above || top >= below)
+      return { left, top }
+    // 临时避让展开的菜单，不修改用户保存的位置。
+    const candidates = [
+      { left: leftLimit, top },
+      { left: rightLimit, top },
+      { left, top: above },
+      { left, top: below }
+    ]
+    const distance = (point) => Math.hypot(point.left - left, point.top - top)
+    const fitting = candidates.filter(
+      (p) =>
+        p.left >= gap &&
+        p.top >= stage.top + gap &&
+        p.left + button.width + gap <= stage.width &&
+        p.top + button.height + gap <= stage.height
+    )
+    return fitting.sort((a, b) => distance(a) - distance(b))[0] ?? { left, top }
+  }
   const left = stage.width - rightInset - button.width
   const top = stage.top + topInset + (48 - button.height) / 2
   const bottom = toolbar.top + toolbar.height

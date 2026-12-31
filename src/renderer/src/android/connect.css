@@ -338,7 +338,20 @@ html[data-android] .computer-sheet :is(.android-welcome, .local-look) {
   max-height: calc(var(--mobile-height) * 0.9);
   padding: 16px 20px calc(var(--safe-b) + 22px);
 }
-.computer-sheet::backdrop {
+html[data-android] .computer-menu[open] {
+  margin-bottom: var(--panel-ime, 0px);
+}
+html[data-android] .computer-menu .android-welcome {
+  max-height: min(
+    calc(var(--mobile-height) * 0.9),
+    calc(var(--mobile-height) - var(--panel-ime, 0px) - var(--safe-t) - 8px)
+  );
+  scroll-padding-block: 16px;
+}
+.computer-menu::backdrop {
+  background: #10152399;
+}
+.computer-sheet:not(.computer-menu)::backdrop {
   background: #14172e66;
   backdrop-filter: blur(5px);
 }
